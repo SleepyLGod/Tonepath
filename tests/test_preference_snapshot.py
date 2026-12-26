@@ -1,0 +1,148 @@
+"""Preference lifetime across requests, feedback, exact replay and erasure."""
+
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tonepath import config
+from tonepath.db import TonepathStore
+from tonepath.history import prepare_replay
+from tonepath.models import SessionPlan, TrackFeatures
+from tonepath.planner import plan_session
+from tonepath.profile import rule_from_suggestion
+from tonepath.session import SessionRunner
+from tonepath.tui import TonepathApp
+from tonepath.tui_history import ReplaySessionRunner
+from tests.test_reactions import add_track
+
+
+class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True))
+        config.write_config(config.preset_config("private"))
+        self.store = TonepathStore()
+        self.addCleanup(self.store.close)
+        self.ids = []
+        for i in range(12):
+            track_id = add_track(self.store, tmp, f"song-{i:02}.mp3", artist=f"Artist{i:02}")
+            self.store.upsert_features(TrackFeatures(track_id, bpm=90, energy=0.5, vocalness=0.2, loudness=-16))
+            self.ids.append(track_id)
+
+    def prefer(self, index: int) -> int:
+        return self.store.upsert_profile_rule(rule_from_suggestion({
+            "rule_type": "prefer_artist", "target": f"Artist{index:02}", "weight": 1.0,
+            "rationale": f"prior preference {index}",
+        }))
+
+    def remove_rule(self, rule_id: int) -> None:
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM profile_rules WHERE id = ?", (rule_id,))
+
+    def test_added_rules_do_not_leak_into_rebuilds(self) -> None:
+        runner = SessionRunner(self.store, "focus")
+        self.prefer(10)
+        runner.apply_feedback("skip")
+        self.assertNotIn(self.ids[10], [c.track.id for c in runner.queue])
+        self.assertNotIn("prior preference", runner.current_explanation())
+        next_runner = SessionRunner(self.store, "focus")
+        self.assertEqual(next_runner.current().track.id, self.ids[10])
+        self.assertIn("prior preference 10", next_runner.current_explanation())
+
+    def test_rebuild_keeps_old_rules_and_reactions_but_uses_session_controls(self) -> None:
+        rule_id = self.prefer(10)
+        self.store.set_track_reaction(self.ids[11], "liked")
+        self.store.set_track_reaction(self.ids[0], "disliked")
+        runner = SessionRunner(self.store, "focus")
+        self.remove_rule(rule_id)
+        self.store.clear_track_reaction(self.ids[11])
+        self.store.clear_track_reaction(self.ids[0])
+        self.store.set_track_reaction(self.ids[9], "liked")
+        self.store.set_track_reaction(self.ids[10], "disliked")
+        runner.apply_feedback("no-vocals")
+        runner.apply_feedback("too-loud")
+        self.assertEqual(runner.queue[1].track.id, self.ids[10])
+        self.assertIn("profile rule: prior preference 10", runner.queue[1].reasons)
+        self.assertTrue(all(c.phase.vocal_policy == "avoid" for c in runner.queue[1:]))
+        self.assertLess(runner.queue[1].phase.target_energy, runner.base_plan.phases[0].target_energy)
+        self.assertNotIn(self.ids[0], [c.track.id for c in runner.queue])
+        fresh = SessionRunner(self.store, "focus")
+        self.assertEqual(fresh.current().track.id, self.ids[9])
+        self.assertNotIn(self.ids[10], [c.track.id for c in fresh.queue])
+        self.assertIn(self.ids[0], [c.track.id for c in fresh.queue])
+
+    def test_historical_feedback_is_frozen_even_for_explanations(self) -> None:
+        runner = SessionRunner(self.store, "focus")
+        original = runner.current_explanation()
+        for track_id in self.ids[:3]:
+            self.store.record_feedback("too-loud", track_id=track_id)
+        self.assertEqual(runner.current_explanation(), original)
+        runner.rebuild_future()
+        self.assertEqual(runner.queue[1].track.id, self.ids[1])
+        self.assertEqual(SessionRunner(self.store, "focus").current().track.id, self.ids[3])
+
+    def test_replay_uses_original_queue_then_load_time_preferences(self) -> None:
+        original = SessionRunner(self.store, "focus")
+        rule_id = self.prefer(11)
+        replay = ReplaySessionRunner(self.store, prepare_replay(self.store, original.session_id))
+        self.assertEqual(replay.queue, original.queue)
+        self.remove_rule(rule_id)
+        self.prefer(10)
+        replay.apply_feedback("too-slow")
+        self.assertEqual(replay.queue[1].track.id, self.ids[11])
+
+    def test_privacy_erasure_invalidates_snapshot_across_connections(self) -> None:
+        self.prefer(11)
+        self.store.set_track_reaction(self.ids[10], "liked")
+        runner = SessionRunner(self.store, "focus")
+        other = TonepathStore()
+        self.addCleanup(other.close)
+        other.delete_personalization_data()
+        self.prefer(9)
+        runner.rebuild_future()
+        self.assertEqual(runner.current().track.id, self.ids[10])
+        self.assertEqual(runner.queue[1].track.id, self.ids[0])
+        self.assertNotIn("you liked this track", runner.current_explanation())
+        self.assertNotIn("prior preference", str(self.store.session_queue_items(runner.session_id)))
+
+    async def test_reaction_badge_is_live_but_why_describes_selection_time(self) -> None:
+        config.write_config(config.preset_config("private", music_dir=config.app_home().parent))
+        self.store.set_track_reaction(self.ids[10], "liked")
+        app = TonepathApp("focus")
+        async with app.run_test(size=(130, 45)) as pilot:
+            await pilot.press("l")
+            self.assertNotIn("Liked", app.now_playing_text())
+            self.assertIn("At selection: you liked this track", app.why_panel_text())
+            self.store.delete_personalization_data()
+            self.assertNotIn("you liked this track", app.why_panel_text())
+            self.assertEqual(app.runner.current().track.id, self.ids[10])
+
+    async def test_smart_request_freezes_choices_before_planning_returns(self) -> None:
+        config.write_config(config.preset_config("smart", music_dir=config.app_home().parent, send_to_llm=True))
+        started = threading.Event()
+        release = threading.Event()
+
+        def plan(prompt: str, settings: config.TonepathConfig) -> tuple[SessionPlan, None]:
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("test planner timed out")
+            return plan_session(prompt), None
+
+        app = TonepathApp()
+        with patch.object(app, "llm_ready", return_value=True), patch("tonepath.tui.smart_plan_session", plan):
+            async with app.run_test(size=(130, 45)) as pilot:
+                try:
+                    await pilot.press(*"focus", "enter")
+                    self.assertTrue(started.is_set())
+                    self.prefer(11)
+                finally:
+                    release.set()
+                for _ in range(50):
+                    if not app.request_busy:
+                        break
+                    await pilot.pause(0.05)
+                self.assertIsNotNone(app.runner)
+                self.assertEqual(app.runner.current().track.id, self.ids[0])

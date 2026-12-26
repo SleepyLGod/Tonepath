@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 
 
 FeedbackType = Literal["like", "skip", "too-loud", "too-slow", "no-vocals"]
 TrackReaction = Literal["liked", "disliked"]
+PREFERENCE_REASON_PREFIXES = ("profile rule:", "you liked this track", "previous local feedback")
 EnrichmentTier = Literal["local", "features", "online"]
 
 
@@ -109,3 +112,20 @@ class ProfileRule:
     value: str
     source: str
     confidence: str
+
+
+@dataclass(frozen=True)
+class PreferenceSnapshot:
+    """Selection inputs fixed for one request; never serialized with its queue."""
+
+    generation: int
+    rules: tuple[ProfileRule, ...]
+    reactions: Mapping[int, TrackReaction]
+    feedback: Mapping[int, Mapping[str, int]]
+
+    def after_reset(self, generation: int) -> PreferenceSnapshot:
+        """Discard erased choices without importing newer ones into this path."""
+
+        if self.generation == generation:
+            return self
+        return PreferenceSnapshot(generation, (), MappingProxyType({}), MappingProxyType({}))

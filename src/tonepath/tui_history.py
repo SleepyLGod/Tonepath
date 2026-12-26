@@ -18,7 +18,6 @@ from tonepath.history import (
     HistoryRecord,
     HistorySession,
     ReplayPreparation,
-    create_replay_session,
     list_history,
     load_history,
     prepare_replay,
@@ -47,15 +46,7 @@ class ReplaySessionRunner(SessionRunner):
     """Run an exact historical queue without invoking the selector at load time."""
 
     def __init__(self, store: TonepathStore, replay: ReplayPreparation) -> None:
-        self.store = store
-        self.prompt = replay.plan.request.prompt
-        self.limit_per_phase = 2
-        self.base_plan = replay.plan
-        self.session_id = create_replay_session(store, replay)
-        self.current_index = 0
-        self.energy_delta = 0.0
-        self.force_no_vocals = replay.plan.request.no_vocals
-        self.queue = list(replay.candidates)
+        super().__init__(store, replay.plan.request.prompt, plan=replay.plan, initial_queue=replay.candidates)
 
 
 class HistoryScreen(Screen[HistoryLoadResult | HistoryRerunRequest | None]):

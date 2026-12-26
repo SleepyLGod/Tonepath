@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
 from tonepath.analysis import (
@@ -13,7 +14,7 @@ from tonepath.analysis import (
 )
 from tonepath.db import TonepathStore
 from tonepath.display import canonical_track_key
-from tonepath.models import CandidateScore, EnrichmentRecord, ProfileRule, SessionPlan, SessionPhase, Track, TrackFeatures
+from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot, ProfileRule, SessionPlan, SessionPhase, Track, TrackFeatures
 
 
 QUIET_GENRES = ("ambient", "classical", "instrumental", "lofi", "lo-fi", "downtempo")
@@ -56,23 +57,21 @@ def select_path(
     limit_per_phase: int = 2,
     excluded_track_ids: set[int] | None = None,
     profile_enabled: bool = True,
+    *,
+    preferences: PreferenceSnapshot | None = None,
 ) -> list[CandidateScore]:
     """Select tracks for every phase in a session plan."""
 
     tracks = store.list_tracks(effective_metadata=True)
-    disliked_ids = {
-        int(row["track_id"])
-        for row in store.list_track_reactions("disliked")
-    }
-    profile_rules = store.list_profile_rules() if profile_enabled else []
+    preferences = preferences or store.preference_snapshot()
     selected: list[CandidateScore] = []
     used_ids: set[int] = set(excluded_track_ids or set())
     used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
     for phase in plan.phases:
         candidates = [
-            score_track(store, track, phase, profile_rules=profile_rules)
+            score_track(store, track, phase, profile_enabled=profile_enabled, preferences=preferences)
             for track in tracks
-            if track.id is not None and track.id not in used_ids and track.id not in disliked_ids
+            if track.id is not None and track.id not in used_ids and preferences.reactions.get(track.id) != "disliked"
             and canonical_track_key(track) not in used_keys
         ]
         candidates.sort(key=lambda candidate: candidate.score, reverse=True)
@@ -110,6 +109,8 @@ def score_track(
     phase: SessionPhase,
     profile_rules: list[ProfileRule] | None = None,
     profile_enabled: bool = True,
+    *,
+    preferences: PreferenceSnapshot | None = None,
 ) -> CandidateScore:
     """Score one track against one phase using explainable components."""
 
@@ -117,8 +118,12 @@ def score_track(
         raise ValueError("Track must be persisted before scoring.")
 
     features = store.get_features(track.id)
-    feedback = store.feedback_counts_for_track(track.id)
-    reaction = store.get_track_reaction(track.id)
+    if preferences is None:
+        feedback = store.feedback_counts_for_track(track.id)
+        reaction = store.get_track_reaction(track.id)
+    else:
+        feedback = preferences.feedback.get(track.id, {})
+        reaction = preferences.reactions.get(track.id)
     score = 0.0
     reasons: list[str] = []
     confidence = "low"
@@ -224,7 +229,9 @@ def score_track(
         reasons.append("previous local feedback adjusted the score")
 
     if profile_enabled:
-        active_rules = profile_rules if profile_rules is not None else store.list_profile_rules()
+        active_rules = preferences.rules if preferences is not None else profile_rules
+        if active_rules is None:
+            active_rules = store.list_profile_rules()
         profile_delta, profile_reasons = profile_rule_adjustment(active_rules, track, features, phase)
         score += profile_delta
         reasons.extend(profile_reasons)
@@ -556,7 +563,7 @@ def bpm_fit(bpm: float, phase: SessionPhase) -> float:
 
 
 def profile_rule_adjustment(
-    rules: list[ProfileRule], track: Track, features: TrackFeatures | None, phase: SessionPhase
+    rules: Sequence[ProfileRule], track: Track, features: TrackFeatures | None, phase: SessionPhase
 ) -> tuple[float, list[str]]:
     """Return score adjustments from active profile rules."""
 

@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
+from types import MappingProxyType
 from typing import cast
 
 from tonepath import config
@@ -17,10 +18,11 @@ from tonepath.display import (
     apply_metadata_overrides,
     metadata_override_values,
 )
-from tonepath.models import CandidateScore, EnrichmentRecord, ProfileRule, SessionPhase, SessionPlan, Track, TrackFeatures, TrackReaction
+from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot, ProfileRule, SessionPhase, SessionPlan, Track, TrackFeatures, TrackReaction
 
 
 TRACK_REACTIONS_MIGRATION_KEY = "track_reactions_v1_migrated"
+PREFERENCE_GENERATION_KEY = "personalization_reset_generation"
 
 
 SCHEMA = """
@@ -698,6 +700,35 @@ class TonepathStore:
         row = self.conn.execute("SELECT track_id FROM plays WHERE id = ?", (play_id,)).fetchone()
         return int(row["track_id"]) if row is not None else None
 
+    def preference_generation(self) -> int:
+        """Only privacy erasure invalidates an already loaded request."""
+
+        return int(self.get_app_state(PREFERENCE_GENERATION_KEY) or 0)
+
+    def preference_snapshot(self) -> PreferenceSnapshot:
+        """Read rules, reactions and per-track counts at one SQLite read point."""
+
+        self.conn.execute("SAVEPOINT read_preferences")
+        try:
+            generation = self.preference_generation()
+            rules = tuple(self.list_profile_rules())
+            reactions = {
+                int(row["track_id"]): cast(TrackReaction, row["reaction"])
+                for row in self.conn.execute("SELECT track_id, reaction FROM track_reactions")
+            }
+            feedback: dict[int, dict[str, int]] = {}
+            for row in self.conn.execute(
+                "SELECT track_id, type, COUNT(*) AS count FROM feedback "
+                "WHERE track_id IS NOT NULL GROUP BY track_id, type"
+            ):
+                feedback.setdefault(row["track_id"], {})[row["type"]] = row["count"]
+        finally:
+            self.conn.execute("RELEASE read_preferences")
+        return PreferenceSnapshot(
+            generation, rules, MappingProxyType(reactions),
+            MappingProxyType({key: MappingProxyType(value) for key, value in feedback.items()}),
+        )
+
     def feedback_counts_for_track(self, track_id: int) -> dict[str, int]:
         """Return feedback counts for one track."""
 
@@ -940,14 +971,24 @@ class TonepathStore:
         self.conn.commit()
         return int(cursor.rowcount)
 
+    def _clear_preferences(self) -> None:
+        """Invalidate in-memory snapshots in the same transaction as erasure."""
+
+        self.conn.execute("DELETE FROM profile_rules")
+        self.conn.execute("DELETE FROM feedback")
+        self.conn.execute("DELETE FROM track_reactions")
+        self.conn.execute(
+            "INSERT INTO app_state(key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = value + 1",
+            (PREFERENCE_GENERATION_KEY,),
+        )
+
     def delete_profile_data(self) -> None:
         """Delete user profile, play, feedback, and session data while keeping scanned tracks."""
 
         with self.conn:
             self.conn.execute("PRAGMA secure_delete = ON")
-            self.conn.execute("DELETE FROM profile_rules")
-            self.conn.execute("DELETE FROM feedback")
-            self.conn.execute("DELETE FROM track_reactions")
+            self._clear_preferences()
             for table in (
                 "plays",
                 "session_bookmarks",
@@ -963,9 +1004,7 @@ class TonepathStore:
 
         with self.conn:
             self.conn.execute("PRAGMA secure_delete = ON")
-            self.conn.execute("DELETE FROM profile_rules")
-            self.conn.execute("DELETE FROM feedback")
-            self.conn.execute("DELETE FROM track_reactions")
+            self._clear_preferences()
 
     def delete_history_data(self, preserve_feedback: bool = True) -> None:
         """Delete session history, optionally preserving detached feedback."""

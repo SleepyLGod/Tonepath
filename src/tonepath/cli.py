@@ -66,7 +66,7 @@ from tonepath.model_runtime import (
     setup_clap_runtime,
     setup_essentia_tf_runtime,
 )
-from tonepath.models import CandidateScore, SessionPlan, Track, TrackReaction
+from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track, TrackReaction
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import PlaybackController
@@ -438,10 +438,14 @@ def listen(
             console.print(f"Guidance: {status_next_action(status, runtime_ready, settings)}")
             if readiness_blocks_session(readiness):
                 raise typer.Exit(code=1)
+        preferences = store.preference_snapshot()
         plan, note = smart_plan_session(prompt, settings)
         if note:
             console.print(note)
-        run_planned_session(store, plan, dry_run=dry_run, background=background, limit_per_phase=limit_per_phase)
+        run_planned_session(
+            store, plan, dry_run=dry_run, background=background, limit_per_phase=limit_per_phase,
+            preferences=preferences.after_reset(store.preference_generation()),
+        )
     finally:
         store.close()
 
@@ -561,10 +565,11 @@ def run_planned_session(
     dry_run: bool,
     background: bool,
     limit_per_phase: int,
+    preferences: PreferenceSnapshot | None = None,
 ) -> None:
     """Create and optionally play one already-planned session."""
 
-    candidates = select_path(store, plan, limit_per_phase=limit_per_phase)
+    candidates = select_path(store, plan, limit_per_phase=limit_per_phase, preferences=preferences)
     if not candidates:
         console.print(empty_path_guidance(store))
         raise typer.Exit(code=1)

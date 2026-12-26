@@ -6,7 +6,15 @@ from dataclasses import replace
 
 from tonepath.db import TonepathStore
 from tonepath.explanation import explain_candidate
-from tonepath.models import CandidateScore, FeedbackType, SessionPhase, SessionPlan, TrackReaction
+from tonepath.models import (
+    PREFERENCE_REASON_PREFIXES,
+    CandidateScore,
+    FeedbackType,
+    PreferenceSnapshot,
+    SessionPhase,
+    SessionPlan,
+    TrackReaction,
+)
 from tonepath.planner import plan_session
 from tonepath.selector import select_path
 
@@ -20,17 +28,39 @@ class SessionRunner:
         prompt: str,
         limit_per_phase: int = 2,
         plan: SessionPlan | None = None,
+        *,
+        preferences: PreferenceSnapshot | None = None,
+        initial_queue: tuple[CandidateScore, ...] | None = None,
     ) -> None:
         self.store = store
         self.prompt = prompt
         self.limit_per_phase = limit_per_phase
         self.base_plan = plan or plan_session(prompt)
+        self.preferences = (
+            store.preference_snapshot() if preferences is None
+            else preferences.after_reset(store.preference_generation())
+        )
         self.session_id = store.save_session(self.base_plan)
         self.current_index = 0
         self.energy_delta = 0.0
         self.force_no_vocals = self.base_plan.request.no_vocals
-        self.queue = select_path(store, self.active_plan(), limit_per_phase=limit_per_phase)
+        self.queue = (
+            list(initial_queue) if initial_queue is not None
+            else select_path(store, self.active_plan(), limit_per_phase=limit_per_phase, preferences=self.preferences)
+        )
         self.store.replace_session_queue(self.session_id, self.queue)
+
+    def discard_erased_preferences(self) -> None:
+        """Keep playback order, but never re-save personal reasons after a privacy reset."""
+
+        current = self.preferences.after_reset(self.store.preference_generation())
+        if current is self.preferences:
+            return
+        self.preferences = current
+        self.queue = [
+            replace(item, reasons=tuple(r for r in item.reasons if not r.startswith(PREFERENCE_REASON_PREFIXES)))
+            for item in self.queue
+        ]
 
     def active_plan(self) -> SessionPlan:
         """Return the current plan after session-level feedback adjustments."""
@@ -42,6 +72,7 @@ class SessionRunner:
     def current(self) -> CandidateScore | None:
         """Return the current candidate if one exists."""
 
+        self.discard_erased_preferences()
         if self.current_index >= len(self.queue):
             return None
         return self.queue[self.current_index]
@@ -134,6 +165,7 @@ class SessionRunner:
     def rebuild_future(self) -> None:
         """Re-select upcoming tracks while keeping already reached tracks stable."""
 
+        self.discard_erased_preferences()
         keep = self.queue[: min(self.current_index + 1, len(self.queue))]
         used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
         future = select_path(
@@ -141,6 +173,7 @@ class SessionRunner:
             self.active_plan(),
             limit_per_phase=self.limit_per_phase,
             excluded_track_ids=used_ids,
+            preferences=self.preferences,
         )
         new_queue = [*keep, *future]
         self.store.replace_session_queue(self.session_id, new_queue)

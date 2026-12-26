@@ -26,7 +26,7 @@ from tonepath.memory import (
     write_memory_evidence,
 )
 from tonepath.model_runtime import model_runtime_status
-from tonepath.models import CandidateScore, FeedbackType, SessionPlan, TrackReaction
+from tonepath.models import PREFERENCE_REASON_PREFIXES, CandidateScore, FeedbackType, PreferenceSnapshot, SessionPlan, TrackReaction
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
 from tonepath.profile import apply_suggestion_group, pending_suggestion_groups, profile_learning_hint, save_suggestions
@@ -310,6 +310,7 @@ class TonepathApp(App[None]):
         self.selected_memory_suggestion_index = 0
         self.request_busy = False
         self.request_pending_prompt: str | None = None
+        self.pending_preferences: PreferenceSnapshot | None = None
         self.request_prompt_interacted = False
         self.request_status_message = ""
         self.setup_prepare_busy = False
@@ -840,6 +841,9 @@ class TonepathApp(App[None]):
             self.query_one("#memory-input", TextArea).load_text("")
             if self.right_panel in {"memory", "memory_profile"}:
                 self.right_panel = "why"
+        preferences_erased = database_records_cleared(result, "personalization")
+        if preferences_erased and self.pending_preferences is not None and self.store is not None:
+            self.pending_preferences = self.pending_preferences.after_reset(self.store.preference_generation())
         if personalization_cleared:
             self.memory_suggestions = []
             self.selected_memory_suggestion_index = 0
@@ -863,7 +867,7 @@ class TonepathApp(App[None]):
             prompt_input.blur()
             self.render_intake()
             self.log_event("Listening History deleted; playback stopped and the current queue was cleared.")
-        elif changed or memory_cleared or personalization_cleared:
+        elif changed or memory_cleared or personalization_cleared or preferences_erased:
             affected = changed | {
                 category
                 for category, completed in (
@@ -872,8 +876,11 @@ class TonepathApp(App[None]):
                 )
                 if completed
             }
-            self.refresh_right_panel()
-            self.query_one("#command-bar", Static).update(self.command_bar_renderable())
+            if preferences_erased and self.runner is not None:
+                self.refresh_session_view()
+            else:
+                self.refresh_right_panel()
+                self.query_one("#command-bar", Static).update(self.command_bar_renderable())
             self.log_event(
                 f"Privacy deletion updated {', '.join(sorted(affected))}. Current queue is unchanged."
             )
@@ -1433,6 +1440,7 @@ class TonepathApp(App[None]):
                 history_source_session_id=history_source_session_id,
             )
             return
+        self.pending_preferences = self.store.preference_snapshot()
         self.request_busy = True
         self.request_pending_prompt = cleaned
         self.request_prompt_interacted = False
@@ -1477,12 +1485,14 @@ class TonepathApp(App[None]):
         """Finish background request planning without replacing state on failure."""
 
         self.request_busy = False
+        preferences = self.pending_preferences
+        self.pending_preferences = None
         if state == WorkerState.SUCCESS and isinstance(worker.result, RequestWorkerResult):
             prompt_input = self.query_one("#prompt-input", Input)
             preserve_prompt = self.request_prompt_interacted or prompt_input.value.strip() != worker.result.prompt
             self.request_pending_prompt = None
             self.request_prompt_interacted = False
-            self.activate_session(worker.result, preserve_prompt=preserve_prompt)
+            self.activate_session(worker.result, preferences=preferences, preserve_prompt=preserve_prompt)
             return
         self.request_pending_prompt = None
         self.request_prompt_interacted = False
@@ -1521,6 +1531,7 @@ class TonepathApp(App[None]):
             self.query_one("#prompt-input", Input).focus()
             return
         settings = config.load_config()
+        preferences = self.store.preference_snapshot()
         plan, note = smart_plan_session(cleaned, settings)
         self.activate_session(
             RequestWorkerResult(
@@ -1528,10 +1539,13 @@ class TonepathApp(App[None]):
                 plan=plan,
                 intent_note=note,
                 history_source_session_id=history_source_session_id,
-            )
+            ),
+            preferences=preferences,
         )
 
-    def activate_session(self, result: RequestWorkerResult, *, preserve_prompt: bool = False) -> None:
+    def activate_session(
+        self, result: RequestWorkerResult, *, preferences: PreferenceSnapshot | None, preserve_prompt: bool = False
+    ) -> None:
         """Persist and activate a completed request plan without autoplay."""
 
         if self.store is None:
@@ -1540,7 +1554,7 @@ class TonepathApp(App[None]):
             self.refresh_session_view()
             return
         try:
-            new_runner = SessionRunner(self.store, result.prompt, plan=result.plan)
+            new_runner = SessionRunner(self.store, result.prompt, plan=result.plan, preferences=preferences)
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
             self.request_status_message = (
                 f"Could not activate planned path: {exc}. Current path is unchanged."
@@ -1892,6 +1906,7 @@ class TonepathApp(App[None]):
             [
                 "Why",
                 self.human_fit_text(candidate),
+                *(f"At selection: {reason}" for reason in candidate.reasons if reason.startswith(PREFERENCE_REASON_PREFIXES)),
                 "Evidence",
                 f"Confidence {confidence_label(candidate.confidence)} · Energy {energy}",
                 f"BPM {bpm} · Loudness {loudness}",

@@ -11,7 +11,6 @@ def explain_candidate(store: TonepathStore, candidate: CandidateScore) -> str:
 
     track = candidate.track
     features = store.get_features(track.id) if track.id is not None else None
-    feedback = store.feedback_counts_for_track(track.id) if track.id is not None else {}
     lines = [
         "选择原因：",
         f"- 当前阶段：{candidate.phase.label}",
@@ -49,11 +48,7 @@ def explain_candidate(store: TonepathStore, candidate: CandidateScore) -> str:
         else:
             lines.append(f"- Vocalness：{features.vocalness:.2f}")
 
-    if feedback:
-        lines.append(f"- 本地反馈：{feedback}")
-    else:
-        lines.append("- 本地反馈：none")
-
+    # Saved reasons describe the actual selection, including exact History replay.
     for reason in candidate.reasons:
         lines.append(f"- Scoring note：{reason}")
     return "\n".join(lines)
