@@ -69,7 +69,7 @@ from tonepath.model_runtime import (
     setup_essentia_tf_runtime,
 )
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track, TrackReaction
-from tonepath.path_evaluation import evaluate_paths, path_report_text
+from tonepath.path_evaluation import comparison_text, evaluate_paths, path_report_text
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter, PlaybackControlError
 from tonepath.playback_controller import PlaybackController
@@ -1145,6 +1145,9 @@ def library_clear_meta(track_id: Annotated[int, typer.Argument(help="Track id to
 def eval_path(
     prompt: Annotated[str | None, typer.Argument(help="Listening request to evaluate.")] = None,
     suite: Annotated[bool, typer.Option("--suite", help="Evaluate all built-in prompts locally.")] = False,
+    compare_preferences: Annotated[bool, typer.Option(
+        "--compare-preferences", help="Compare with and without Likes and active rules. Both exclude Dislikes.",
+    )] = False,
     llm: Annotated[bool, typer.Option("--llm", help="Use Smart intent parsing for a single prompt.")] = False,
     confirm: Annotated[bool, typer.Option("--confirm", help="Allow sending this prompt to the configured provider.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Include the full queue and evidence.")] = False,
@@ -1157,7 +1160,6 @@ def eval_path(
         raise typer.BadParameter("Use --llm --confirm together with a single prompt. --suite is local only.")
     try:
         with closing(TonepathStore(read_only=True)) as store:
-            preferences = store.preference_snapshot()
             parser = "local"
             plan = None
             if llm and prompt:
@@ -1171,7 +1173,12 @@ def eval_path(
                 plan = plan_from_llm_payload(prompt, parse_prompt_with_llm(prompt, provider=parser))
             elif prompt:
                 plan = plan_session(prompt)
-            reports = evaluate_paths(store, preferences, plan, parser=parser)
+            # Pin both passes to one library snapshot, after any external parsing.
+            if compare_preferences:
+                store.conn.execute("BEGIN")
+            reports = evaluate_paths(
+                store, store.preference_snapshot(), plan, parser=parser, compare_preferences=compare_preferences,
+            )
     except sqlite3.Error as exc:
         raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
     except (RuntimeError, ValueError, OSError) as exc:
@@ -1181,11 +1188,16 @@ def eval_path(
     if json_output:
         print_json_payload(reports if suite else reports[0])
         return
+    render = comparison_text if compare_preferences else path_report_text
+    if compare_preferences:
+        console.print("Baseline ignores Likes and active rules. Both paths exclude Dislikes.")
     for report in reports:
-        console.print(path_report_text(report, compact=suite), markup=False)
+        console.print(render(report, compact=suite), markup=False)
     if suite:
-        results = [report["result"] for report in reports]
-        console.print(" · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
+        for key in (("baseline", "personalized") if compare_preferences else (None,)):
+            results = [(report[key] if key else report)["result"] for report in reports]
+            label = f"{key.title()}: " if key else ""
+            console.print(label + " · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
 
 
 @eval_app.command("selection")

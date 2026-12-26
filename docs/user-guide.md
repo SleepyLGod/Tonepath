@@ -300,6 +300,8 @@ By default, model methods skip existing results from the same method. Use `--for
 
 ## How Selection Stays Safe
 
+Your Request comes first. A Like, an applied preference, or an exact time match cannot push a clear conflict ahead of a suitable alternative in the same phase. For example, a favorite march can still play when you want energy, but is a fallback for quiet focus. A borderline vocal estimate isn't proof of singing. If only conflicting tracks remain, the selection reasons explain the fallback. Disliked tracks stay excluded.
+
 Tonepath does not treat "quiet" or "instrumental" as automatically good. The selector combines local evidence such as BPM, loudness, energy, vocalness, arousal, valence, and derived affect tags. In low-stimulation phases such as sleep, calm, decompression, and gentle focus, it also applies a semantic safety layer from local metadata and model tags.
 
 That safety layer demotes candidates that look risky for calm listening even when their numeric audio features look acceptable. Examples include march-like, choral or vocal-ensemble, epic, dramatic, ceremonial, anthem-like, showpiece, or very fast/vivace cues. These rules are not hardcoded to specific songs; they are derived from title, artist, genre, filename, and source-attributed tags. When a candidate is demoted this way, its reasons include text such as `semantic risk: march_like for low-stimulation phase`.
@@ -318,6 +320,8 @@ uv run tonepath eval intent --json
 uv run tonepath eval path "我很焦虑，想二十分钟后平静下来，不要压抑"
 uv run tonepath eval path "focus for 45 minutes, no vocals" --json
 uv run tonepath eval path --suite
+uv run tonepath eval path "focus for 45 minutes, no vocals" --compare-preferences
+uv run tonepath eval path --suite --compare-preferences --json
 uv run tonepath eval selection "我现在很烦，想半小时后进入写代码状态，不要人声" --limit 8
 uv run tonepath eval selection "我现在很烦，想半小时后进入写代码状态，不要人声" --json
 uv run tonepath eval suite --limit 5
@@ -344,7 +348,9 @@ Even in Smart mode, evaluation parses locally by default. To evaluate a single r
 
 `eval diagnose` summarizes why benchmark or bake-off scenarios are failing. It reports root causes such as selector tuning, weak model evidence, library gaps, dirty metadata, benchmark thresholds, or CLAP regressions without printing the full candidate table.
 
-`eval profile` compares selection with and without active profile rules. It is the main way to check whether personalization is helping before changing normal listening behavior.
+**Did my preferences change the path?** `eval path --compare-preferences` uses the same parsed request and library twice. Baseline ignores Likes and applied rules; Personalized uses both. Both exclude Dislikes. Compare timing, added or removed tracks, changes in order or phase, and warnings that appeared or disappeared. A warning that follows the same song to a different position is not a new risk.
+
+`eval profile` isolates the effect of applied rules on a fixed-size sample, keeping Likes in both runs.
 
 `eval audit` writes a local evidence pack under `TONEPATH_HOME/cache/audit/`. With `--codex`, Tonepath invokes Codex in read-only mode against the packaged Tonepath DJ audit skill in `src/tonepath/resources/codex/skills/tonepath-dj/`. With `--web`, Codex may use web search for cited context. Codex audit is opt-in and does not play audio or mutate the database.
 

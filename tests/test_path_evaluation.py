@@ -146,6 +146,62 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(self.report(scenarios[0]["prompt"]), reports[0])
         self.assertEqual(before, self.store.path.read_bytes())
 
+    def test_compare_preferences_is_read_only_and_preserves_dislikes(self) -> None:
+        self.store.set_track_reaction(1, "disliked")
+        self.store.set_track_reaction(18, "liked")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET artist = 'Preferred' WHERE id = 17")
+            self.store.conn.execute("UPDATE track_features SET vocalness = 0.37 WHERE track_id = 18")
+        rule = json.dumps({"rule_type": "prefer_artist", "target": "Preferred", "weight": 1.0})
+        self.store.upsert_profile_rule(ProfileRule(None, "artist", rule, "manual", "high"))
+        before = self.store.path.read_bytes()
+        prompt = "focus for 12 minutes, no vocals"
+        report = self.report(prompt, "--compare-preferences")
+        baseline = report["baseline"]
+        personal = report["personalized"]
+        self.assertEqual(personal, self.report(prompt))
+        self.assertEqual(baseline["preferences"]["active_rules"], 0)
+        self.assertEqual(baseline["preferences"]["liked_tracks"], 0)
+        self.assertEqual([r["track"]["id"] for r in baseline["queue"]], list(range(2, 8)))
+        self.assertNotIn(1, [r["track"]["id"] for r in personal["queue"]])
+        changes = {c["track_id"]: c for c in report["changes"]}
+        self.assertIsNone(changes[17]["before"])
+        self.assertIsNone(changes[18]["before"])
+        self.assertIsNone(changes[7]["after"])
+        self.assertNotEqual(changes[2]["before"]["phase"], changes[2]["after"]["phase"])
+        self.assertIn("vocalness", str(report["new_risks"]))
+        self.assertEqual(report["new_risks"][0]["track_id"], 18)
+        text = self.cli.invoke(app, ["eval", "path", prompt, "--compare-preferences"])
+        self.assertEqual(text.exit_code, 0, text.output)
+        for phrase in ("Baseline", "Personalized", "Added", "Removed", "New risk"):
+            self.assertIn(phrase, text.output)
+        self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_compare_suite_keeps_unchanged_paths_and_empty_queues(self) -> None:
+        result = self.cli.invoke(app, ["eval", "path", "--suite", "--compare-preferences", "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        pairs = json.loads(result.output)
+        self.assertEqual(len(pairs), len(load_benchmark_scenarios()))
+        for pair in pairs:
+            self.assertEqual(pair["baseline"], pair["personalized"])
+            self.assertEqual(pair["changes"], [])
+            self.assertEqual(pair["new_risks"], [])
+            self.assertEqual(pair["removed_risks"], [])
+        for track in self.store.list_tracks():
+            self.store.set_track_reaction(track.id, "disliked")
+        pair = self.report("focus", "--compare-preferences")
+        self.assertEqual(pair["baseline"]["queue"], [])
+        self.assertEqual(pair["personalized"]["result"], "FAIL")
+
+    def test_comparison_parses_smart_request_once(self) -> None:
+        config.write_config(config.preset_config("smart", send_to_llm=True, llm_provider="deepseek"))
+        os.environ["DEEPSEEK_API_KEY"] = "test-secret"
+        with patch("tonepath.cli.parse_prompt_with_llm", return_value={"target_state": "calm"}) as parse:
+            pair = self.report("focus in 10 minutes", "--compare-preferences", "--llm", "--confirm")
+        parse.assert_called_once()
+        self.assertEqual(pair["baseline"]["intent"], pair["personalized"]["intent"])
+        self.assertEqual(pair["baseline"]["parser"], "deepseek")
+
     def test_missing_library_and_invalid_invocations_do_not_initialize_storage(self) -> None:
         home = config.data_dir() / "missing"
         with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}):

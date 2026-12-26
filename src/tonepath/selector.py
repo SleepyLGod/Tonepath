@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from math import isfinite
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
@@ -98,7 +99,8 @@ def select_path(
             for track in tracks
             if canonical_track_key(track) in remaining
         ]
-        candidates.sort(key=lambda candidate: candidate.score, reverse=True)
+        # Preferences and timing break ties within a fit tier, never across tiers.
+        candidates.sort(key=lambda candidate: (candidate.request_conflict, -candidate.score))
         ranked: dict[tuple[str, str, int], CandidateScore] = {}
         for candidate in candidates:
             ranked.setdefault(canonical_track_key(candidate.track), candidate)
@@ -126,6 +128,10 @@ def select_path(
             else:
                 choice = 0
             candidate = options.pop(choice)
+            if candidate.request_conflict:
+                candidate = replace(candidate, reasons=(
+                    *candidate.reasons, "fallback: no remaining track without a known conflict for this phase",
+                ))
             selected.append(candidate)
             remaining.remove(canonical_track_key(candidate.track))
             elapsed_sec += candidate.track.duration or 0
@@ -149,7 +155,7 @@ def _next_whole_track(
         window *= min(1.0, error / gap)
     for index in range(1, len(options)):
         candidate = options[index]
-        if candidate.score < best.score - window:
+        if candidate.request_conflict != best.request_conflict or candidate.score < best.score - window:
             break
         difference = abs((candidate.track.duration or 0) - gap)
         if difference < error:
@@ -189,6 +195,7 @@ def score_track(
     score = 0.0
     reasons: list[str] = []
     confidence = "low"
+    request_conflict = False
 
     genre = (track.genre or "").lower()
     if phase.target_energy <= 0.4 and any(token in genre for token in QUIET_GENRES):
@@ -200,6 +207,7 @@ def score_track(
 
     if features:
         confidence = features.confidence
+        request_conflict = stimulation_risk_count(features, phase) > 0
         score += feature_fit(features, phase)
         stimulation_penalty = phase_stimulation_penalty(features, phase)
         score -= stimulation_penalty
@@ -219,6 +227,7 @@ def score_track(
         if sleep_calm_penalty:
             reasons.append("sleep/calm safety penalty adjusted the score")
         if phase.target_energy <= 0.45 and features.vocalness is not None and features.vocalness >= 0.75:
+            request_conflict = True
             score -= vocal_heavy_low_stim_penalty(phase)
             reasons.append("vocal-heavy track is risky for low-stimulation phase")
     else:
@@ -231,6 +240,7 @@ def score_track(
     semantic_risks = low_stimulation_semantic_risks(track, enrichment)
     semantic_penalty = low_stimulation_semantic_penalty(semantic_risks, phase)
     if semantic_penalty:
+        request_conflict = True
         score -= semantic_penalty
         for risk in semantic_risks:
             reasons.append(f"semantic risk: {risk} for low-stimulation phase")
@@ -265,6 +275,7 @@ def score_track(
                 if offset:
                     reasons.append("low vocalness but overstimulating for this phase")
             elif features.vocalness >= 0.65:
+                request_conflict = True
                 score -= 3.0 * source_weight
                 reasons.append("vocalness feature conflicts with no-vocals constraint")
             elif features.vocalness >= 0.5 and is_low_stimulation_phase(phase):
@@ -295,7 +306,10 @@ def score_track(
         score += 0.2
         reasons.append("duration is known")
 
-    return CandidateScore(track=track, phase=phase, score=score, confidence=confidence, reasons=tuple(reasons))
+    return CandidateScore(
+        track=track, phase=phase, score=score, confidence=confidence, reasons=tuple(reasons),
+        request_conflict=request_conflict,
+    )
 
 
 def feature_fit(features: TrackFeatures, phase: SessionPhase) -> float:

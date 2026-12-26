@@ -12,6 +12,7 @@ This backlog captures recommendation-quality issues that should be evaluated sep
 
 ## Evaluation Gates
 
+- **Request fit before preferences:** use `eval path --suite --compare-preferences` to inspect actual changes in timing, phases and risks, keeping Dislikes excluded. Check the affected tracks by ear; a change in warning count alone is not a listening result.
 - **Feedback scope:** Skip, too-loud, too-slow, and no-vocals may adjust the loaded path, never the next Request's scores. Keep saved events available for suggestions. Only explicit reactions and applied rules carry over as preferences.
 - **Constraint parity:** selector, CLAP, and hybrid now all exclude current Disliked tracks. Keep exclusions and duplicate handling comparable before interpreting engine deltas.
 - **Safety is not listening quality:** existing checks primarily test stored feature thresholds, metadata, and affect estimates. A passing suite does not independently prove that music feels warm, reassuring, or gently uplifting.

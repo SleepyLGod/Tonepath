@@ -91,6 +91,8 @@ class CandidateScore:
     score: float
     confidence: str
     reasons: tuple[str, ...] = field(default_factory=tuple)
+    # Used only while ranking; exact replay already has the chosen order.
+    request_conflict: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)

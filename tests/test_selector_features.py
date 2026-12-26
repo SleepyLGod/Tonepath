@@ -1,14 +1,54 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from tonepath.analysis import AUDIO_SEPARATOR_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE
 from tonepath.db import TonepathStore
-from tonepath.models import EnrichmentRecord, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
+from tonepath.models import EnrichmentRecord, ProfileRule, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.selector import score_track, select_path
 
 
 class SelectorFeaturesTest(unittest.TestCase):
+    def test_request_fit_precedes_preference_and_exact_timing(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        favorite = store.upsert_track(replace(track_for(tmp, "favorite.wav", artist="Favorite"), duration=120))
+        other = store.upsert_track(replace(track_for(tmp, "other.wav"), duration=125))
+        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.1))
+        store.upsert_features(TrackFeatures(favorite, energy=.4, vocalness=.1))
+        store.set_track_reaction(favorite, "liked")
+        plan = SessionPlan(SessionRequest("focus", "neutral", "focus", 120, time_mode="duration"),
+                           (SessionPhase("focus", 0, 120, .4, .5, .4),))
+        upsert_tag(store, favorite, "epic", .9)
+        # The exact-length favorite is close enough to win a timing tie, but conflicts with focus.
+        self.assertEqual([c.track.id for c in select_path(store, plan)], [other])
+        rule = '{"rule_type":"prefer_artist","target":"Favorite","weight":1.0}'
+        store.upsert_profile_rule(ProfileRule(None, "artist", rule, "manual", "high"))
+        self.assertEqual(select_path(store, plan, limit_per_phase=1)[0].track.id, other)
+        active = replace(plan, phases=(SessionPhase("energize", 0, 120, .8, .6, .8),))
+        self.assertEqual(select_path(store, active)[0].track.id, favorite)
+        store.set_track_reaction(other, "disliked")
+        fallback = select_path(store, plan)
+        self.assertEqual([c.track.id for c in fallback], [favorite])
+        self.assertIn("fallback", " ".join(fallback[0].reasons))
+
+    def test_clear_audio_conflicts_but_not_uncertain_vocals_defer_to_other_tracks(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        favorite = store.upsert_track(track_for(tmp, "favorite.wav"))
+        other = store.upsert_track(track_for(tmp, "other.wav"))
+        store.set_track_reaction(favorite, "liked")
+        plan = SessionPlan(SessionRequest("focus", "neutral", "focus", 120, no_vocals=True),
+                           (SessionPhase("focus", 0, 120, .4, .5, .4, "avoid"),))
+        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.45))
+        for energy, vocalness, expected in ((.7, .1, other), (.4, .8, other), (.4, .37, favorite)):
+            with self.subTest(energy=energy, vocalness=vocalness):
+                store.upsert_features(TrackFeatures(favorite, energy=energy, vocalness=vocalness))
+                self.assertEqual(select_path(store, plan)[0].track.id, expected)
+
     def test_lower_energy_scores_higher_for_low_energy_phase(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
