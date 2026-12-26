@@ -12,6 +12,7 @@ from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.evaluation import (
     annotate_red_flags,
+    clap_candidates,
     clap_probe_for_phase,
     codex_audit_schema_path,
     codex_prompt,
@@ -38,6 +39,29 @@ def plain_output(output: str) -> str:
 
 
 class CliEvalTest(unittest.TestCase):
+    def test_experimental_engines_exclude_disliked_tracks_until_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
+                store = TonepathStore()
+                hidden_id = store.upsert_track(track_for(Path(tmp) / "hidden.mp3", title="hidden", genre="ambient"))
+                visible_id = store.upsert_track(track_for(Path(tmp) / "visible.mp3", title="visible", genre="ambient"))
+                store.set_track_reaction(hidden_id, "disliked")
+                plan = one_phase_plan(no_vocals=False)
+                with patch("tonepath.evaluation.read_or_create_clap_text_embedding", return_value=[1.0, 0.0]), patch(
+                    "tonepath.evaluation.read_clap_audio_embedding", return_value=[1.0, 0.0]
+                ):
+                    for engine in (clap_candidates, hybrid_candidates):
+                        with self.subTest(engine=engine.__name__):
+                            self.assertEqual([item.track.id for item in engine(store, plan, 2)], [visible_id])
+                    store.set_track_reaction(visible_id, "disliked")
+                    for engine in (clap_candidates, hybrid_candidates):
+                        self.assertEqual(engine(store, plan, 2), [])
+                    store.clear_track_reaction(hidden_id)
+                    store.upsert_track(track_for(Path(tmp) / "copy.mp3", title="hidden", genre="ambient"))
+                    for engine in (clap_candidates, hybrid_candidates):
+                        self.assertEqual([item.track.title for item in engine(store, plan, 2)], ["hidden"])
+                store.close()
+
     def test_eval_selection_json_outputs_stable_feature_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

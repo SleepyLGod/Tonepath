@@ -388,8 +388,11 @@ class TonepathStore:
             ],
         )
 
-    def replace_session_queue(self, session_id: int | None, candidates: Iterable[CandidateScore]) -> None:
-        """Replace the persisted final queue snapshot for one session."""
+    def replace_session_queue(
+        self, session_id: int | None, candidates: Iterable[CandidateScore], *,
+        feedback: tuple[str, int | None] | None = None,
+    ) -> None:
+        """Commit a queue and the feedback that produced it together."""
 
         if session_id is None or not self.history_enabled:
             return
@@ -409,6 +412,9 @@ class TonepathStore:
             for position, candidate in enumerate(candidates)
         ]
         with self.conn:
+            if feedback is not None:
+                kind, track_id = feedback
+                self._insert_feedback(kind, None, session_id, track_id)
             self.conn.execute("DELETE FROM session_queue_items WHERE session_id = ?", (session_id,))
             self.conn.executemany(
                 """
@@ -590,12 +596,17 @@ class TonepathStore:
 
         if not self.history_enabled:
             return False
+        with self.conn:
+            self._insert_feedback(feedback_type, value, session_id, track_id)
+        return True
+
+    def _insert_feedback(
+        self, feedback_type: str, value: str | None, session_id: int | None, track_id: int | None,
+    ) -> None:
         self.conn.execute(
             "INSERT INTO feedback (session_id, track_id, type, value) VALUES (?, ?, ?, ?)",
             (session_id, track_id, feedback_type, value),
         )
-        self.conn.commit()
-        return True
 
     def set_track_reaction(self, track_id: int, reaction: TrackReaction) -> None:
         """Set one stable reaction for a persisted track."""

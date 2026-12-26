@@ -753,20 +753,35 @@ def evaluate_bakeoff_engine(store: TonepathStore, scenario: dict[str, object], e
     }
 
 
+def _unique_phase_picks(
+    ranked: list[CandidateScore], used_keys: set[tuple[str, str, int]], limit: int,
+) -> list[CandidateScore]:
+    picks: list[CandidateScore] = []
+    for candidate in ranked:
+        key = canonical_track_key(candidate.track)
+        if key in used_keys:
+            continue
+        used_keys.add(key)
+        picks.append(candidate)
+        if len(picks) == limit:
+            break
+    return picks
+
+
 def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list[CandidateScore]:
     """Return a CLAP text-audio reranked path from cached audio embeddings."""
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
     tracks = store.list_tracks(effective_metadata=True)
     selected: list[CandidateScore] = []
-    used_ids: set[int] = set()
+    preferences = store.preference_snapshot()
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
         text_embedding = read_or_create_clap_text_embedding(probe)
         scored: list[CandidateScore] = []
         for track in tracks:
-            if track.id is None or track.id in used_ids or canonical_track_key(track) in used_keys:
+            if track.id is None or preferences.reactions.get(track.id) == "disliked" or canonical_track_key(track) in used_keys:
                 continue
             audio_embedding = read_clap_audio_embedding(track)
             if audio_embedding is None:
@@ -782,12 +797,7 @@ def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list
                 )
             )
         scored.sort(key=lambda candidate: candidate.score, reverse=True)
-        for candidate in scored[:per_phase]:
-            selected.append(candidate)
-            key = canonical_track_key(candidate.track)
-            used_keys.add(key)
-            if candidate.track.id is not None:
-                used_ids.add(candidate.track.id)
+        selected.extend(_unique_phase_picks(scored, used_keys, per_phase))
     return selected[:limit]
 
 
@@ -797,17 +807,17 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
     pool_size = max(per_phase * 4, 12)
     tracks = store.list_tracks(effective_metadata=True)
+    preferences = store.preference_snapshot()
     selected: list[CandidateScore] = []
-    used_ids: set[int] = set()
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
         text_embedding = read_or_create_clap_text_embedding(probe)
         selector_pool: list[CandidateScore] = []
         for track in tracks:
-            if track.id is None or track.id in used_ids or canonical_track_key(track) in used_keys:
+            if track.id is None or preferences.reactions.get(track.id) == "disliked" or canonical_track_key(track) in used_keys:
                 continue
-            selector_pool.append(score_track(store, track, phase))
+            selector_pool.append(score_track(store, track, phase, preferences=preferences))
         selector_pool.sort(key=lambda candidate: candidate.score, reverse=True)
 
         hybrid_pool = [
@@ -815,18 +825,7 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
             for candidate in selector_pool[:pool_size]
         ]
         hybrid_pool.sort(key=lambda candidate: candidate.score, reverse=True)
-        added = 0
-        for candidate in hybrid_pool:
-            if added >= per_phase:
-                break
-            key = canonical_track_key(candidate.track)
-            if key in used_keys:
-                continue
-            selected.append(candidate)
-            used_keys.add(key)
-            if candidate.track.id is not None:
-                used_ids.add(candidate.track.id)
-            added += 1
+        selected.extend(_unique_phase_picks(hybrid_pool, used_keys, per_phase))
     return selected[:limit]
 
 

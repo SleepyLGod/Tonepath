@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,78 @@ from tonepath.session import SessionRunner
 
 
 class SessionRunnerTest(unittest.TestCase):
+    def test_rebuild_preserves_remaining_slots_and_current_track(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            for index in range(14):
+                self.add_track(store, tmp, f"{index}.mp3")
+            runner = SessionRunner(store, "from irritated to focus in 30 minutes")
+            runner.current_index = 3
+            before = list(runner.queue)
+            runner.apply_feedback("too-loud")
+            self.assertEqual(runner.queue[:4], before[:4])
+            self.assertEqual(len(runner.queue), 6)
+            self.assertEqual([c.phase.label for c in runner.queue[4:]], ["focus", "focus"])
+            runner.apply_feedback("no-vocals")
+            self.assertEqual(len(runner.queue), 6)
+            self.assertEqual([c.phase.label for c in runner.queue[4:]], ["focus", "focus"])
+            self.assertTrue(all(c.phase.vocal_policy == "avoid" for c in runner.queue[4:]))
+            store.close()
+
+    def test_skip_reselects_next_slot_and_does_not_demote_future_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            for index in range(12):
+                self.add_track(store, tmp, f"{index}.mp3")
+            runner = SessionRunner(store, "from irritated to focus in 30 minutes")
+            runner.current_index = 3
+            original = list(runner.queue)
+            runner.apply_feedback("skip")
+            self.assertEqual(runner.current_index, 4)
+            self.assertEqual(runner.queue[:4], original[:4])
+            self.assertEqual([c.phase.label for c in runner.queue[4:]], ["focus", "focus"])
+            self.assertEqual(len(runner.queue), 6)
+            self.assertTrue(store.feedback_counts_for_track(original[3].track.id).get("skip"))
+            fresh = SessionRunner(store, runner.prompt)
+            self.assertEqual([c.track.id for c in fresh.queue], [c.track.id for c in original])
+            store.close()
+
+    def test_skip_persistence_failure_keeps_current_index_and_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            for index in range(8):
+                self.add_track(store, tmp, f"{index}.mp3")
+            runner = SessionRunner(store, "focus")
+            before = list(runner.queue)
+            snapshot = store.session_queue_items(runner.session_id)
+            store.conn.execute(
+                "CREATE TEMP TRIGGER reject_queue BEFORE INSERT ON session_queue_items "
+                "BEGIN SELECT RAISE(ABORT, 'write failed'); END"
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "write failed"):
+                runner.apply_feedback("skip")
+            self.assertEqual(runner.current_index, 0)
+            self.assertEqual(runner.queue, before)
+            self.assertEqual(store.session_queue_items(runner.session_id), snapshot)
+            self.assertEqual(store.session_feedback_rows(runner.session_id), [])
+            store.close()
+
+    def test_repeated_rebuild_uses_base_targets_and_rolls_back_failed_adjustments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            self.addCleanup(store.close)
+            for index in range(12):
+                self.add_track(store, tmp, f"{index}.mp3")
+            runner = SessionRunner(store, "from irritated to focus in 30 minutes")
+            runner.apply_feedback("too-loud")
+            runner.apply_feedback("no-vocals")
+            self.assertAlmostEqual(runner.queue[-1].phase.target_energy, .35)
+            before = (runner.energy_delta, runner.force_no_vocals, list(runner.queue))
+            with patch.object(store, "replace_session_queue", side_effect=RuntimeError("write failed")):
+                with self.assertRaisesRegex(RuntimeError, "write failed"):
+                    runner.apply_feedback("too-loud")
+            self.assertEqual((runner.energy_delta, runner.force_no_vocals, runner.queue), before)
+
     def test_skip_moves_current_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")

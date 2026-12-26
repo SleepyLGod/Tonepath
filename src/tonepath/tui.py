@@ -412,17 +412,30 @@ class TonepathApp(App[None]):
             self.log_event("Enter a listening goal first.")
             return
         was_playing = self.playback_status == "Playing"
-        self.apply_feedback("skip")
-        if was_playing:
+        if not self.apply_feedback("skip"):
+            return
+        candidate = self.runner.current()
+        if was_playing and candidate is not None:
             self.start_current_playback(mark_previous_skipped=True)
             return
-        candidate = self.runner.current() if self.runner is not None else None
+        self.stop_before_track_change(skipped=True)
         if candidate is None:
-            self.playback_status = "No tracks"
+            self.playback_status = "Finished"
             self.log_event("Skipped. No next track available.")
         else:
             self.log_event(f"Skipped to: {candidate.track.title or candidate.track.path.name}")
         self.refresh_session_view()
+
+    def stop_before_track_change(self, *, skipped: bool = False) -> None:
+        """Release the old track when navigation does not start a replacement."""
+
+        if self.playback is not None:
+            self.playback.stop_current(mark_skipped=skipped)
+        self.playback_generation += 1
+        self.playback_state_busy = False
+        self.playback_status = "Ready"
+        self.live_playback_state = PlaybackState(False, False, None, None, None)
+        self.pulse_tick = 0
 
     def action_next_track(self) -> None:
         """Move to the next candidate without recording negative feedback."""
@@ -446,8 +459,7 @@ class TonepathApp(App[None]):
             self.log_event("No next track." if direction > 0 else "No previous track.")
             return
         if not was_playing:
-            self.live_playback_state = PlaybackState(False, False, None, None, None)
-            self.pulse_tick = 0
+            self.stop_before_track_change()
         candidate = self.runner.current()
         if candidate is None:
             self.playback_status = "No tracks"
@@ -1290,17 +1302,22 @@ class TonepathApp(App[None]):
         for line in preview:
             self.log_event(line)
 
-    def apply_feedback(self, feedback_type: FeedbackType) -> None:
+    def apply_feedback(self, feedback_type: FeedbackType) -> bool:
         """Apply one feedback action to the active session."""
 
         if self.runner is None:
             self.log_event("No active session.")
-            return
-        message = self.runner.apply_feedback(feedback_type)
+            return False
+        try:
+            message = self.runner.apply_feedback(feedback_type)
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as exc:
+            self.log_event(f"Could not adjust this path: {exc}")
+            return False
         self.log_event(message)
         if self.runner.session_id is not None and self.runner.store.history_enabled:
             self.log_event(profile_learning_hint())
         self.refresh_session_view()
+        return True
 
     def toggle_track_reaction(self, reaction: TrackReaction) -> None:
         """Toggle a current-track reaction without rebuilding the active queue."""
@@ -1602,7 +1619,7 @@ class TonepathApp(App[None]):
             return
         candidate = self.runner.current()
         if candidate is None:
-            self.playback_status = "No tracks"
+            self.playback_status = "Finished" if self.runner.queue else "No tracks"
             self.log_event("No current track to play.")
             self.refresh_session_view()
             return
@@ -1808,6 +1825,8 @@ class TonepathApp(App[None]):
             return "No active session."
         candidate = self.runner.current()
         if candidate is None:
+            if self.runner.queue:
+                return "End of path. Press < to go back or / for a new Request."
             return empty_path_guidance(self.store) if self.store is not None else "Queue is empty."
         features = self.store.get_features(candidate.track.id) if self.store is not None and candidate.track.id else None
         energy = "--" if features is None or features.energy is None else f"{features.energy:.2f}"
@@ -1955,7 +1974,7 @@ class TonepathApp(App[None]):
                 "x          stop playback",
                 "m          playback mode",
                 "Feedback",
-                "s          skip and record negative feedback",
+                "s          not right now; adjusts this path, not future Requests",
                 "l          like / clear like; affects future Requests",
                 "u          dislike / clear dislike; hides from future Requests",
                 "h          browse, preview, and restore disliked tracks",

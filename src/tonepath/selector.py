@@ -278,12 +278,10 @@ def score_track(
     if reaction == "liked":
         score += 1.5
         reasons.append("you liked this track")
-    score -= feedback.get("skip", 0) * 2.0
-    score -= feedback.get("too-loud", 0) * 1.0
-    score -= feedback.get("too-slow", 0) * 0.5
-    score -= feedback.get("no-vocals", 0) * 1.0
-
-    if feedback:
+    # A skip is session evidence, not a persistent per-track penalty.
+    penalty = feedback.get("too-loud", 0) + 0.5 * feedback.get("too-slow", 0) + feedback.get("no-vocals", 0)
+    if penalty:
+        score -= penalty
         reasons.append("previous local feedback adjusted the score")
 
     if profile_enabled:

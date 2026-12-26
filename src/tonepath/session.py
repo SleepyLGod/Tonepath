@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections import Counter
 from dataclasses import replace
 
@@ -123,30 +124,33 @@ class SessionRunner:
             return self.toggle_track_reaction("liked")
 
         candidate = self.current()
-        track_id = candidate.track.id if candidate and candidate.track.id is not None else None
+        if candidate is None:
+            raise RuntimeError("No current track to adjust.")
         if not self.store.history_enabled:
             self.session_id = None
-        if self.session_id is not None:
-            self.store.record_feedback(feedback_type, session_id=self.session_id, track_id=track_id)
 
+        previous_adjustments = (self.energy_delta, self.force_no_vocals)
         if feedback_type == "skip":
-            if self.current_index < len(self.queue):
-                self.current_index += 1
-            self.rebuild_future()
-            return "Skipped current track."
-        if feedback_type == "no-vocals":
+            message = "Skipped current track."
+        elif feedback_type == "no-vocals":
             self.force_no_vocals = True
-            self.rebuild_future()
-            return "No-vocals constraint applied to upcoming tracks."
-        if feedback_type == "too-loud":
+            message = "No-vocals constraint applied to upcoming tracks."
+        elif feedback_type == "too-loud":
             self.energy_delta = max(self.energy_delta - 0.15, -0.35)
-            self.rebuild_future()
-            return "Reduced upcoming energy target."
-        if feedback_type == "too-slow":
+            message = "Reduced upcoming energy target."
+        elif feedback_type == "too-slow":
             self.energy_delta = min(self.energy_delta + 0.1, 0.3)
-            self.rebuild_future()
-            return "Raised upcoming energy target."
-        raise ValueError(f"Unsupported feedback type: {feedback_type}")
+            message = "Raised upcoming energy target."
+        else:
+            raise ValueError(f"Unsupported feedback type: {feedback_type}")
+        try:
+            self.rebuild_future(feedback=(feedback_type, candidate.track.id))
+        except (RuntimeError, OSError, ValueError, sqlite3.Error):
+            self.energy_delta, self.force_no_vocals = previous_adjustments
+            raise
+        if feedback_type == "skip":
+            self.current_index += 1
+        return message
 
     def toggle_track_reaction(self, reaction: TrackReaction) -> str:
         """Toggle a stable reaction without changing the active path."""
@@ -163,11 +167,11 @@ class SessionRunner:
             return "Liked; future Requests will remember this track."
         return "Disliked; future Requests will hide this track."
 
-    def rebuild_future(self) -> None:
+    def rebuild_future(self, *, feedback: tuple[FeedbackType, int | None] | None = None) -> None:
         """Re-select upcoming tracks while keeping already reached tracks stable."""
 
         self.discard_erased_preferences()
-        keep = self.queue[: min(self.current_index + 1, len(self.queue))]
+        keep = self.queue[: self.current_index + 1]
         used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
         # Never restart the transition or extend the path when adjusting the tail.
         active_plan = self.active_plan()
@@ -182,7 +186,7 @@ class SessionRunner:
             preferences=self.preferences,
         )
         new_queue = [*keep, *future]
-        self.store.replace_session_queue(self.session_id, new_queue)
+        self.store.replace_session_queue(self.session_id, new_queue, feedback=feedback)
         self.queue = new_queue
 
     def adjust_phase(self, phase: SessionPhase) -> SessionPhase:

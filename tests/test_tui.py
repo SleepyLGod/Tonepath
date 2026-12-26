@@ -602,6 +602,27 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(start.call_count, 2)
                 self.assertTrue(stop.called)
 
+    async def test_skip_while_paused_and_at_end_releases_the_old_player(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess()]) as start:
+                async with app.run_test() as pilot:
+                    await pilot.press("space", "space", "s")
+                    self.assertEqual(app.playback_status, "Ready")
+                    self.assertIsNone(app.playback.process)
+                    await pilot.press("space")
+                    self.assertEqual(start.call_args.args[0], [app.runner.current().track.path])
+                    await pilot.press("s", "s")
+                    self.assertIsNone(app.runner.current())
+                    self.assertEqual(app.playback_status, "Finished")
+                    self.assertIn("End of path", app.now_playing_text())
+                    self.assertIsNone(app.playback.process)
+                    self.assertEqual(len(app.store.session_feedback_rows(app.runner.session_id)), 2)
+
     async def test_tui_next_and_previous_do_not_record_feedback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
