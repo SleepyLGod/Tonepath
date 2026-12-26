@@ -33,12 +33,12 @@ For detailed usage, model setup, evaluation, profile learning, and privacy notes
 | Local library | Implemented | Scans local audio metadata, stores tracks/features/sessions/feedback in SQLite under `TONEPATH_HOME`. |
 | Planning | Implemented | Deterministic Chinese/English prompt parsing and state-transition phase planning. |
 | Selection | Implemented | Explainable deterministic scoring with confidence labels, profile-rule support, low-stimulation semantic safety, and gentle-uplift affect handling. |
-| Playback | Implemented | Local `mpv` adapter with foreground, background, stop, and `--dry-run` preview. |
+| Playback | Implemented | Local `mpv` JSON IPC with real pause/resume, seek, volume, progress, and foreground/background CLI playback. |
 | TUI | MVP | Textual workbench for prompt intake, playback, reactions, disliked-track preview, history, memory, privacy, and setup. |
 | Audio analysis | Basic + optional models | Default lightweight analysis plus optional MIR, Essentia-TF tagging/affect, experimental CLAP bake-off, and separator fallback paths. |
-| Profile learning | Early-stage | Stable reactions, contextual feedback, suggestions, Markdown memory/evidence, rule apply, and profile comparison are available. |
+| Profile learning | Early-stage | Stable reactions, feedback, Markdown Memory, pending suggestions, explicit apply/dismiss, single-rule removal, and profile comparison. Listening quality still needs user validation. |
 | Data & Privacy | CLI + TUI implemented | Five-category local inventory, sanitized export, and typed preview-before-delete controls. |
-| LLM/Codex | Opt-in | Used for intent parsing, audit, and profile suggestions only when explicitly invoked. |
+| LLM/Codex | Opt-in | AI Assist can parse new Requests and consolidate Memory; suggestions require explicit apply, and audits do not change playback. |
 
 ## Requirements
 

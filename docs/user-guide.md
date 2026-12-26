@@ -61,7 +61,7 @@ uv run tonepath library clear-meta 42
 
 Overrides are stored in Tonepath's SQLite `track_enrichment` table as local metadata evidence. They affect display, duplicate detection, `status`, `listen`, TUI, and evaluation output, but they do not modify scanned raw tags, model caches, or the music files themselves.
 
-`tonepath listen "..."` is the smart default CLI entrypoint. It checks readiness, reports the active experience mode, uses local deterministic planning by default, uses Smart-mode LLM intent parsing only when configured, and then previews or plays a local state-transition path. Long-term preference changes still require explicit `profile inspect` plus `profile apply` or `profile apply-group`.
+`tonepath listen "..."` checks readiness and previews or plays a local listening path. It uses local planning by default. Smart mode can use AI Assist to interpret your Request when configured. Like and Dislike are saved directly; suggested preferences only take effect after you apply them.
 
 Run a short preparation pass for testing:
 
@@ -83,7 +83,7 @@ uv run tonepath scan /path/to/music
 
 The TUI opens as a local workbench. On a genuinely new `TONEPATH_HOME`, it first opens **Getting Started** so you can choose Music, Experience, and Review & Start without learning the advanced config names. Once a config exists, setup no longer opens automatically. Press `c` outside Request or Memory input whenever you want to review or change one setup area.
 
-Run `uv run tonepath` or `uv run tonepath tui`, type a listening goal, and press Enter to create a session. Passing a prompt to `tonepath tui "..."` creates the session immediately, but still does not autoplay. Playback events are recorded locally in SQLite for future preference learning.
+Run `uv run tonepath` or `uv run tonepath tui`, type a listening goal, and press Enter to create a session. Passing a prompt to `tonepath tui "..."` creates the session immediately, but still does not autoplay. With playback history enabled, Tonepath records playback events locally in SQLite.
 
 Setup saves configuration only after the review step. Preparing the library and downloading optional local models are separate confirmations. TUI preparation runs in the background: Help, themes, and playback remain responsive, and the current queue does not change. Newly scanned evidence is used by the next Request. Privacy deletion is unavailable until preparation finishes so the two tasks cannot rewrite the same local state concurrently.
 
@@ -103,7 +103,7 @@ space / p  play, pause, or resume
 Left/Right seek backward/forward 10 seconds
 Up/Down    raise/lower volume by 5%
 x          stop playback
-s          skip and record negative feedback
+s          skip for now and adjust the remaining path
 >          next track without feedback
 <          previous track without feedback
 l          like / clear Like; affects future Requests only
@@ -124,6 +124,7 @@ Ctrl+G     view existing suggestions locally
 g          generate with AI while the Suggestions table is focused
 j / k      move through suggestions
 Enter      apply selected suggestion when suggestions are focused
+Tab        move to Apply, Dismiss, or Remove; Enter activates the button
 t          cycle visual theme
 i          show AI Assist status
 e          expand/collapse event log
@@ -355,7 +356,7 @@ Without `TRACK_ID`, Like/Dislike/Clear target the song currently playing through
 
 Each Request uses the preferences in effect when you submit it. Reaction badges update immediately, but Skip, quieter, more energy, and no vocals rebuild the remaining path using the original preferences. The Why panel describes the choice at selection time. Exact replay loads the saved order; later adjustments use preferences from when you loaded it. Deleting Personalization clears those preferences even for a loaded path, without stopping playback.
 
-Contextual feedback describes the current listening situation:
+The following CLI commands record session feedback when playback history is on. They do not control the player or rebuild a running TUI queue:
 
 ```bash
 uv run tonepath feedback skip
@@ -364,7 +365,13 @@ uv run tonepath feedback too-slow
 uv run tonepath feedback no-vocals
 ```
 
-Skip remains different from Dislike: Skip says "not right now" and rebuilds the future queue; Dislike says "hide this song from future Requests." Current reactions are included in privacy-safe profile evidence and take priority over old Like events.
+In the player, choose the action that matches what you mean:
+
+- `>` **Next**: move forward without giving feedback.
+- `s` **Skip**: not right now. Rebuild only the remaining phase slots, without adding extra tracks or penalizing this song in future Requests. With history on, a saved skip can support a suggestion, but you decide whether to apply it.
+- `u` **Dislike**: hide this song from future Requests without interrupting it now. Use `h` to review or restore hidden songs.
+
+The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time. `checked` means a safety check ran; `caution` means the track has conflicting evidence. Neither label guarantees that a song will feel calm.
 
 Inspect and manage profile learning:
 
@@ -375,12 +382,23 @@ uv run tonepath profile suggest --llm --memory --confirm
 uv run tonepath profile suggest --codex --memory
 uv run tonepath profile apply <suggestion-id>
 uv run tonepath profile apply-group <group-id>
+uv run tonepath profile dismiss <suggestion-id>
+uv run tonepath profile remove-rule <rule-id>
+uv run tonepath profile remove-rule <rule-id> --confirm
 uv run tonepath eval profile "我要写论文，四十五分钟，低刺激，最好不要人声" --limit 8
 ```
 
 Profile suggestions are pending until explicitly applied. Applied suggestions become local `profile_rules`; selector explanations show profile-rule impact when a rule changes a candidate score. Suggestion groups are a review/apply convenience so complementary rules, such as lower vocalness plus high-BPM demotion, can be applied together.
 
 Review the full set of changes before applying a group. Use the group ID from the latest `profile inspect`, not an old position or a scope name. If the rules have changed, review the refreshed list and confirm again.
+
+Use `profile dismiss` to hide a pending suggestion from this batch without deleting its evidence. A later batch may suggest it again. If several batches share the same suggestion ID, use `Ctrl+G` in the TUI to review and dismiss a specific group.
+
+To remove one active preference, find its ID in `profile inspect`. Preview with `profile remove-rule ID`, then add `--confirm`. Memory notes, reactions, feedback, other rules, history, and the loaded path stay intact. If the original suggestion is still cached and no other rule covers it, you can review it again. Removing a rule does not restore an older version.
+
+In the TUI, `Ctrl+G` opens local Suggestions. Use the arrows or click a row to review the group. Press Enter on the row to apply it, or Tab to **Dismiss** and press Enter to ignore the group. `Ctrl+P` shows your Memory Profile and any active preferences. Select a rule, Tab to **Remove...**, then confirm or cancel. Changes affect future Requests only.
+
+Suggestions must be global or match a supported phase. Tonepath checks the target, threshold and weight before allowing a suggestion to change your preferences.
 
 ## Private Memory and Tree-Hole Notes
 
