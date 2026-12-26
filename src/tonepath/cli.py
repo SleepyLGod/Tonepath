@@ -6,9 +6,11 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -67,6 +69,7 @@ from tonepath.model_runtime import (
     setup_essentia_tf_runtime,
 )
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track, TrackReaction
+from tonepath.path_evaluation import evaluate_paths, path_report_text
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter, PlaybackControlError
 from tonepath.playback_controller import PlaybackController
@@ -1136,6 +1139,53 @@ def library_clear_meta(track_id: Annotated[int, typer.Argument(help="Track id to
     finally:
         store.close()
     console.print(f"Cleared {deleted} local metadata override field(s) for track {track_id}: {display_label(track)}")
+
+
+@eval_app.command("path")
+def eval_path(
+    prompt: Annotated[str | None, typer.Argument(help="Listening request to evaluate.")] = None,
+    suite: Annotated[bool, typer.Option("--suite", help="Evaluate all built-in prompts locally.")] = False,
+    llm: Annotated[bool, typer.Option("--llm", help="Use Smart intent parsing for a single prompt.")] = False,
+    confirm: Annotated[bool, typer.Option("--confirm", help="Allow sending this prompt to the configured provider.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Include the full queue and evidence.")] = False,
+) -> None:
+    """Check complete listening paths without playback or saving sessions. Local by default."""
+
+    if (prompt is not None and not prompt.strip()) or suite == (prompt is not None):
+        raise typer.BadParameter("Provide one non-empty prompt or --suite, not both.")
+    if llm != confirm or (suite and llm):
+        raise typer.BadParameter("Use --llm --confirm together with a single prompt. --suite is local only.")
+    try:
+        with closing(TonepathStore(read_only=True)) as store:
+            preferences = store.preference_snapshot()
+            parser = "local"
+            plan = None
+            if llm and prompt:
+                settings = tonepath_config.load_config()
+                if settings.experience.mode != "smart" or not settings.privacy.send_to_llm:
+                    raise typer.BadParameter("Enable Smart and allow AI Assist in setup first.")
+                provider = provider_config()
+                if not provider.configured:
+                    raise typer.BadParameter(f"Set {provider.api_key_env} before using --llm.")
+                parser = provider.provider
+                plan = plan_from_llm_payload(prompt, parse_prompt_with_llm(prompt, provider=parser))
+            elif prompt:
+                plan = plan_session(prompt)
+            reports = evaluate_paths(store, preferences, plan, parser=parser)
+    except sqlite3.Error as exc:
+        raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
+    except (RuntimeError, ValueError, OSError) as exc:
+        console.print(f"Path evaluation failed: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        print_json_payload(reports if suite else reports[0])
+        return
+    for report in reports:
+        console.print(path_report_text(report, compact=suite), markup=False)
+    if suite:
+        results = [report["result"] for report in reports]
+        console.print(" · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
 
 
 @eval_app.command("selection")

@@ -159,12 +159,16 @@ CREATE TABLE IF NOT EXISTS app_state (
 class TonepathStore:
     """Small SQLite repository for Tonepath local state."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, read_only: bool = False) -> None:
         self.path = path or config.db_path()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
+        if read_only:
+            self.conn = sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
-        self.init_schema()
+        if not read_only:
+            self.init_schema()
 
     def close(self) -> None:
         """Close the database connection."""

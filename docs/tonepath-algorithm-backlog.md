@@ -22,6 +22,6 @@ This backlog captures recommendation-quality issues that should be evaluated sep
 
 Keep algorithm and model changes out of Phase 2 memory/profile implementation unless a failing validation run clearly points to selector tuning or weak model evidence.
 
-Duration and arrival targets use whole songs. Verify the transition by ear, especially when too few tracks fit the time budget.
+Duration and arrival targets use whole songs. Use `eval path --suite` to spot skipped phases and timing differences, then verify the transition by ear. A queue can meet its total duration and still skip the middle phase.
 
 Remaining-queue rebuilds cannot increase the number of tracks or return to earlier phases. Replacement songs may have different lengths.

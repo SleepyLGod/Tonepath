@@ -310,4 +310,6 @@ Single-rule removal and pending-suggestion dismissal now provide a small prefere
 
 Skip, too-loud, too-slow, and no-vocals adjust only the loaded path. With history enabled, saved feedback can inform pending suggestions but does not directly penalize tracks in future Requests. Rebuilding keeps the remaining phase slots instead of repeating the full plan. CLAP/hybrid respect Dislike exclusions, but still require measured quality improvement before promotion.
 
+Use `eval path --suite` to check whole-song queues before listening. Unlike the fixed-size candidate benchmark, it shows when the destination phase starts for arrival requests, actual queue length, skipped phases and risks beyond the first three tracks. Use `eval path "<request>" --json` to review the exact order and preference evidence.
+
 Real listening validation remains open: confirm that fixed Like bonuses help without dominating phase fit, that Dislike recovery is understandable, and that Skip remains meaningfully different from Dislike. A larger dashboard or new retrieval database should follow a demonstrated gap, not just feature availability.

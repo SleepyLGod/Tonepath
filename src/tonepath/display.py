@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 
-from tonepath.models import CandidateScore, EnrichmentRecord, SessionPlan, Track
+from tonepath.models import CandidateScore, EnrichmentRecord, SessionPlan, TimeMode, Track
 
 
 NULL_MARKER = "(null)"
@@ -20,40 +20,75 @@ METADATA_TITLE_FIELD = "metadata:title"
 METADATA_ARTIST_FIELD = "metadata:artist"
 
 
-def _length(seconds: float) -> str:
+def format_length(seconds: float) -> str:
+    """Format planned audio length to the nearest second."""
+
     minutes, rest = divmod(round(seconds), 60)
     return f"{minutes}:{rest:02}" if rest else f"{minutes}m"
 
 
-def path_timing(plan: SessionPlan, queue: Sequence[CandidateScore]) -> str:
-    """Describe planned audio, never elapsed wall time or a promised mood change."""
+@dataclass(frozen=True)
+class PathTiming:
+    """Whole-song timing relative to the user's explicit goal, if any."""
 
-    request = plan.request
-    arrival = request.time_mode == "arrival"
-    parts = []
-    if request.time_mode != "default":
-        label = "Goal at" if arrival else "Target"
-        parts.append(f"{label} {_length(request.duration_sec)}")
+    time_mode: TimeMode
+    target_sec: int | None
+    queue_sec: float | None
+    arrival_sec: float | None
+    difference_sec: int | None
+
+    def describe(self, final_phase: str) -> str:
+        """Describe planned audio, never elapsed wall time or a promised mood change."""
+
+        arrival = self.time_mode == "arrival"
+        parts = []
+        if self.target_sec is not None:
+            label = "Goal at" if arrival else "Target"
+            parts.append(f"{label} {format_length(self.target_sec)}")
+        if self.queue_sec is None:
+            return " · ".join([*parts, "Queue unknown"])
+        if arrival:
+            parts.append(f"{final_phase} at {format_length(self.arrival_sec)}" if self.arrival_sec is not None else "Goal missing")
+        parts.append(f"Queue {format_length(self.queue_sec)}")
+        if self.difference_sec:
+            early, late = ("early", "late") if arrival else ("short", "over")
+            parts.append(f"{format_length(abs(self.difference_sec))} {early if self.difference_sec < 0 else late}")
+        return " · ".join(parts)
+
+
+def queue_seconds(queue: Sequence[CandidateScore]) -> float | None:
+    """Require a measured duration for every track in a queue or segment."""
+
     elapsed = 0.0
-    boundary = None
     for item in queue:
-        if arrival and boundary is None and item.phase.label == plan.phases[-1].label:
-            boundary = elapsed
         duration = item.track.duration
         if not duration or not isfinite(duration) or duration < 0:
-            parts.append("Queue unknown")
-            return " · ".join(parts)
+            return None
         elapsed += duration
-    if arrival:
-        parts.append(f"{plan.phases[-1].label} at {_length(boundary)}" if boundary is not None else "Goal missing")
-    parts.append(f"Queue {_length(elapsed)}")
-    actual = boundary if arrival else elapsed
-    if request.time_mode != "default" and actual is not None:
-        difference = round(actual) - request.duration_sec
-        if difference:
-            early, late = ("early", "late") if arrival else ("short", "over")
-            parts.append(f"{_length(abs(difference))} {early if difference < 0 else late}")
-    return " · ".join(parts)
+    return elapsed
+
+
+def measure_path(plan: SessionPlan, queue: Sequence[CandidateScore]) -> PathTiming:
+    """Measure arrival at the first song of the final phase, not its end."""
+
+    mode = plan.request.time_mode
+    target = plan.request.duration_sec if mode != "default" else None
+    total = queue_seconds(queue)
+    arrival = None
+    if mode == "arrival":
+        for index, item in enumerate(queue):
+            if item.phase.label == plan.phases[-1].label:
+                arrival = queue_seconds(queue[:index])
+                break
+    actual = arrival if mode == "arrival" else total
+    delta = round(actual) - target if queue and target is not None and actual is not None else None
+    return PathTiming(mode, target, total, arrival, delta)
+
+
+def path_timing(plan: SessionPlan, queue: Sequence[CandidateScore]) -> str:
+    """Return the timing summary shared by CLI and TUI."""
+
+    return measure_path(plan, queue).describe(plan.phases[-1].label)
 
 
 def clean_metadata_text(value: str | None) -> str | None:

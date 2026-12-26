@@ -313,6 +313,9 @@ Evaluate selection quality without playback or profile writes:
 ```bash
 uv run tonepath eval intent
 uv run tonepath eval intent --json
+uv run tonepath eval path "我很焦虑，想二十分钟后平静下来，不要压抑"
+uv run tonepath eval path "focus for 45 minutes, no vocals" --json
+uv run tonepath eval path --suite
 uv run tonepath eval selection "我现在很烦，想半小时后进入写代码状态，不要人声" --limit 8
 uv run tonepath eval selection "我现在很烦，想半小时后进入写代码状态，不要人声" --json
 uv run tonepath eval suite --limit 5
@@ -327,7 +330,13 @@ uv run tonepath eval rerank "我现在很烦，想半小时后进入写代码状
 
 `eval intent` checks the packaged Chinese/English prompt-intent fixture corpus. Tonepath uses a deterministic bilingual parser as its local baseline; public corpora such as MASSIVE, GoEmotions, Chinese emotion lexicons, MusicCaps, and MTG-Jamendo are useful references for vocabulary and test design, but Tonepath does not download or vendor those datasets at runtime.
 
-`eval suite` runs a small built-in set of product prompts and flags likely quality problems such as high vocalness in no-vocals results, high stimulation in focus/decompress phases, or low-evidence top candidates. It is read-only: it does not create sessions, playback rows, feedback, or profile rules.
+**What would play?** `eval path` checks the complete queue for a new Request, using your current Likes, Dislikes and applied rules. It opens the library read-only and never starts playback. The report separates the first three tracks from the whole path, shows skipped phases, and names the track numbers behind warnings. Add `--json` for every track in playback order, with scores, reasons and missing evidence. A rule affecting a score doesn't necessarily change the order.
+
+“Calm down in 20 minutes” measures when the first calm track starts. “Listen for 20 minutes” measures the whole queue. Whole songs may run short or long; the report shows the difference, not a timing grade. Without a time request there's no target. A pass does not measure how the music makes you feel.
+
+Even in Smart mode, evaluation parses locally by default. To evaluate a single request with your configured Smart provider, use `uv run tonepath eval path "focus in 20 minutes" --llm --confirm`. This requires AI Assist consent and a provider key. Only the request goes to the intent parser; provider errors stop the evaluation. `eval path --suite` always runs locally and applies the built-in checks to complete paths.
+
+`eval suite` runs a small built-in set of product prompts on fixed-size candidate samples and flags likely quality problems such as high vocalness in no-vocals results, high stimulation in focus/decompress phases, or low-evidence top candidates. It is read-only: it does not create sessions, playback rows, feedback, or profile rules.
 
 `eval bakeoff` compares the normal selector against optional experimental engines. CLAP uses deterministic English text probes derived from parsed intent so Chinese prompts are evaluated through the same structured intent layer. The `hybrid` engine keeps the selector as the safety layer and only uses CLAP as a small semantic reranker. Bake-off output is advisory only.
 

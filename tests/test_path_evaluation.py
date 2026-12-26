@@ -1,0 +1,177 @@
+"""Contracts for read-only evaluation of complete playback queues."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from tests.test_reactions import add_track
+from tonepath import config
+from tonepath.benchmark import load_benchmark_scenarios
+from tonepath.cli import app
+from tonepath.db import TonepathStore
+from tonepath.models import ProfileRule, TrackFeatures
+from tonepath.planner import plan_session
+from tonepath.selector import select_path
+from tonepath.session import SessionRunner
+
+
+class PathEvaluationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True))
+        config.write_config(config.preset_config("private", music_dir=Path(tmp)))
+        self.cli = CliRunner()
+        self.store = TonepathStore()
+        self.addCleanup(self.store.close)
+        for i in range(18):
+            track_id = add_track(self.store, tmp, f"song-{i:02}.mp3")
+            self.store.upsert_features(TrackFeatures(
+                track_id, energy=.4, bpm=90, loudness=-16, vocalness=.1, confidence="high",
+            ))
+
+    def report(self, prompt: str, *args: str) -> dict:
+        result = self.cli.invoke(app, ["eval", "path", prompt, *args, "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output)
+
+    def test_full_queue_matches_player_with_preferences_without_writes(self) -> None:
+        self.store.set_track_reaction(18, "liked")
+        self.store.set_track_reaction(1, "disliked")
+        rule = json.dumps({"rule_type": "prefer_lower_energy", "threshold": .5})
+        self.store.upsert_profile_rule(ProfileRule(None, "energy", rule, "manual", "high"))
+        before = self.store.path.read_bytes()
+        prompt = "focus for 30 minutes"
+        report = self.report(prompt)
+        self.assertEqual(before, self.store.path.read_bytes())
+        path = SessionRunner(self.store, prompt).queue
+        rows = report["queue"]
+        self.assertEqual(len(rows), 15)
+        self.assertEqual([(r["track"]["id"], r["phase"]) for r in rows],
+                         [(c.track.id, c.phase.label) for c in path])
+        self.assertNotIn(1, [r["track"]["id"] for r in rows])
+        self.assertEqual(report["preferences"]["liked_tracks"], 1)
+        self.assertEqual(report["preferences"]["rule_adjusted_tracks"], 15)
+        self.assertEqual(sum(p["duration_sec"] for p in report["phases"]), 1800)
+        self.assertEqual(report["timing"]["difference_sec"], 0)
+
+    def test_time_means_arrival_duration_or_no_goal(self) -> None:
+        for prompt, mode, target, total, arrival, delta in (
+            ("我很焦虑，想二十分钟后平静下来", "arrival", 1200, 1320, 1200, 0),
+            ("focus in 45 minutes", "arrival", 2700, 2160, 2040, -660),
+            ("focus for 45 minutes", "duration", 2700, 2160, None, -540),
+            ("focus for 1 minute", "duration", 60, 120, None, 60),
+            ("focus", "default", None, 720, None, None),
+        ):
+            with self.subTest(prompt=prompt):
+                report = self.report(prompt)
+                self.assertEqual(report["timing"], dict(time_mode=mode, target_sec=target,
+                                   queue_sec=total, arrival_sec=arrival, difference_sec=delta))
+        short = self.report("focus for 1 minute")
+        self.assertEqual([p["tracks"] for p in short["phases"]], [0, 0, 1])
+        self.assertEqual(short["result"], "WARN")
+        text = self.cli.invoke(app, ["eval", "path", "focus in 45 minutes"]).output
+        self.assertIn("focus at 34m", text)
+        self.assertIn("11m early", text)
+
+    def test_checks_early_and_late_risks_and_unknown_evidence(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = 0.9")
+        report = self.report("focus for 30 minutes, no vocals")
+        self.assertEqual(report["result"], "FAIL")
+        self.assertTrue(all("high vocalness in no-vocals candidate" in row["red_flags"]
+                            for row in report["queue"]))
+        self.assertEqual(report["first_three"], "FAIL")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = NULL")
+            self.store.conn.execute("UPDATE track_features SET vocalness = NULL")
+        report = self.report("focus for 30 minutes, no vocals")
+        self.assertIsNone(report["timing"]["queue_sec"])
+        self.assertIsNone(report["timing"]["difference_sec"])
+        self.assertEqual(report["first_three"], "WARN")
+        self.assertIn("vocalness", report["queue"][0]["missing_evidence"])
+
+    def test_late_violation_is_not_reported_as_an_opening_problem(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = 0.9 WHERE track_id = 18")
+        report = self.report("focus for 36 minutes, no vocals")
+        self.assertEqual(report["first_three"], "PASS")
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["queue"][-1]["track"]["id"], 18)
+        self.assertIn([18], [check["affected_ranks"] for check in report["checks"]])
+
+    def test_empty_path_does_not_claim_success_or_invent_an_arrival(self) -> None:
+        for track in self.store.list_tracks():
+            self.store.set_track_reaction(track.id, "disliked")
+        report = self.report("focus in 30 minutes")
+        self.assertEqual(report["result"], "FAIL")
+        self.assertIn("feedback clear", str(report["checks"]))
+        self.assertIsNone(report["timing"]["arrival_sec"])
+        self.assertIsNone(report["timing"]["difference_sec"])
+
+    def test_checks_catch_regressions_even_if_selector_returns_a_bad_queue(self) -> None:
+        prompt = "focus in 20 minutes"
+        queue = select_path(self.store, plan_session(prompt))
+        self.store.set_track_reaction(queue[0].track.id, "disliked")
+        with patch("tonepath.path_evaluation.select_path", return_value=[*queue[:-1], queue[0]]):
+            report = self.report(prompt)
+        failures = [c for c in report["checks"] if c["status"] == "fail"]
+        self.assertIn("no_duplicate_candidates", [c["type"] for c in failures])
+        self.assertIn("Disliked", str(failures))
+        self.assertIn("No tracks for focus", str(failures))
+        self.assertIsNone(report["timing"]["arrival_sec"])
+        self.assertIsNone(report["timing"]["difference_sec"])
+
+    def test_default_time_is_not_a_goal_and_calm_semantic_risks_are_visible(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET title = 'Military March ' || id")
+        report = self.report("sleep")
+        self.assertIsNone(report["intent"]["duration_min"])
+        self.assertIn("semantic risk: march_like", str(report["checks"]))
+        self.assertEqual(report["first_three"], "WARN")
+
+    def test_suite_uses_packaged_checks_without_candidate_limit(self) -> None:
+        before = self.store.path.read_bytes()
+        result = self.cli.invoke(app, ["eval", "path", "--suite", "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        reports = json.loads(result.output)
+        scenarios = load_benchmark_scenarios()
+        self.assertEqual([r["scenario_id"] for r in reports], [s["id"] for s in scenarios])
+        self.assertTrue(any(len(r["queue"]) > s["limit"] for r, s in zip(reports, scenarios)))
+        self.assertIn("max_stimulation_top_k", [c["type"] for c in reports[0]["checks"]])
+        self.assertEqual(self.report(scenarios[0]["prompt"]), reports[0])
+        self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_missing_library_and_invalid_invocations_do_not_initialize_storage(self) -> None:
+        home = config.data_dir() / "missing"
+        with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}):
+            for args in ([], [" "], ["focus", "--suite"], ["focus", "--confirm"], ["focus"]):
+                result = self.cli.invoke(app, ["eval", "path", *args])
+                self.assertNotEqual(result.exit_code, 0)
+            self.assertIn("prepare", result.output)
+            self.assertFalse(home.exists())
+
+    def test_smart_is_local_unless_configured_and_explicitly_confirmed(self) -> None:
+        with patch("tonepath.cli.parse_prompt_with_llm", return_value={"target_state": "calm"}) as parse:
+            args = ["eval", "path", "focus", "--llm", "--confirm"]
+            self.assertNotEqual(self.cli.invoke(app, args).exit_code, 0)
+            config.write_config(config.preset_config("smart", send_to_llm=True, llm_provider="deepseek"))
+            self.assertNotEqual(self.cli.invoke(app, args).exit_code, 0)
+            os.environ["DEEPSEEK_API_KEY"] = "test-secret"
+            self.assertEqual(self.report("focus")["parser"], "local")
+            self.assertNotEqual(self.cli.invoke(app, args[:-1]).exit_code, 0)
+            parse.assert_not_called()
+            report = self.report("focus", "--llm", "--confirm")
+            parse.assert_called_once_with("focus", provider="deepseek")
+            self.assertEqual(report["parser"], "deepseek")
+            self.assertEqual(report["phases"][-1]["phase"], "calm")
+            self.assertNotIn("test-secret", str(report))
+            parse.side_effect = RuntimeError("Provider unavailable")
+            failure = self.cli.invoke(app, args)
+            self.assertNotEqual(failure.exit_code, 0)
+            self.assertIn("Provider unavailable", failure.output)
+            self.assertNotIn("parser: local", failure.output)
