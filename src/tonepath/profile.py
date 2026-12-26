@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
@@ -21,7 +23,15 @@ from tonepath.db import TonepathStore
 from tonepath.display import display_artist, display_label, display_title
 from tonepath.llm import extract_chat_content, provider_config
 from tonepath.redaction import redact_memory_text, sanitize_evidence
-from tonepath.models import ProfileRule
+from tonepath.models import ProfileRule, SessionRequest
+from tonepath.planner import TARGET_STATE_KEYWORDS, build_phases
+
+
+SUPPORTED_SCOPES = {"global"} | {
+    phase.label
+    for target in TARGET_STATE_KEYWORDS
+    for phase in build_phases(SessionRequest("", "neutral", target, 1800))
+}
 
 
 SUPPORTED_RULE_TYPES = {
@@ -387,6 +397,10 @@ def suggest_with_llm(evidence: dict[str, object], provider: str | None = None, m
                     "Each suggestion must include suggestion_id, scope, rule_type, target, threshold, weight, "
                     "confidence, rationale, and evidence_count. Supported rule_type values are: "
                     "prefer_lower_loudness, prefer_lower_energy, prefer_lower_vocalness, demote_high_bpm, prefer_artist."
+                    f" Scope must be one of {', '.join(sorted(SUPPORTED_SCOPES))}. "
+                    "Weight must be greater than 0 and at most 1. Energy/vocalness thresholds must be 0..1, "
+                    "loudness -120..0 dBFS, BPM greater than 0 and at most 400. Target must match the rule's feature; "
+                    "prefer_artist requires a nonempty artist target."
                 ),
             },
             {"role": "user", "content": llm_profile_payload(evidence, memory_context)},
@@ -464,10 +478,7 @@ def save_suggestions(evidence: dict[str, object], suggestions: list[dict[str, ob
 def apply_suggestion(store: TonepathStore, suggestion_id: str) -> ProfileRule:
     """Apply one pending suggestion as a local profile rule."""
 
-    suggestion_payload = find_pending_suggestion(suggestion_id)
-    if suggestion_payload is None:
-        raise RuntimeError(f"No pending profile suggestion found for {suggestion_id}.")
-    rule = rule_from_suggestion(suggestion_payload)
+    rule = rule_from_suggestion(public_suggestion(_pending_record(suggestion_id)))
     store.upsert_profile_rule(rule)
     return rule
 
@@ -511,16 +522,59 @@ def apply_suggestion_group(store: TonepathStore, group_id: str) -> dict[str, obj
     }
 
 
-def find_pending_suggestion(suggestion_id: str) -> dict[str, object] | None:
-    """Find one pending suggestion in the local profile cache."""
+def _pending_record(suggestion_id: str) -> dict[str, object]:
+    """An ID shared by multiple generations cannot identify a reviewed change."""
 
     matches = [
-        public_suggestion(item) for item in suggestion_cache_records(include_applied=False)
+        item for item in suggestion_cache_records(include_applied=False)
         if item["suggestion_id"] == suggestion_id
     ]
     if len(matches) > 1:
-        raise RuntimeError("Multiple batches contain this ID. Review tonepath profile inspect and use apply-group.")
-    return matches[0] if matches else None
+        raise RuntimeError(
+            "Multiple suggestions share this ID. Use profile inspect and apply-group, "
+            "or review groups in the TUI (Ctrl+G) to apply or dismiss one."
+        )
+    if not matches:
+        raise RuntimeError(f"No pending profile suggestion found for {suggestion_id}.")
+    return matches[0]
+
+
+def dismiss_suggestion(suggestion_id: str) -> None:
+    """Ignore one pending suggestion while retaining its original evidence and payload."""
+
+    dismiss_cached_records([_pending_record(suggestion_id)])
+
+
+def dismiss_suggestion_group(group_id: str) -> None:
+    """Dismiss one pending group from its generation without applying its rules."""
+
+    group = next((item for item in suggestion_groups(include_applied=False) if item["group_id"] == group_id), None)
+    if group is None:
+        raise RuntimeError(f"No pending profile suggestion group found for {group_id}.")
+    dismiss_cached_records(group["_records"])
+
+
+def dismiss_cached_records(records: list[dict[str, object]]) -> None:
+    """Atomically save review decisions for records from one suggestion generation."""
+
+    path = Path(str(records[0]["_path"]))
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    dismissed = payload.get("dismissed_suggestion_ids", [])
+    if not isinstance(dismissed, list) or not all(isinstance(item, str) for item in dismissed):
+        raise RuntimeError("The suggestion cache has invalid dismissal data. Regenerate suggestions before trying again.")
+    selected = {record["suggestion_id"] for record in records}
+    batch_ids = [suggestion_id_for(item) for item in payload["suggestions"] if isinstance(item, dict)]
+    if any(batch_ids.count(suggestion_id) != 1 for suggestion_id in selected):
+        raise RuntimeError("Suggestion IDs changed or are not unique in this batch. Regenerate suggestions.")
+    payload["dismissed_suggestion_ids"] = [*dismissed, *(item["suggestion_id"] for item in records)]
+    original_stat = path.stat()
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+        temporary = Path(staging) / "suggestions.json"
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.chmod(0o600)
+        # Keep generation ordering stable when only a review decision changes.
+        os.utime(temporary, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+        temporary.replace(path)
 
 
 def list_pending_suggestions() -> list[dict[str, object]]:
@@ -607,20 +661,29 @@ def suggestion_cache_records(include_applied: bool) -> list[dict[str, object]]:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        if not isinstance(payload, dict):
+            continue
         suggestions = payload.get("suggestions")
         if not isinstance(suggestions, list):
+            continue
+        dismissed = payload.get("dismissed_suggestion_ids", [])
+        if not isinstance(dismissed, list):
             continue
         for suggestion_item in suggestions:
             if not isinstance(suggestion_item, dict):
                 continue
-            key = suggestion_rule_key(suggestion_item)
-            if key is None or (not include_applied and key in applied_keys):
+            try:
+                clean = sanitize_suggestion(suggestion_item, source=str(payload.get("source") or "profile-suggestion"))
+            except RuntimeError:
+                continue  # Invalid cached suggestions must never become applicable.
+            key = f"{clean['scope']}:{clean['rule_type']}:{clean['target']}"
+            if clean["suggestion_id"] in dismissed or (not include_applied and key in applied_keys):
                 continue
-            clean = sanitize_suggestion(suggestion_item, source=str(suggestion_item.get("source") or payload.get("source") or "profile-suggestion"))
             clean["_run_id"] = path.parent.name
             clean["_source"] = str(payload.get("source") or clean.get("source") or "profile-suggestion")
             clean["_rule_key"] = key
             clean["_mtime"] = path.stat().st_mtime
+            clean["_path"] = str(path)
             records.append(clean)
     return records
 
@@ -649,7 +712,9 @@ def suggestion_change(record: dict[str, object]) -> str:
         "prefer_lower_loudness": "Quieter tracks",
         "demote_high_bpm": "Reduce fast tracks",
         "prefer_artist": "Prefer artist",
-    }[str(record["rule_type"])]
+    }.get(str(record["rule_type"]))
+    if effect is None:
+        return "Unrecognized preference"
     target = record["target"] if record["rule_type"] == "prefer_artist" else record["threshold"]
     return f"{effect}: {target} (weight {record['weight']})"
 
@@ -687,16 +752,6 @@ def applied_profile_rule_keys() -> set[str]:
         connection.close()
 
 
-def suggestion_rule_key(payload: dict[str, object]) -> str | None:
-    """Return the profile rule key implied by one suggestion."""
-
-    try:
-        clean = sanitize_suggestion(payload, source=str(payload.get("source") or "profile-suggestion"))
-    except RuntimeError:
-        return None
-    return f"{clean['scope']}:{clean['rule_type']}:{clean['target']}"
-
-
 def active_rule_payload(rule: ProfileRule) -> dict[str, object]:
     """Return one active profile rule as a display-safe payload."""
 
@@ -704,6 +759,8 @@ def active_rule_payload(rule: ProfileRule) -> dict[str, object]:
     try:
         payload = json.loads(rule.value)
     except (json.JSONDecodeError, TypeError):
+        payload = None
+    if not isinstance(payload, dict):
         payload = {}
         parse_error = True
     return {
@@ -719,6 +776,7 @@ def active_rule_payload(rule: ProfileRule) -> dict[str, object]:
         "rationale": str(payload.get("rationale", "")),
         "evidence_count": payload.get("evidence_count"),
         "parse_error": parse_error,
+        "remove_command": f"uv run tonepath profile remove-rule {rule.id} --confirm",
     }
 
 
@@ -780,15 +838,37 @@ def sanitize_suggestions(value: object, source: str) -> list[dict[str, object]]:
     return [sanitize_suggestion(item, source=source) for item in value if isinstance(item, dict)]
 
 
+def suggestion_id_for(item: dict[str, object]) -> str:
+    """Read a suggestion ID, including the default used by older cached batches."""
+
+    return str(item.get("suggestion_id") or item.get("id") or f"{item.get('scope', 'global')}-{item.get('rule_type')}")
+
+
 def sanitize_suggestion(item: dict[str, object], source: str) -> dict[str, object]:
     """Validate and normalize one profile suggestion."""
 
     rule_type = str(item.get("rule_type") or "")
     if rule_type not in SUPPORTED_RULE_TYPES:
         raise RuntimeError(f"Unsupported profile rule type: {rule_type}")
-    suggestion_id = str(item.get("suggestion_id") or item.get("id") or f"{item.get('scope', 'global')}-{rule_type}")
+    suggestion_id = suggestion_id_for(item)
     scope = str(item.get("scope") or "global")
     target = str(item.get("target") or default_target(rule_type))
+    if scope not in SUPPORTED_SCOPES:
+        raise RuntimeError(f"Unsupported profile scope: {scope}")
+    if rule_type == "prefer_artist":
+        if not str(item.get("target") or "").strip():
+            raise RuntimeError("Artist preference requires an artist name.")
+    elif target != default_target(rule_type):
+        raise RuntimeError(f"Profile target does not match {rule_type}: {target}")
+    weight = suggestion_number(item, "weight", 0.5)
+    threshold = suggestion_number(item, "threshold", default_threshold(rule_type))
+    if not 0 < weight <= 1:
+        raise RuntimeError("Profile suggestion weight must be greater than 0 and at most 1.")
+    bounds = {"prefer_lower_energy": (0, 1), "prefer_lower_vocalness": (0, 1), "prefer_lower_loudness": (-120, 0), "demote_high_bpm": (0, 400)}
+    if rule_type in bounds:
+        lower, upper = bounds[rule_type]
+        if not lower <= threshold <= upper or (rule_type == "demote_high_bpm" and threshold == 0):
+            raise RuntimeError(f"Profile threshold is outside the supported range for {rule_type}.")
     confidence = str(item.get("confidence") or "low")
     if confidence not in {"low", "medium", "high"}:
         confidence = "low"
@@ -797,13 +877,28 @@ def sanitize_suggestion(item: dict[str, object], source: str) -> dict[str, objec
         "scope": scope,
         "rule_type": rule_type,
         "target": target,
-        "threshold": float_or_default(item.get("threshold"), default_threshold(rule_type)),
-        "weight": float_or_default(item.get("weight"), 0.5),
+        "threshold": threshold,
+        "weight": weight,
         "confidence": confidence,
         "source": str(item.get("source") or source),
         "rationale": str(item.get("rationale") or item.get("reason") or "Profile suggestion from local evidence."),
         "evidence_count": int_or_default(item.get("evidence_count"), 1),
     }
+
+
+def suggestion_number(item: dict[str, object], field: str, default: float) -> float:
+    """Read a finite suggestion number without silently repairing malformed input."""
+
+    value = item.get(field, default)
+    try:
+        if isinstance(value, bool):
+            raise ValueError("boolean is not a preference number")
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RuntimeError(f"Profile suggestion {field} must be a finite number.") from exc
+    if not math.isfinite(result):
+        raise RuntimeError(f"Profile suggestion {field} must be a finite number.")
+    return result
 
 
 def suggestion(
@@ -1111,21 +1206,12 @@ def default_threshold(rule_type: str) -> float:
     )
 
 
-def float_or_default(value: object, default: float) -> float:
-    """Return a float value or a default."""
-
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def int_or_default(value: object, default: int) -> int:
     """Return an integer value or a default."""
 
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

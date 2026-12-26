@@ -12,7 +12,15 @@ from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.models import ProfileRule, Track, TrackFeatures
 from tonepath.planner import plan_session
-from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions, suggest_with_llm
+from tonepath.profile import (
+    build_profile_evidence,
+    deterministic_suggestions,
+    dismiss_suggestion_group,
+    pending_suggestion_groups,
+    sanitize_suggestion,
+    save_suggestions,
+    suggest_with_llm,
+)
 from tonepath.selector import score_track
 
 
@@ -24,6 +32,182 @@ def plain_output(output: str) -> str:
 
 
 class ProfileLearningTest(unittest.TestCase):
+    def test_suggestion_rejects_invalid_numbers_scope_and_target(self) -> None:
+        valid = {"rule_type": "prefer_lower_vocalness", "scope": "focus", "target": "vocalness", "threshold": 0.35, "weight": 0.6}
+        for field, value in [("weight", "NaN"), ("weight", "Infinity"), ("weight", 1000000), ("weight", -1), ("weight", "bad"), ("threshold", 1.1), ("threshold", "NaN"), ("scope", "work"), ("target", "energy")]:
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(RuntimeError):
+                    sanitize_suggestion({**valid, field: value}, source="llm")
+
+    def test_remove_rule_previews_then_reverts_only_its_selection_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}, clear=True):
+                store, track_id = populated_store(tmp, loudness=-8.0, bpm=120.0, vocalness=0.2)
+                session_id = store.save_session(plan_session("focus 30m"))
+                store.record_feedback("too-loud", session_id=session_id, track_id=track_id)
+                store.set_track_reaction(track_id, "liked")
+                memory = home / "memory" / "profile.md"
+                memory.parent.mkdir(parents=True)
+                memory.write_text("My private notes", encoding="utf-8")
+                evidence = build_profile_evidence(store)
+                save_suggestions(evidence, deterministic_suggestions(evidence), "deterministic")
+                keep_id = store.upsert_profile_rule(ProfileRule(
+                    id=None, key="global:prefer_artist:artist", source="manual", confidence="high",
+                    value=json.dumps({"scope": "global", "rule_type": "prefer_artist", "target": "artist", "weight": 0.2}),
+                ))
+                phase = plan_session("focus 30m").phases[-1]
+                track = store.get_track(track_id)
+                baseline = score_track(store, track, phase).score
+                runner = CliRunner()
+                applied = runner.invoke(app, ["profile", "apply", "focus-lower-loudness"])
+                self.assertEqual(applied.exit_code, 0, applied.output)
+                rule_id = next(rule.id for rule in store.list_profile_rules() if rule.id != keep_id)
+                with_rule = score_track(store, track, phase).score
+                self.assertLess(with_rule, baseline)
+                summary = store.profile_summary()
+                preview = runner.invoke(app, ["profile", "remove-rule", str(rule_id)])
+                self.assertEqual(preview.exit_code, 0, preview.output)
+                self.assertIn("--confirm", plain_output(preview.output))
+                self.assertEqual(store.profile_summary(), summary)
+                removed = runner.invoke(app, ["profile", "remove-rule", str(rule_id), "--confirm"])
+                self.assertEqual(removed.exit_code, 0, removed.output)
+                self.assertEqual([rule.id for rule in store.list_profile_rules()], [keep_id])
+                self.assertEqual(score_track(store, track, phase).score, baseline)
+                self.assertEqual(store.profile_summary()["sessions"], summary["sessions"])
+                self.assertEqual(store.profile_summary()["feedback"], summary["feedback"])
+                self.assertEqual(store.get_track_reaction(track_id), "liked")
+                self.assertEqual(memory.read_text(encoding="utf-8"), "My private notes")
+                again = runner.invoke(app, ["profile", "apply", "focus-lower-loudness"])
+                self.assertEqual(again.exit_code, 0, again.output)
+                self.assertLess(score_track(store, track, phase).score, baseline)
+                store.close()
+
+    def test_dismiss_suggestion_preserves_evidence_and_blocks_group_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                store, _ = populated_store(tmp, loudness=-13.0, bpm=90.0, vocalness=0.2)
+                evidence = build_profile_evidence(store)
+                path = save_suggestions(evidence, focus_group_suggestions(), "codex")
+                before = json.loads(path.read_text(encoding="utf-8"))
+                summary = store.profile_summary()
+                runner = CliRunner()
+                result = runner.invoke(app, ["profile", "dismiss", "focus-lower-vocalness"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(store.profile_summary(), summary)
+                after = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(after["suggestions"], before["suggestions"])
+                self.assertEqual(after["dismissed_suggestion_ids"], ["focus-lower-vocalness"])
+                inspected = runner.invoke(app, ["profile", "inspect", "--json"])
+                self.assertEqual(inspected.exit_code, 0, inspected.output)
+                pending = json.loads(inspected.output)["pending_suggestions"]
+                self.assertEqual([item["suggestion_id"] for item in pending], ["focus-demote-high-bpm"])
+                applied = runner.invoke(app, ["profile", "apply", "focus-lower-vocalness"])
+                self.assertNotEqual(applied.exit_code, 0)
+                self.assertNotIn("Traceback", plain_output(applied.output))
+                reviewed = json.loads(inspected.output)["suggestion_groups"][0]
+                grouped = runner.invoke(app, ["profile", "apply-group", reviewed["group_id"]])
+                self.assertEqual(grouped.exit_code, 0, grouped.output)
+                self.assertEqual([rule.key for rule in store.list_profile_rules()], ["focus:demote_high_bpm:bpm"])
+                store.close()
+
+    def test_dismissal_survives_restart_but_does_not_hide_new_generation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                store, _ = populated_store(tmp, loudness=-13.0, bpm=90.0, vocalness=0.2)
+                evidence = build_profile_evidence(store)
+                save_suggestions(evidence, focus_group_suggestions(), "codex")
+                store.close()
+                runner = CliRunner()
+                result = runner.invoke(app, ["profile", "dismiss", "focus-lower-vocalness"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                inspected = runner.invoke(app, ["profile", "inspect", "--json"])
+                self.assertEqual(inspected.exit_code, 0, inspected.output)
+                self.assertNotIn("focus-lower-vocalness", [item["suggestion_id"] for item in json.loads(inspected.output)["pending_suggestions"]])
+                evidence["run_id"] = "new-generation"
+                save_suggestions(evidence, focus_group_suggestions(), "codex")
+                applied = runner.invoke(app, ["profile", "apply", "focus-lower-vocalness"])
+                self.assertEqual(applied.exit_code, 0, applied.output)
+
+    def test_dismiss_rejects_an_ambiguous_id_without_changing_either_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+                paths = [save_suggestions({"run_id": name}, focus_group_suggestions(), "codex") for name in ("a", "b")]
+                before = [path.read_bytes() for path in paths]
+                result = CliRunner().invoke(app, ["profile", "dismiss", "focus-lower-vocalness"])
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertIn("Multiple", plain_output(result.output))
+                self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_dismiss_group_cannot_hide_a_different_scope_with_the_same_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+                item = focus_group_suggestions()[0]
+                save_suggestions({"run_id": "one"}, [item, {**item, "scope": "global"}], "codex")
+                groups = pending_suggestion_groups()
+                with self.assertRaisesRegex(RuntimeError, "not unique"):
+                    dismiss_suggestion_group(groups[0]["group_id"])
+                self.assertEqual(pending_suggestion_groups(), groups)
+
+    def test_failed_dismissal_preserves_pending_suggestion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                store, _ = populated_store(tmp, loudness=-13.0, bpm=90.0, vocalness=0.2)
+                path = save_suggestions(build_profile_evidence(store), focus_group_suggestions(), "codex")
+                store.close()
+                original = path.read_bytes()
+                files = set(path.parent.iterdir())
+                with patch("tonepath.profile.Path.replace", side_effect=OSError("Cannot replace cache")):
+                    result = CliRunner().invoke(app, ["profile", "dismiss", "focus-lower-vocalness"])
+                self.assertEqual(result.exit_code, 2, result.output)
+                self.assertNotIn("Traceback", plain_output(result.output))
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(set(path.parent.iterdir()), files)
+                applied = CliRunner().invoke(app, ["profile", "apply", "focus-lower-vocalness"])
+                self.assertEqual(applied.exit_code, 0, applied.output)
+
+    def test_dismissal_does_not_reassign_other_suggestion_group_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                store, _ = populated_store(tmp, loudness=-13.0, bpm=90.0, vocalness=0.2)
+                evidence = build_profile_evidence(store)
+                older = save_suggestions(evidence, focus_group_suggestions(), "codex")
+                evidence["run_id"] = "new-generation"
+                other = focus_group_suggestions()
+                other[0]["suggestion_id"] = "new-lower-vocalness"
+                newer = save_suggestions(evidence, other, "codex")
+                store.close()
+                os.utime(older, (100, 100))
+                os.utime(newer, (200, 200))
+                runner = CliRunner()
+                before = runner.invoke(app, ["profile", "inspect", "--json"])
+                self.assertEqual(before.exit_code, 0, before.output)
+                groups_before = {group["group_id"]: group["run_id"] for group in json.loads(before.output)["suggestion_groups"]}
+                result = runner.invoke(app, ["profile", "dismiss", "focus-lower-vocalness"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                after = runner.invoke(app, ["profile", "inspect", "--json"])
+                self.assertEqual(after.exit_code, 0, after.output)
+                groups_after = {group["group_id"]: group["run_id"] for group in json.loads(after.output)["suggestion_groups"]}
+                self.assertEqual(set(groups_before.values()), set(groups_after.values()))
+                self.assertEqual(
+                    [key for key, run in groups_before.items() if run == "new-generation"],
+                    [key for key, run in groups_after.items() if run == "new-generation"],
+                )
+                self.assertNotEqual(groups_after, groups_before)
+
+    def test_unknown_rule_or_suggestion_reports_error_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                store, _ = populated_store(tmp, loudness=-13.0, bpm=90.0, vocalness=0.2)
+                summary = store.profile_summary()
+                for command in (["remove-rule", "999", "--confirm"], ["dismiss", "missing"]):
+                    result = CliRunner().invoke(app, ["profile", *command])
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertNotIn("Traceback", plain_output(result.output))
+                    self.assertIn("No active profile rule" if command[0] == "remove-rule" else "No pending profile suggestion", plain_output(result.output))
+                    self.assertEqual(store.profile_summary(), summary)
+                store.close()
+
     def test_profile_evidence_omits_paths_and_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home"), "DEEPSEEK_API_KEY": "secret"}, clear=True):
@@ -409,6 +593,7 @@ class ProfileLearningTest(unittest.TestCase):
                 payload = json.loads(result.output)
                 self.assertEqual(payload["readiness"], "Active profile rules")
                 rule = payload["active_rules"][0]
+                self.assertEqual(rule["remove_command"], f"uv run tonepath profile remove-rule {rule['id']} --confirm")
                 self.assertEqual(rule["scope"], "focus")
                 self.assertEqual(rule["rule_type"], "prefer_lower_loudness")
                 self.assertEqual(rule["target"], "loudness")

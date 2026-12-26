@@ -78,6 +78,7 @@ from tonepath.profile import (
     apply_suggestion,
     build_profile_evidence,
     deterministic_suggestions,
+    dismiss_suggestion,
     list_pending_suggestions,
     memory_context_text,
     profile_evidence_latest_path,
@@ -1517,9 +1518,10 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
     console.print(f"Memory profile: {memory_path} ({'exists' if memory_path.exists() else 'missing'})")
     console.print(f"Profile evidence: {evidence_path} ({'exists' if evidence_path.exists() else 'missing'})")
     if active_rules:
-        rule_table = Table("Scope", "Rule", "Target", "Threshold", "Weight", "Source", "Confidence", "Rationale", box=box.SIMPLE, expand=True)
+        rule_table = Table("ID", "Scope", "Rule", "Target", "Threshold", "Weight", "Source", "Confidence", "Rationale", box=box.SIMPLE, expand=True)
         for rule in active_rules:
             rule_table.add_row(
+                str(rule["id"]),
                 str(rule["scope"]),
                 str(rule["rule_type"]),
                 str(rule["target"]),
@@ -1530,6 +1532,7 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
                 str(rule["rationale"]),
             )
         console.print(rule_table)
+        console.print("Preview removing one rule: uv run tonepath profile remove-rule RULE_ID")
     else:
         console.print("No active profile rules.")
     if pending:
@@ -1548,6 +1551,7 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
         first_id = pending[0].get("suggestion_id", "--")
         console.print(f"Apply a suggestion: uv run tonepath profile apply {first_id}")
         console.print(f"Suggestion rationale: {pending[0].get('rationale', '')}")
+        console.print("Ignore a pending suggestion: uv run tonepath profile dismiss SUGGESTION_ID")
     for group in groups[:10]:
         changes = group["changes"]
         noun = "change" if len(changes) == 1 else "changes"
@@ -1651,9 +1655,48 @@ def profile_apply(suggestion_id: Annotated[str, typer.Argument(help="Pending pro
     store = TonepathStore()
     try:
         rule = apply_suggestion(store, suggestion_id)
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     finally:
         store.close()
     console.print(f"Applied profile rule: {rule.key}")
+
+
+@profile_app.command("dismiss")
+def profile_dismiss(suggestion_id: Annotated[str, typer.Argument(help="Pending suggestion to ignore in this generation run.")]) -> None:
+    """Ignore one pending suggestion without changing active rules or playback."""
+
+    try:
+        dismiss_suggestion(suggestion_id)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print("Suggestion dismissed. Active preferences and the current path are unchanged.")
+
+
+@profile_app.command("remove-rule")
+def profile_remove_rule(
+    rule_id: Annotated[int, typer.Argument(min=1, help="Active rule ID from profile inspect.")],
+    confirm: Annotated[bool, typer.Option("--confirm", help="Remove this rule only; preserve Memory, feedback, reactions, and history.")] = False,
+) -> None:
+    """Preview or remove one applied preference; only future Requests are affected."""
+
+    store = TonepathStore()
+    try:
+        rule = next((item for item in store.list_profile_rules() if item.id == rule_id), None)
+        if rule is None:
+            raise typer.BadParameter(f"No active profile rule found for {rule_id}.")
+        details = active_rule_payload(rule)
+        console.print(f"Rule {rule_id}: {details['rationale'] or rule.key}", markup=False)
+        console.print(f"Scope: {details['scope']} · Change: {details['rule_type']} ({details['target']})", markup=False)
+        if not confirm:
+            console.print("Preview only. Add --confirm to remove this rule; other personal data stays unchanged.")
+            return
+        if not store.delete_profile_rule(rule):
+            raise typer.BadParameter("The rule changed or was removed. Run profile inspect again.")
+    finally:
+        store.close()
+    console.print("Rule removed; only future Requests change. Memory, feedback, reactions, history, and the current path are unchanged.")
+    console.print("If the original suggestion is still available, review it with profile inspect.")
 
 
 @profile_app.command("apply-group")

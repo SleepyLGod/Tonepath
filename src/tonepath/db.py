@@ -799,6 +799,16 @@ class TonepathStore:
         )
         return int(cursor.lastrowid)
 
+    def delete_profile_rule(self, rule: ProfileRule) -> bool:
+        """Remove only the reviewed rule, even if its row ID has been reused."""
+
+        with self.conn:
+            cursor = self.conn.execute(
+                "DELETE FROM profile_rules WHERE id = ? AND key = ? AND value = ? AND source = ? AND confidence = ?",
+                (rule.id, rule.key, rule.value, rule.source, rule.confidence),
+            )
+        return cursor.rowcount == 1
+
     def list_profile_rules(self) -> list[ProfileRule]:
         """Return active local profile rules."""
 

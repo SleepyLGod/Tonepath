@@ -57,6 +57,91 @@ class FinishedProcess(FakeProcess):
 
 
 class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
+    async def test_preference_buttons_dismiss_and_remove_without_changing_loaded_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                config.write_config(config.preset_config("private"))
+                store = TonepathStore()
+                self.add_ready_track(store, tmp, "a.mp3")
+                self.add_ready_track(store, tmp, "b.mp3")
+                save_suggestions(build_profile_evidence(store), [{
+                    "suggestion_id": "focus-low-vocal", "scope": "focus", "rule_type": "prefer_lower_vocalness",
+                    "target": "vocalness", "threshold": 0.35, "weight": 0.6, "confidence": "medium",
+                    "rationale": "Less voice while writing.", "evidence_count": 1,
+                }], "memory-llm")
+                store.close()
+                app = TonepathApp("focus 30m")
+                async with app.run_test(size=(140, 50)) as pilot:
+                    before = list(app.runner.queue)
+                    session_id = app.runner.session_id
+                    await pilot.press("ctrl+g")
+                    await pilot.pause()
+                    await pilot.click("#memory-suggestions", offset=(5, 2))
+                    await pilot.pause()
+                    self.assertEqual(app.store.list_profile_rules(), [])
+                    await pilot.click("#dismiss-suggestion")
+                    await pilot.pause()
+                    self.assertEqual(app.memory_suggestions, [])
+                    self.assertEqual(app.store.list_profile_rules(), [])
+                    # A newly generated suggestion remains reviewable.
+                    save_suggestions(build_profile_evidence(app.store), [{
+                        "suggestion_id": "fresh-vocal", "scope": "focus", "rule_type": "prefer_lower_vocalness",
+                        "target": "vocalness", "threshold": 0.35, "weight": 0.6,
+                        "rationale": "Less voice while writing.",
+                    }], "memory-llm")
+                    await pilot.press("ctrl+g", "enter")
+                    await pilot.pause()
+                    self.assertEqual(len(app.store.list_profile_rules()), 1)
+                    await pilot.resize_terminal(100, 30)
+                    await pilot.press("ctrl+p")
+                    await pilot.pause()
+                    self.assertLessEqual(app.query_one("#remove-preference").region.bottom, app.query_one("#event-log").region.y)
+                    table = app.query_one("#profile-rules", DataTable)
+                    preview = "\n".join(table.render_line(i).text for i in range(table.size.height))
+                    self.assertIn("focus: Less voice", preview)
+                    await pilot.click("#remove-preference")
+                    await pilot.pause()
+                    await pilot.press("escape")
+                    self.assertEqual(len(app.store.list_profile_rules()), 1)
+                    await pilot.press("ctrl+p", "tab", "enter")
+                    await pilot.pause()
+                    app.store.conn.execute("UPDATE profile_rules SET confidence = 'high'")
+                    app.store.conn.commit()
+                    await pilot.click("#confirm-remove")
+                    await pilot.pause()
+                    self.assertEqual(len(app.store.list_profile_rules()), 1)
+                    await pilot.click("#remove-preference")
+                    await pilot.pause()
+                    await pilot.click("#confirm-remove")
+                    await pilot.pause()
+                    self.assertEqual(app.store.list_profile_rules(), [])
+                    self.assertEqual(app.runner.queue, before)
+                    self.assertEqual(app.runner.session_id, session_id)
+                    await pilot.press("ctrl+o")
+                    await pilot.press("d", "r", "m", "q")
+                    self.assertEqual(app.query_one("#memory-input", TextArea).text, "drmq")
+                    await pilot.press("ctrl+q")
+
+    async def test_fit_labels_do_not_claim_penalized_tracks_are_safe_or_uplifting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
+                config.write_config(config.preset_config("private"))
+                store = TonepathStore()
+                track_id = self.add_ready_track(store, tmp, "a.mp3")
+                store.close()
+                app = TonepathApp("focus 30m")
+                async with app.run_test() as pilot:
+                    candidate = CandidateScore(app.store.get_track(track_id), SessionPhase("focus", 0, 600, .5, .6, .5), 1, "high", (
+                        "sleep/calm safety penalty adjusted the score",
+                        "uplift phase valence is low for gentle lift",
+                    ))
+                    self.assertIn("caution", app.fit_label(candidate))
+                    self.assertNotIn("safe", app.fit_label(candidate))
+                    self.assertNotIn("uplift", app.fit_label(candidate))
+                    self.assertNotIn("Good fit", app.human_fit_text(candidate))
+                    self.assertIn("Target 30m", app.timeline_renderable().plain)
+                    await pilot.press("ctrl+q")
+
     def setUp(self) -> None:
         self.ipc_ready = patch.object(MpvAdapter, "wait_for_ipc")
         self.ipc_ready.start()

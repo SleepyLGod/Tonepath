@@ -26,11 +26,19 @@ from tonepath.memory import (
     write_memory_evidence,
 )
 from tonepath.model_runtime import model_runtime_status
-from tonepath.models import PREFERENCE_REASON_PREFIXES, CandidateScore, FeedbackType, PreferenceSnapshot, SessionPlan, TrackReaction
+from tonepath.models import PREFERENCE_REASON_PREFIXES, CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, TrackReaction
 from tonepath.playback import PlaybackControlError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
-from tonepath.profile import apply_suggestion_group, pending_suggestion_groups, profile_learning_hint, save_suggestions
+from tonepath.profile import (
+    active_rule_payload,
+    apply_suggestion_group,
+    dismiss_suggestion_group,
+    pending_suggestion_groups,
+    profile_learning_hint,
+    save_suggestions,
+    suggestion_change,
+)
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
 from tonepath.selector import empty_path_guidance
@@ -41,8 +49,9 @@ try:
     from textual.binding import Binding
     from textual.containers import Horizontal, Vertical
     from textual.theme import Theme
+    from textual.screen import ModalScreen
     from textual.worker import Worker, WorkerState
-    from textual.widgets import DataTable, Header, Input, RichLog, Static, TextArea
+    from textual.widgets import Button, DataTable, Header, Input, RichLog, Static, TextArea
 except ImportError as exc:  # pragma: no cover - exercised before dependency install
     raise RuntimeError("Textual is not installed. Run `uv sync` before launching the TUI.") from exc
 
@@ -91,6 +100,44 @@ class PlaybackPollResult:
 
     generation: int
     state: PlaybackState
+
+
+class SuggestionTable(DataTable):
+    """A mouse click selects a row; only Enter or the Apply button commits it."""
+
+    BINDINGS = [Binding("enter", "app.apply_memory_suggestion", "Apply", show=False)]
+
+
+class RemovePreferenceModal(ModalScreen[bool]):
+    """Confirm removal of one active rule, not deletion of the user's profile."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+    DEFAULT_CSS = """
+    RemovePreferenceModal { align: center middle; }
+    #remove-dialog { width: 60; height: auto; padding: 1 2; border: round $warning; background: $surface; }
+    #remove-dialog Horizontal { height: 3; align: right middle; }
+    """
+
+    def __init__(self, description: str) -> None:
+        super().__init__()
+        self.description = description
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="remove-dialog"):
+            yield Static(Text(f"Remove this preference?\n\n{self.description}\n\nOnly future Requests change. Notes, reactions and this path stay intact."))
+            with Horizontal():
+                yield Button("Cancel", id="cancel-remove")
+                yield Button("Remove", id="confirm-remove", variant="warning")
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel-remove", Button).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(event.button.id == "confirm-remove")
 
 
 class TonepathApp(App[None]):
@@ -157,6 +204,7 @@ class TonepathApp(App[None]):
     #right-pane {
         width: 40%;
         min-width: 28;
+        overflow-y: auto;
     }
 
     #now-playing,
@@ -185,13 +233,15 @@ class TonepathApp(App[None]):
         color: $foreground;
     }
 
-    #queue .datatable--header {
+    #queue .datatable--header,
+    #profile-rules .datatable--header {
         text-style: bold;
         color: $primary;
         background: $surface;
     }
 
-    #queue .datatable--cursor {
+    #queue .datatable--cursor,
+    #profile-rules .datatable--cursor {
         text-style: bold;
         color: $foreground;
         background: $primary;
@@ -217,6 +267,24 @@ class TonepathApp(App[None]):
         border: round $accent;
         border-title-color: $accent;
     }
+
+    #memory-suggestions, #memory-profile {
+        padding: 0 1;
+        overflow-y: auto;
+    }
+    #memory-profile { min-height: 3; }
+    #profile-rules {
+        height: 1fr;
+        min-height: 4;
+        max-height: 8;
+        border: round $surface;
+        border-title-color: $secondary;
+        background: $panel;
+        color: $foreground;
+    }
+    #preference-detail { height: auto; max-height: 25%; padding: 0 1; overflow-y: auto; }
+    #preference-actions { height: 3; }
+    #preference-actions Button { min-width: 10; margin-right: 1; }
 
     #event-log {
         height: 8;
@@ -266,7 +334,6 @@ class TonepathApp(App[None]):
         Binding("shift+g", "memory_suggestions", "Suggestions", key_display="G", show=False),
         Binding("j", "next_memory_suggestion", "Next suggestion", show=False),
         Binding("k", "previous_memory_suggestion", "Previous suggestion", show=False),
-        Binding("enter", "apply_memory_suggestion", "Apply suggestion", show=False),
         Binding("t", "cycle_theme", "Theme"),
         Binding("i", "ai_assist", "AI Assist", show=False),
         Binding("?", "toggle_help", "Help", key_display="?"),
@@ -309,6 +376,8 @@ class TonepathApp(App[None]):
         self.memory_status_message = ""
         self.memory_suggestions: list[dict[str, object]] = []
         self.selected_memory_suggestion_index = 0
+        self.selected_profile_rule_id: int | None = None
+        self.displayed_rules: dict[int, ProfileRule] = {}
         self.request_busy = False
         self.request_pending_prompt: str | None = None
         self.pending_preferences: PreferenceSnapshot | None = None
@@ -342,7 +411,13 @@ class TonepathApp(App[None]):
                     placeholder="Write a private note, rant, monologue, or listening context... / 可以写吐槽、独白、心情和偏好",
                 )
                 yield Static("", id="memory-profile")
-                yield DataTable(id="memory-suggestions")
+                yield SuggestionTable(id="memory-suggestions")
+                yield DataTable(id="profile-rules")
+                yield Static("", id="preference-detail")
+                with Horizontal(id="preference-actions"):
+                    yield Button("Apply", id="apply-suggestion")
+                    yield Button("Dismiss", id="dismiss-suggestion")
+                    yield Button("Remove...", id="remove-preference")
         yield RichLog(id="event-log", wrap=True, markup=False)
         yield Static("", id="command-bar")
 
@@ -357,6 +432,9 @@ class TonepathApp(App[None]):
         table.add_columns("#", "Phase", "Track", "Fit", "You", "Energy", "Conf")
         suggestions = self.query_one("#memory-suggestions", DataTable)
         suggestions.cursor_type = "row"
+        rules = self.query_one("#profile-rules", DataTable)
+        rules.show_header = False
+        rules.cursor_type = "row"
         self.show_right_panel()
 
         self.model_runtime_ready = model_runtime_status().ready
@@ -572,6 +650,8 @@ class TonepathApp(App[None]):
         """Keep arrow-key behavior inside text editors and History."""
 
         focused = self.focused
+        if isinstance(self.screen, RemovePreferenceModal):
+            return True
         if isinstance(self.screen, HistoryScreen):
             if direction == "up":
                 self.screen.action_previous_history()
@@ -609,6 +689,10 @@ class TonepathApp(App[None]):
             return True
         if isinstance(focused, TextArea):
             getattr(focused, f"action_cursor_{direction}")()
+            return True
+        if isinstance(focused, DataTable) and focused.id in {"memory-suggestions", "profile-rules"}:
+            if direction in {"up", "down"}:
+                getattr(focused, f"action_cursor_{direction}")()
             return True
         return False
 
@@ -976,9 +1060,13 @@ class TonepathApp(App[None]):
     def action_memory_profile(self) -> None:
         """Show the consolidated memory profile without clearing the memory draft."""
 
+        if self.tool_screen_is_open():
+            return
         self.sync_memory_draft()
         self.right_panel = "memory_profile"
         self.refresh_session_view()
+        if self.displayed_rules:
+            self.query_one("#profile-rules", DataTable).focus()
 
     def action_memory_suggestions(self) -> None:
         """Open local suggestions without sending any text."""
@@ -1176,7 +1264,7 @@ class TonepathApp(App[None]):
 
         if self.right_panel != "memory_suggestions":
             return
-        items = self.memory_suggestion_items()
+        items = self.memory_suggestions
         if not items:
             return
         self.selected_memory_suggestion_index = min(self.selected_memory_suggestion_index + 1, len(items) - 1)
@@ -1187,7 +1275,7 @@ class TonepathApp(App[None]):
 
         if self.right_panel != "memory_suggestions":
             return
-        items = self.memory_suggestion_items()
+        items = self.memory_suggestions
         if not items:
             return
         self.selected_memory_suggestion_index = max(self.selected_memory_suggestion_index - 1, 0)
@@ -1196,7 +1284,7 @@ class TonepathApp(App[None]):
     def action_apply_memory_suggestion(self) -> None:
         """Apply the selected memory-derived suggestion for future requests only."""
 
-        if self.right_panel != "memory_suggestions" or self.store is None:
+        if self.right_panel != "memory_suggestions" or self.store is None or self.tool_screen_is_open():
             return
         if not self.memory_suggestions:
             self.memory_status_message = "No pending memory suggestions to apply."
@@ -1211,6 +1299,50 @@ class TonepathApp(App[None]):
         except RuntimeError as exc:
             self.memory_status_message = f"{exc} Please review the refreshed list."
         self.load_memory_suggestions()
+        self.log_event(self.memory_status_message)
+        self.refresh_session_view()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Keep preference controls local to the visible review panel."""
+
+        if self.tool_screen_is_open():
+            return
+        if event.button.id == "apply-suggestion":
+            self.action_apply_memory_suggestion()
+        elif event.button.id == "dismiss-suggestion" and self.right_panel == "memory_suggestions":
+            items = self.memory_suggestions
+            if not items:
+                return
+            item = items[min(self.selected_memory_suggestion_index, len(items) - 1)]
+            try:
+                dismiss_suggestion_group(str(item["id"]))
+                self.memory_status_message = "Dismissed this suggestion. No preferences or playback changed."
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.memory_status_message = f"Could not dismiss: {exc}"
+            self.load_memory_suggestions()
+            self.log_event(self.memory_status_message)
+            self.refresh_session_view()
+        elif event.button.id == "remove-preference" and self.right_panel == "memory_profile" and self.store is not None:
+            rule = self.displayed_rules.get(self.selected_profile_rule_id)
+            if rule is None:
+                return
+            payload = active_rule_payload(rule)
+            description = f"{payload['scope']}: {suggestion_change(payload)}"
+            self.push_screen(RemovePreferenceModal(description), partial(self.on_preference_removal, rule))
+
+    def on_preference_removal(self, rule: ProfileRule, confirmed: bool | None) -> None:
+        """Remove only the confirmed rule without touching the loaded session."""
+
+        if not confirmed or self.store is None:
+            return
+        try:
+            removed = self.store.delete_profile_rule(rule)
+            self.memory_status_message = (
+                "Preference removed; only future Requests change."
+                if removed else "Preference changed or was removed. Review the refreshed list."
+            )
+        except sqlite3.Error as exc:
+            self.memory_status_message = f"Could not remove preference: {exc}"
         self.log_event(self.memory_status_message)
         self.refresh_session_view()
 
@@ -1945,19 +2077,25 @@ class TonepathApp(App[None]):
         """Return a short user-facing explanation for the current candidate."""
 
         notes: list[str] = []
+        caution = has_fit_caution(candidate)
+        if any("conflicts with no-vocals" in reason or "vocal-heavy" in reason for reason in candidate.reasons):
+            notes.append("may have more voice than requested")
+        if any("overstimulating" in reason or "phase stimulation penalty" in reason for reason in candidate.reasons):
+            notes.append("may be too stimulating for this phase")
         if any("semantic risk" in reason for reason in candidate.reasons):
             notes.append("has a calm-fit caution from local tags")
-        if any("low-stimulation" in reason for reason in candidate.reasons):
-            notes.append("was checked against low-stimulation safety")
+        if any("low-stimulation" in reason or "sleep/calm" in reason for reason in candidate.reasons):
+            notes.append("was down-ranked by low-stimulation checks; suitability is not guaranteed")
         if any("vocalness feature supports" in reason for reason in candidate.reasons):
             notes.append("has low-vocal evidence")
-        if any("uplift phase" in reason for reason in candidate.reasons):
-            notes.append("fits the gentle-lift target")
+        if any("uplift phase valence is low" in reason for reason in candidate.reasons):
+            notes.append("may stay too low in mood for a gentle lift")
+        elif any("uplift phase" in reason for reason in candidate.reasons):
+            notes.append("has evidence supporting a gentle lift")
         if not notes:
             notes.append("matches this phase better than nearby candidates")
-        if len(notes) == 1:
-            return f"Good fit for {candidate.phase.label}; {notes[0]}."
-        return f"Good fit for {candidate.phase.label}, but {notes[0]}; {notes[1]}."
+        verdict = "Selected with caution" if caution else "Selected"
+        return f"{verdict} for {candidate.phase.label}; {'; '.join(notes[:2])}."
 
     def help_panel_text(self) -> str:
         """Return the full TUI keyboard help text."""
@@ -1993,6 +2131,8 @@ class TonepathApp(App[None]):
                 "g          generate with AI in Suggestions",
                 "j / k      move suggestion selection",
                 "Enter      apply selected suggestion",
+                "Tab        focus Apply / Dismiss buttons; Enter activates",
+                "Profile    active preferences below notes; Remove... asks confirmation",
                 "i          AI Assist status",
                 "e          expand/collapse events",
                 "w          write full why to events",
@@ -2107,13 +2247,13 @@ class TonepathApp(App[None]):
 
         features = self.store.get_features(candidate.track.id) if self.store is not None and candidate.track.id else None
         labels: list[str] = []
-        if any("semantic risk" in reason for reason in candidate.reasons):
+        if has_fit_caution(candidate):
             labels.append("caution")
         if any("vocalness feature supports" in reason for reason in candidate.reasons):
             labels.append("low-vocal")
         if any("low-stimulation" in reason or "sleep/calm" in reason for reason in candidate.reasons):
-            labels.append("calm-safe")
-        if any("uplift phase" in reason for reason in candidate.reasons):
+            labels.append("checked")
+        if any("uplift phase" in reason for reason in candidate.reasons) and not any("valence is low" in reason for reason in candidate.reasons):
             labels.append("uplift")
         if features is None:
             labels.append("low-info")
@@ -2224,8 +2364,10 @@ class TonepathApp(App[None]):
             commands.insert(0, ("Ctrl+S", "Save"))
             commands.insert(1, ("Ctrl+Enter", "Save+Learn"))
         elif self.right_panel == "memory_suggestions":
-            commands.insert(0, ("Enter", "Apply"))
-            commands.insert(1, ("j/k", "Move"))
+            if isinstance(self.focused, DataTable) and self.focused.id == "memory-suggestions":
+                commands.insert(0, ("Enter", "Apply"))
+                commands.insert(1, ("j/k", "Move"))
+            commands.insert(0, ("Tab", "Review controls"))
         if prompt_focused:
             commands.insert(0, ("Enter", "Submit"))
             commands.insert(1, ("Esc", "Done"))
@@ -2358,6 +2500,14 @@ class TonepathApp(App[None]):
         memory_input.display = self.right_panel == "memory"
         self.query_one("#memory-profile", Static).display = self.right_panel == "memory_profile"
         self.query_one("#memory-suggestions", DataTable).display = self.right_panel == "memory_suggestions"
+        profile = self.right_panel == "memory_profile"
+        suggestions = self.right_panel == "memory_suggestions"
+        self.query_one("#profile-rules", DataTable).display = profile
+        self.query_one("#preference-detail", Static).display = profile or (suggestions and bool(self.memory_suggestions))
+        self.query_one("#preference-actions").display = profile or (suggestions and bool(self.memory_suggestions))
+        self.query_one("#apply-suggestion", Button).display = suggestions
+        self.query_one("#dismiss-suggestion", Button).display = suggestions
+        self.query_one("#remove-preference", Button).display = profile
 
     def refresh_right_panel(self) -> None:
         """Refresh the active right-panel widget."""
@@ -2374,6 +2524,7 @@ class TonepathApp(App[None]):
                 memory_input.load_text(self.memory_draft)
         elif self.right_panel == "memory_profile":
             self.query_one("#memory-profile", Static).update(self.memory_profile_renderable())
+            self.refresh_profile_rules()
         elif self.right_panel == "memory_suggestions":
             self.refresh_memory_suggestions()
 
@@ -2431,12 +2582,51 @@ class TonepathApp(App[None]):
         text.append(memory_profile_text(), style=self.palette.text)
         return text
 
+    def refresh_profile_rules(self) -> None:
+        """Show active, removable preferences separately from editable Memory notes."""
+
+        table = self.query_one("#profile-rules", DataTable)
+        table.border_title = "Active preferences"
+        table.clear(columns=True)
+        table.add_column("Preference", width=self.preference_column_width(table))
+        rules = self.store.list_profile_rules() if self.store is not None else []
+        self.displayed_rules = {rule.id: rule for rule in rules if rule.id is not None}
+        table.display = bool(rules)
+        self.query_one("#preference-actions").display = bool(rules)
+        ids = list(self.displayed_rules)
+        if self.selected_profile_rule_id not in ids:
+            self.selected_profile_rule_id = ids[0] if ids else None
+        for rule in rules:
+            payload = active_rule_payload(rule)
+            table.add_row(Text(f"{payload['scope']}: {suggestion_change(payload)}"), key=str(rule.id), height=None)
+        if rules:
+            table.move_cursor(row=ids.index(self.selected_profile_rule_id))
+        self.query_one("#remove-preference", Button).disabled = not rules
+        self.refresh_preference_detail()
+
+    def refresh_preference_detail(self) -> None:
+        """Show the selected review item without hiding its full rationale."""
+
+        detail = "No active preferences. Memory notes do not directly control recommendations."
+        if self.right_panel == "memory_profile" and self.store is not None:
+            rule = self.displayed_rules.get(self.selected_profile_rule_id)
+            if rule is not None:
+                payload = active_rule_payload(rule)
+                detail = f"Future Requests only · {payload['scope']}\nWhy: {payload['rationale'] or rule.key}"
+        elif self.right_panel == "memory_suggestions":
+            items = self.memory_suggestions
+            if items:
+                item = items[min(self.selected_memory_suggestion_index, len(items) - 1)]
+                detail = f"Apply changes future Requests only.\nWhy: {item['rationale']}"
+            else:
+                detail = self.memory_status_message or "No pending suggestions."
+        self.query_one("#preference-detail", Static).update(Text(detail))
+
     def load_memory_suggestions(self) -> None:
         """Load pending profile suggestions for the TUI memory panel."""
 
         self.memory_suggestions = [
             {
-                "kind": "group",
                 "id": group["group_id"],
                 "scope": group["scope"],
                 "confidence": group["confidence"],
@@ -2449,21 +2639,22 @@ class TonepathApp(App[None]):
             self.selected_memory_suggestion_index, max(0, len(self.memory_suggestions) - 1)
         )
 
-    def memory_suggestion_items(self) -> list[dict[str, object]]:
-        """Keep navigation and actions on the displayed snapshot until explicit reload."""
+    def preference_column_width(self, table: DataTable) -> int:
+        """Reserve column padding and scrollbar space before the panel is revealed."""
 
-        return self.memory_suggestions
+        pane_width = self.query_one("#right-pane").content_size.width
+        return max(16, pane_width - table.styles.gutter.width - 4)
 
     def refresh_memory_suggestions(self) -> None:
         """Render memory-derived suggestions in the right-panel table."""
 
         table = self.query_one("#memory-suggestions", DataTable)
         table.clear(columns=True)
-        # A newly revealed table has zero width until the next layout pass.
-        pane_width = self.query_one("#right-pane").content_size.width
-        width = max(16, pane_width - table.styles.gutter.width - 4)
-        table.add_column("Future Requests", width=width)
+        table.add_column("Future Requests", width=self.preference_column_width(table))
         items = self.memory_suggestions
+        self.query_one("#apply-suggestion", Button).disabled = not items
+        self.query_one("#dismiss-suggestion", Button).disabled = not items
+        self.refresh_preference_detail()
         if not items:
             message = self.memory_status_message or "No pending memory suggestions."
             table.add_row(queue_cell(message, palette=self.palette), height=None)
@@ -2472,31 +2663,22 @@ class TonepathApp(App[None]):
             changes = item["changes"]
             noun = "change" if len(changes) == 1 else "changes"
             heading = f"{index + 1}. {item['scope']} · {len(changes)} {noun} · {item['confidence']} confidence"
-            lines = [heading, *(f"• {change}" for change in changes), str(item["rationale"])]
+            lines = [heading, *(f"• {change}" for change in changes)]
             table.add_row(queue_cell("\n".join(lines), palette=self.palette), key=str(item["id"]), height=None)
         table.move_cursor(row=self.selected_memory_suggestion_index, column=0, animate=False)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         """Keep the selected memory suggestion aligned with the table cursor."""
 
+        if event.data_table.id == "profile-rules" and event.row_key is not None:
+            self.selected_profile_rule_id = int(event.row_key.value)
+            self.refresh_preference_detail()
+            return
         if event.data_table.id != "memory-suggestions" or self.right_panel != "memory_suggestions":
             return
         if event.cursor_row < len(self.memory_suggestions):
             self.selected_memory_suggestion_index = event.cursor_row
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        """Apply the highlighted memory suggestion from the Enter key path."""
-
-        if event.data_table.id != "memory-suggestions" or self.right_panel != "memory_suggestions":
-            return
-        event.stop()
-        if not 0 <= event.cursor_row < len(self.memory_suggestions):
-            return
-        if event.row_key.value != self.memory_suggestions[event.cursor_row]["id"]:
-            self.log_event("Suggestions changed. Review the selected row again.")
-            return
-        self.selected_memory_suggestion_index = event.cursor_row
-        self.action_apply_memory_suggestion()
+            self.refresh_preference_detail()
 
 
 def run_tui(prompt: str | None = None) -> None:
@@ -2559,13 +2741,20 @@ def reaction_cell(
     return Text("", style=style, justify="center")
 
 
+def has_fit_caution(candidate: CandidateScore) -> bool:
+    """Use the same caution signals for Queue and Why."""
+
+    markers = ("semantic risk", "penalty", "valence is low", "vocal-heavy", "overstimulating", "conflicts with no-vocals")
+    return any(marker in reason for reason in candidate.reasons for marker in markers)
+
+
 def fit_label_style(label: str, palette: TonepathPalette, current: bool = False) -> str:
     """Return the rich style for a compact queue fit label."""
 
     prefix = "bold " if current else ""
     if label == "caution" or label == "high-energy":
         return f"{prefix}{palette.warning}"
-    if label in {"low-vocal", "calm-safe"}:
+    if label in {"low-vocal", "checked"}:
         return f"{prefix}{palette.secondary}"
     if label == "uplift":
         return f"{prefix}{palette.success}"
