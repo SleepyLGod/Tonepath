@@ -484,9 +484,9 @@ class ProfileLearningTest(unittest.TestCase):
                 self.assertEqual(result.exit_code, 0, result.output)
                 payload = json.loads(result.output)
                 group = payload["suggestion_groups"][0]
-                self.assertEqual(group["group_id"], "focus-profile-group")
+                self.assertTrue(group["group_id"].startswith("focus-profile-group-"))
                 self.assertEqual(group["rules"], ["prefer_lower_vocalness", "demote_high_bpm"])
-                self.assertEqual(group["apply_command"], "uv run tonepath profile apply-group focus-profile-group")
+                self.assertEqual(group["apply_command"], f"uv run tonepath profile apply-group {group['group_id']}")
                 self.assertEqual(group["hint"], "Apply together for low-vocal / low-stimulation focus preferences.")
 
     def test_profile_apply_group_applies_companion_rules_and_is_idempotent(self) -> None:
@@ -498,7 +498,9 @@ class ProfileLearningTest(unittest.TestCase):
                 save_suggestions(evidence, focus_group_suggestions(), "codex")
                 store.close()
 
-                result = CliRunner().invoke(app, ["profile", "apply-group", "focus-profile-group"])
+                inspect = CliRunner().invoke(app, ["profile", "inspect", "--json"])
+                group_id = json.loads(inspect.output)["suggestion_groups"][0]["group_id"]
+                result = CliRunner().invoke(app, ["profile", "apply-group", group_id])
                 self.assertEqual(result.exit_code, 0, result.output)
                 output = plain_output(result.output)
                 self.assertIn("Applied: focus-lower-vocalness, focus-demote-high-bpm", output)
@@ -511,7 +513,7 @@ class ProfileLearningTest(unittest.TestCase):
                 self.assertEqual(payload["pending_suggestions"], [])
                 self.assertEqual(payload["suggestion_groups"], [])
 
-                second = CliRunner().invoke(app, ["profile", "apply-group", "focus-profile-group"])
+                second = CliRunner().invoke(app, ["profile", "apply-group", group_id])
                 self.assertEqual(second.exit_code, 0, second.output)
                 second_output = plain_output(second.output)
                 self.assertIn("Applied: none", second_output)

@@ -29,7 +29,7 @@ from tonepath.model_runtime import model_runtime_status
 from tonepath.models import CandidateScore, FeedbackType, SessionPlan, TrackReaction
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
-from tonepath.profile import apply_suggestion, apply_suggestion_group, list_pending_suggestions, pending_suggestion_groups, profile_learning_hint, save_suggestions
+from tonepath.profile import apply_suggestion_group, pending_suggestion_groups, profile_learning_hint, save_suggestions
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
 from tonepath.selector import empty_path_guidance
@@ -354,7 +354,6 @@ class TonepathApp(App[None]):
         table = self.query_one("#queue", DataTable)
         table.add_columns("#", "Phase", "Track", "Fit", "You", "Energy", "Conf")
         suggestions = self.query_one("#memory-suggestions", DataTable)
-        suggestions.add_columns("#", "Type", "Scope", "Confidence", "Rationale")
         suggestions.cursor_type = "row"
         self.show_right_panel()
 
@@ -965,6 +964,7 @@ class TonepathApp(App[None]):
         self.sync_memory_draft()
         if not self.memory_busy:
             self.memory_status_message = "No pending suggestions. Press g to generate with AI."
+        self.load_memory_suggestions()
         self.right_panel = "memory_suggestions"
         self.refresh_session_view()
         self.query_one("#memory-suggestions", DataTable).focus()
@@ -1174,26 +1174,20 @@ class TonepathApp(App[None]):
 
         if self.right_panel != "memory_suggestions" or self.store is None:
             return
-        items = self.memory_suggestion_items()
-        if not items:
+        if not self.memory_suggestions:
             self.memory_status_message = "No pending memory suggestions to apply."
             self.refresh_memory_suggestions()
             return
-        index = min(self.selected_memory_suggestion_index, len(items) - 1)
-        item = items[index]
+        item = self.memory_suggestions[self.selected_memory_suggestion_index]
         try:
-            if item["kind"] == "group":
-                result = apply_suggestion_group(self.store, str(item["id"]))
-                applied = ", ".join(str(value) for value in result.get("applied", [])) or "none"
-                skipped = ", ".join(str(value) for value in result.get("skipped", [])) or "none"
-                self.memory_status_message = f"Applied group {item['id']} for future requests. Applied: {applied}; skipped: {skipped}."
-            else:
-                rule = apply_suggestion(self.store, str(item["id"]))
-                self.memory_status_message = f"Applied {rule.rule_type} for future requests."
+            result = apply_suggestion_group(self.store, str(item["id"]))
+            count = len(result["applied"])
+            noun = "change" if count == 1 else "changes"
+            self.memory_status_message = f"Applied {count} {noun} for future requests. Rerun Request to use them."
         except RuntimeError as exc:
-            self.memory_status_message = str(exc)
+            self.memory_status_message = f"{exc} Please review the refreshed list."
         self.load_memory_suggestions()
-        self.log_event(f"{self.memory_status_message} Rerun Request to use it.")
+        self.log_event(self.memory_status_message)
         self.refresh_session_view()
 
     def action_toggle_events(self) -> None:
@@ -2399,70 +2393,46 @@ class TonepathApp(App[None]):
     def load_memory_suggestions(self) -> None:
         """Load pending profile suggestions for the TUI memory panel."""
 
-        self.memory_suggestions = self.memory_suggestion_items()
-        if self.selected_memory_suggestion_index >= len(self.memory_suggestions):
-            self.selected_memory_suggestion_index = max(len(self.memory_suggestions) - 1, 0)
+        self.memory_suggestions = [
+            {
+                "kind": "group",
+                "id": group["group_id"],
+                "scope": group["scope"],
+                "confidence": group["confidence"],
+                "rationale": group["rationale"],
+                "changes": group["changes"],
+            }
+            for group in pending_suggestion_groups()
+        ]
+        self.selected_memory_suggestion_index = min(
+            self.selected_memory_suggestion_index, max(0, len(self.memory_suggestions) - 1)
+        )
 
     def memory_suggestion_items(self) -> list[dict[str, object]]:
-        """Return grouped and individual pending suggestions for display."""
+        """Keep navigation and actions on the displayed snapshot until explicit reload."""
 
-        items: list[dict[str, object]] = []
-        for group in pending_suggestion_groups():
-            items.append(
-                {
-                    "kind": "group",
-                    "id": str(group.get("group_id", "--")),
-                    "scope": str(group.get("scope", "--")),
-                    "confidence": str(group.get("confidence", "--")),
-                    "rationale": str(group.get("rationale") or group.get("hint") or ""),
-                }
-            )
-        grouped_ids: set[str] = set()
-        for group in pending_suggestion_groups():
-            ids = group.get("suggestion_ids")
-            if isinstance(ids, list):
-                grouped_ids.update(str(item) for item in ids)
-        for suggestion in list_pending_suggestions():
-            suggestion_id = str(suggestion.get("suggestion_id", "--"))
-            if suggestion_id in grouped_ids:
-                continue
-            items.append(
-                {
-                    "kind": "rule",
-                    "id": suggestion_id,
-                    "scope": str(suggestion.get("scope", "--")),
-                    "confidence": str(suggestion.get("confidence", "--")),
-                    "rationale": str(suggestion.get("rationale", "")),
-                }
-            )
-        return items
+        return self.memory_suggestions
 
     def refresh_memory_suggestions(self) -> None:
         """Render memory-derived suggestions in the right-panel table."""
 
         table = self.query_one("#memory-suggestions", DataTable)
-        table.clear(columns=False)
-        items = self.memory_suggestion_items()
-        self.memory_suggestions = items
+        table.clear(columns=True)
+        # A newly revealed table has zero width until the next layout pass.
+        pane_width = self.query_one("#right-pane").content_size.width
+        width = max(16, pane_width - table.styles.gutter.width - 4)
+        table.add_column("Future Requests", width=width)
+        items = self.memory_suggestions
         if not items:
-            table.add_row(
-                queue_cell("-", palette=self.palette),
-                queue_cell("none", palette=self.palette),
-                queue_cell("--", palette=self.palette),
-                queue_cell("--", palette=self.palette),
-                queue_cell(self.memory_status_message or "No pending memory suggestions.", palette=self.palette),
-            )
+            message = self.memory_status_message or "No pending memory suggestions."
+            table.add_row(queue_cell(message, palette=self.palette), height=None)
             return
-        self.selected_memory_suggestion_index = min(self.selected_memory_suggestion_index, len(items) - 1)
         for index, item in enumerate(items):
-            current = index == self.selected_memory_suggestion_index
-            table.add_row(
-                queue_cell("▶" if current else str(index + 1), current=current, palette=self.palette),
-                queue_cell(str(item["kind"]), current=current, palette=self.palette),
-                queue_cell(str(item["scope"]), current=current, palette=self.palette),
-                queue_cell(str(item["confidence"]), current=current, palette=self.palette),
-                queue_cell(truncate(str(item["rationale"]), 54), current=current, palette=self.palette),
-            )
+            changes = item["changes"]
+            noun = "change" if len(changes) == 1 else "changes"
+            heading = f"{index + 1}. {item['scope']} · {len(changes)} {noun} · {item['confidence']} confidence"
+            lines = [heading, *(f"• {change}" for change in changes), str(item["rationale"])]
+            table.add_row(queue_cell("\n".join(lines), palette=self.palette), key=str(item["id"]), height=None)
         table.move_cursor(row=self.selected_memory_suggestion_index, column=0, animate=False)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -2479,6 +2449,11 @@ class TonepathApp(App[None]):
         if event.data_table.id != "memory-suggestions" or self.right_panel != "memory_suggestions":
             return
         event.stop()
+        if not 0 <= event.cursor_row < len(self.memory_suggestions):
+            return
+        if event.row_key.value != self.memory_suggestions[event.cursor_row]["id"]:
+            self.log_event("Suggestions changed. Review the selected row again.")
+            return
         self.selected_memory_suggestion_index = event.cursor_row
         self.action_apply_memory_suggestion()
 

@@ -731,6 +731,22 @@ class TonepathStore:
     def upsert_profile_rule(self, rule: ProfileRule) -> int:
         """Insert or update one local profile rule."""
 
+        with self.conn:
+            return self._write_profile_rule(rule)
+
+    def apply_profile_rules(self, rules: list[ProfileRule]) -> None:
+        """Apply a reviewed group in one transaction, without replacing active preferences."""
+
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            active = {rule.key for rule in self.list_profile_rules()}
+            for rule in rules:
+                if rule.key in active:
+                    raise RuntimeError("Preferences changed. Review the pending group again.")
+                self._write_profile_rule(rule)
+                active.add(rule.key)
+
+    def _write_profile_rule(self, rule: ProfileRule) -> int:
         self.conn.execute("DELETE FROM profile_rules WHERE key = ? AND source = ?", (rule.key, rule.source))
         cursor = self.conn.execute(
             """
@@ -739,7 +755,6 @@ class TonepathStore:
             """,
             (rule.key, rule.value, rule.source, rule.confidence),
         )
-        self.conn.commit()
         return int(cursor.lastrowid)
 
     def list_profile_rules(self) -> list[ProfileRule]:

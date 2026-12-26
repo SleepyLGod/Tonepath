@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -476,10 +477,11 @@ def apply_suggestion_group(store: TonepathStore, group_id: str) -> dict[str, obj
 
     group = find_suggestion_group(group_id)
     if group is None:
-        raise RuntimeError(f"No profile suggestion group found for {group_id}.")
+        raise RuntimeError("Suggestions changed or expired. Review them again with tonepath profile inspect.")
     active_keys = {rule.key for rule in store.list_profile_rules()}
     applied: list[str] = []
     skipped: list[str] = []
+    rules: list[ProfileRule] = []
     records = group.get("_records")
     if not isinstance(records, list):
         raise RuntimeError(f"Profile suggestion group {group_id} is malformed.")
@@ -492,9 +494,15 @@ def apply_suggestion_group(store: TonepathStore, group_id: str) -> dict[str, obj
             skipped.append(suggestion_id)
             continue
         rule = rule_from_suggestion(record)
-        store.upsert_profile_rule(rule)
-        active_keys.add(rule.key)
+        rules.append(rule)
         applied.append(suggestion_id)
+    if rules and skipped:
+        raise RuntimeError("Preferences changed. Review the pending group again.")
+    if rules:
+        try:
+            store.apply_profile_rules(rules)
+        except sqlite3.Error as exc:
+            raise RuntimeError("Could not save the preference group. No changes were applied.") from exc
     return {
         "group_id": group_id,
         "scope": group.get("scope", "global"),
@@ -506,10 +514,13 @@ def apply_suggestion_group(store: TonepathStore, group_id: str) -> dict[str, obj
 def find_pending_suggestion(suggestion_id: str) -> dict[str, object] | None:
     """Find one pending suggestion in the local profile cache."""
 
-    for suggestion_item in suggestion_cache_records(include_applied=False):
-        if suggestion_item.get("suggestion_id") == suggestion_id:
-            return public_suggestion(suggestion_item)
-    return None
+    matches = [
+        public_suggestion(item) for item in suggestion_cache_records(include_applied=False)
+        if item["suggestion_id"] == suggestion_id
+    ]
+    if len(matches) > 1:
+        raise RuntimeError("Multiple batches contain this ID. Review tonepath profile inspect and use apply-group.")
+    return matches[0] if matches else None
 
 
 def list_pending_suggestions() -> list[dict[str, object]]:
@@ -525,10 +536,15 @@ def pending_suggestion_groups() -> list[dict[str, object]]:
 
 
 def find_suggestion_group(group_id: str) -> dict[str, object] | None:
-    """Find one suggestion group, including already-applied suggestions."""
+    """Resolve the reviewed snapshot, never a different group at the same position."""
 
-    for group in suggestion_groups(include_applied=True):
+    for group in suggestion_groups(include_applied=False):
         if group.get("group_id") == group_id:
+            return group
+    # A repeated command is safe only when it cannot add any new rules.
+    active = applied_profile_rule_keys()
+    for group in suggestion_groups(include_applied=True):
+        if group["group_id"] == group_id and all(r["_rule_key"] in active for r in group["_records"]):
             return group
     return None
 
@@ -545,18 +561,17 @@ def public_suggestion_groups(include_applied: bool) -> list[dict[str, object]]:
 def suggestion_groups(include_applied: bool) -> list[dict[str, object]]:
     """Group profile suggestions by suggestion run and scope."""
 
-    grouped: dict[tuple[str, str], list[dict[str, object]]] = {}
+    grouped: dict[tuple[str, str], dict[str, dict[str, object]]] = {}
     for record in suggestion_cache_records(include_applied=include_applied):
         run_id = str(record.get("_run_id") or "")
         scope = str(record.get("scope") or "global")
-        grouped.setdefault((run_id, scope), []).append(record)
+        grouped.setdefault((run_id, scope), {}).setdefault(str(record["_rule_key"]), record)
 
     groups: list[dict[str, object]] = []
-    used_ids: set[str] = set()
-    for (run_id, scope), records in grouped.items():
-        base_id = profile_group_id(scope)
-        group_id = unique_group_id(base_id, used_ids)
-        used_ids.add(group_id)
+    for (run_id, scope), members in grouped.items():
+        # One active preference per key; preview exactly the set that can be applied.
+        records = list(members.values())
+        group_id = profile_group_id(run_id, scope, records)
         rule_types = [str(item.get("rule_type", "--")) for item in records]
         rationale_parts = [str(item.get("rationale", "")).strip() for item in records if str(item.get("rationale", "")).strip()]
         groups.append(
@@ -567,9 +582,10 @@ def suggestion_groups(include_applied: bool) -> list[dict[str, object]]:
                 "source": str(records[0].get("_source") or "--"),
                 "suggestion_ids": [str(item.get("suggestion_id", "--")) for item in records],
                 "rules": rule_types,
+                "changes": [suggestion_change(record) for record in records],
                 "confidence": group_confidence(records),
                 "evidence_count": sum(int_or_default(item.get("evidence_count"), 0) for item in records),
-                "rationale": " ".join(rationale_parts[:2]),
+                "rationale": " ".join(rationale_parts),
                 "hint": group_hint(set(rule_types), scope),
                 "apply_command": f"uv run tonepath profile apply-group {group_id}",
                 "_records": records,
@@ -601,7 +617,7 @@ def suggestion_cache_records(include_applied: bool) -> list[dict[str, object]]:
             if key is None or (not include_applied and key in applied_keys):
                 continue
             clean = sanitize_suggestion(suggestion_item, source=str(suggestion_item.get("source") or payload.get("source") or "profile-suggestion"))
-            clean["_run_id"] = str(payload.get("run_id") or path.parent.name)
+            clean["_run_id"] = path.parent.name
             clean["_source"] = str(payload.get("source") or clean.get("source") or "profile-suggestion")
             clean["_rule_key"] = key
             clean["_mtime"] = path.stat().st_mtime
@@ -615,22 +631,27 @@ def public_suggestion(record: dict[str, object]) -> dict[str, object]:
     return {key: value for key, value in record.items() if not key.startswith("_")}
 
 
-def profile_group_id(scope: str) -> str:
-    """Return a stable readable suggestion group id for a scope."""
+def profile_group_id(run_id: str, scope: str, records: list[dict[str, object]]) -> str:
+    """Bind a command to its batch, scope and exact reviewed rule contents."""
 
+    snapshot = [run_id, scope, [public_suggestion(record) for record in records]]
+    encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()
     slug = re.sub(r"[^a-z0-9]+", "-", scope.lower()).strip("-") or "global"
-    return f"{slug}-profile-group"
+    return f"{slug}-profile-group-{hashlib.sha256(encoded).hexdigest()[:16]}"
 
 
-def unique_group_id(base_id: str, used_ids: set[str]) -> str:
-    """Return a non-conflicting profile group id."""
+def suggestion_change(record: dict[str, object]) -> str:
+    """Describe the target and strength of one pending change."""
 
-    if base_id not in used_ids:
-        return base_id
-    index = 2
-    while f"{base_id}-{index}" in used_ids:
-        index += 1
-    return f"{base_id}-{index}"
+    effect = {
+        "prefer_lower_vocalness": "Less voice",
+        "prefer_lower_energy": "Lower energy",
+        "prefer_lower_loudness": "Quieter tracks",
+        "demote_high_bpm": "Reduce fast tracks",
+        "prefer_artist": "Prefer artist",
+    }[str(record["rule_type"])]
+    target = record["target"] if record["rule_type"] == "prefer_artist" else record["threshold"]
+    return f"{effect}: {target} (weight {record['weight']})"
 
 
 def group_confidence(records: list[dict[str, object]]) -> str:

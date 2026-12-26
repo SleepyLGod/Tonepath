@@ -1518,20 +1518,19 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
         first_id = pending[0].get("suggestion_id", "--")
         console.print(f"Apply a suggestion: uv run tonepath profile apply {first_id}")
         console.print(f"Suggestion rationale: {pending[0].get('rationale', '')}")
-    if groups:
-        group_table = Table("Group", "Scope", "Rules", "Confidence", "Evidence", "Apply", "Hint", box=box.SIMPLE, expand=True)
-        for group in groups[:10]:
-            rules_text = ", ".join(str(rule) for rule in group.get("rules", [])) if isinstance(group.get("rules"), list) else "--"
-            group_table.add_row(
-                str(group.get("group_id", "--")),
-                str(group.get("scope", "--")),
-                rules_text,
-                str(group.get("confidence", "--")),
-                str(group.get("evidence_count", "--")),
-                str(group.get("apply_command", "--")),
-                str(group.get("hint", "")),
-            )
-        console.print(group_table)
+    for group in groups[:10]:
+        changes = group["changes"]
+        noun = "change" if len(changes) == 1 else "changes"
+        console.print(
+            f"\n{group['scope']} · {len(changes)} {noun} · {group['confidence']} confidence "
+            f"· {group['evidence_count']} evidence",
+            markup=False,
+        )
+        for change in changes:
+            console.print(f"  - {change}", markup=False)
+        if group["hint"]:
+            console.print(group["hint"], markup=False)
+        console.print(group["apply_command"], markup=False, overflow="fold")
 
 
 @profile_memory_app.command("write")

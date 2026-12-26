@@ -370,6 +370,8 @@ uv run tonepath eval profile "我要写论文，四十五分钟，低刺激，�
 
 Profile suggestions are pending until explicitly applied. Applied suggestions become local `profile_rules`; selector explanations show profile-rule impact when a rule changes a candidate score. Suggestion groups are a review/apply convenience so complementary rules, such as lower vocalness plus high-BPM demotion, can be applied together.
 
+Review the full set of changes before applying a group. Use the group ID from the latest `profile inspect`, not an old position or a scope name. If the rules have changed, review the refreshed list and confirm again.
+
 ## Private Memory and Tree-Hole Notes
 
 Memory is separate from ad-hoc listening requests. A request asks Tonepath to make a path now. Memory is where you can paste a short complaint, a long monologue, or recurring listening context that should later shape your profile.
