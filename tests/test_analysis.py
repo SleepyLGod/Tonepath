@@ -27,7 +27,7 @@ from tonepath.analysis import (
 )
 from tonepath.db import TonepathStore
 from tonepath.models import Track, TrackFeatures
-from tonepath.scanner import read_track
+from tonepath.scanner import fingerprint, read_track
 
 
 class AnalysisTest(unittest.TestCase):
@@ -611,6 +611,22 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(int(rows["count"]), 2)
             store.close()
 
+    def test_direct_analysis_does_not_merge_features_from_a_replaced_file(self) -> None:
+        for options in ({"only_missing": True}, {"changed_only": True}, {"force": True}, {}):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "song.wav"
+                write_wave(path, amplitude=9000)
+                store = TonepathStore(Path(tmp) / "tonepath.db")
+                track_id = store.upsert_track(read_track(path))
+                store.upsert_features(TrackFeatures(track_id, energy=0.5, loudness=-12, vocalness=0.7))
+                write_wave(path, amplitude=100)
+                self.assertEqual(analyze_library(store, **options), (1, 0))
+                features = store.get_features(track_id)
+                self.assertIsNone(features.vocalness)
+                self.assertLess(features.loudness, -30)
+                self.assertEqual(store.get_track(track_id).file_hash, read_track(path).file_hash)
+                store.close()
+
     def test_changed_only_processes_changed_tracks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
@@ -619,7 +635,9 @@ class AnalysisTest(unittest.TestCase):
             write_wave(stable, amplitude=9000)
             write_wave(changed, amplitude=9000)
             store.upsert_track(read_track(stable))
-            store.upsert_track(track_for(changed, "changed.wav"))
+            changed_id = store.upsert_track(read_track(changed))
+            store.upsert_features(TrackFeatures(changed_id, energy=0.5, loudness=-12))
+            write_wave(changed, amplitude=100)
 
             analyzed, skipped = analyze_library(store, features="basic", changed_only=True)
 
@@ -628,6 +646,24 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(skipped, 0)
             self.assertEqual(int(row["count"]), 2)
             store.close()
+
+    def test_failed_replacement_analysis_leaves_features_missing_for_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            self.addCleanup(store.close)
+            path = Path(tmp) / "song.mp3"
+            path.write_bytes(b"first")
+            track_id = store.upsert_track(read_track(path))
+            store.upsert_features(TrackFeatures(track_id, bpm=120, energy=0.5, loudness=-12))
+            path.write_bytes(b"replacement")
+            with patch("tonepath.analysis.import_essentia_standard"), patch(
+                "tonepath.analysis.extract_mir_with_essentia",
+                side_effect=[RuntimeError("decode failed"), {"bpm": 90, "loudness": -34}],
+            ):
+                self.assertEqual(analyze_library(store, "mir", "essentia", changed_only=True), (0, 1))
+                self.assertIsNone(store.get_features(track_id))
+                self.assertEqual(analyze_library(store, "mir", "essentia", changed_only=True), (1, 0))
+                self.assertEqual(store.get_features(track_id).loudness, -34)
 
     def test_changed_only_processes_missing_mir_features(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -894,8 +930,8 @@ def track_for(path: Path, title: str, track_id: int | None = None) -> Track:
     return Track(
         id=track_id,
         path=path,
-        file_hash=title,
-        mtime=1.0,
+        file_hash=fingerprint(path) if path.exists() else title,
+        mtime=path.stat().st_mtime if path.exists() else 1.0,
         title=title,
         artist="artist",
         album=None,

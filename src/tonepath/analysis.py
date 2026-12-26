@@ -11,7 +11,7 @@ import subprocess
 import time
 import wave
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -179,11 +179,13 @@ def select_tracks_for_analysis(
         if track.id is None or not track.path.exists():
             skipped += 1
             continue
+        # Standalone analyze can run without a preceding scan.
+        track = refresh_track_if_changed(store, track)
         existing = store.get_features(track.id)
         if not force and not track_needs_analysis(track, existing, features, method, only_missing, changed_only):
             skipped += 1
             continue
-        selected.append(refresh_track_if_changed(store, track) if changed_only else track)
+        selected.append(track)
         if limit is not None and len(selected) >= limit:
             break
     return selected, skipped
@@ -199,14 +201,10 @@ def track_needs_analysis(
 ) -> bool:
     """Return whether one track should be analyzed in this pass."""
 
-    if changed_only and track_file_changed(track):
-        return True
     if features == "embedding":
         return clap_audio_embedding_missing(track)
     missing = requested_feature_missing(existing, features, method)
-    if changed_only:
-        return missing
-    if only_missing:
+    if changed_only or only_missing:
         return missing
     if features == "tags" and existing is not None and existing.feature_source == ESSENTIA_VOICE_FEATURE_SOURCE and existing.vocalness is not None:
         return False
@@ -260,20 +258,9 @@ def refresh_track_if_changed(store: TonepathStore, track: Track) -> Track:
 
     if not track_file_changed(track):
         return track
-    refreshed = read_track(track.path)
-    track_id = store.upsert_track(refreshed)
-    return Track(
-        id=track_id,
-        path=refreshed.path,
-        file_hash=refreshed.file_hash,
-        mtime=refreshed.mtime,
-        title=refreshed.title,
-        artist=refreshed.artist,
-        album=refreshed.album,
-        genre=refreshed.genre,
-        duration=refreshed.duration,
-        format=refreshed.format,
-    )
+    # Keep the stored path key, even if read_track resolves a symlink or alias.
+    refreshed = replace(read_track(track.path), path=track.path)
+    return replace(refreshed, id=store.upsert_track(refreshed))
 
 
 def feature_source_for_method(method: str) -> str:

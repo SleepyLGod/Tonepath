@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from tonepath.embedding import clap_audio_embedding_missing, read_clap_audio_embedding, write_clap_audio_embedding
 from tonepath.models import Track
+from tonepath.scanner import fingerprint
 
 
 class EmbeddingCacheTest(unittest.TestCase):
@@ -20,6 +21,11 @@ class EmbeddingCacheTest(unittest.TestCase):
                 self.assertEqual(read_clap_audio_embedding(track), [0.1, 0.2, 0.3])
                 self.assertFalse(clap_audio_embedding_missing(track))
 
+                before = path.stat()
+                path.write_bytes(b"other")
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertIsNone(read_clap_audio_embedding(track_for(path)))
+
                 path.write_bytes(b"second")
 
                 self.assertIsNone(read_clap_audio_embedding(track))
@@ -32,7 +38,7 @@ def track_for(path: Path) -> Track:
     return Track(
         id=1,
         path=path,
-        file_hash="hash",
+        file_hash=fingerprint(path),
         mtime=path.stat().st_mtime,
         title="song",
         artist="artist",

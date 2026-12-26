@@ -1,12 +1,67 @@
+import os
+import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepare_mode, run_preparation
+from tonepath.db import TonepathStore
+from tonepath.display import METADATA_TITLE_FIELD
+from tonepath.models import EnrichmentRecord, TrackFeatures
+from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepare_mode, run_preparation, scan_library
 
 
 class PreparationServiceTest(unittest.TestCase):
+    def test_prepare_reanalyzes_only_replaced_content_even_with_identical_size_and_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            root = Path(tmp) / "music"
+            root.mkdir()
+            changed = root / "changed.mp3"
+            stable = root / "stable.mp3"
+            changed.write_bytes(b"old")
+            stable.write_bytes(b"same")
+            options = PreparationOptions(paths=(root,), mode="fast")
+            with patch("tonepath.analysis.import_essentia_standard"), patch(
+                "tonepath.preparation.model_runtime_status", return_value=SimpleNamespace(ready=False)
+            ), patch("tonepath.analysis.extract_mir_with_essentia") as extract:
+                extract.return_value = {"bpm": 120, "loudness": -15, "key": "C"}
+                run_preparation(options)
+                extract.reset_mock()
+                before = changed.stat()
+                changed.write_bytes(b"new")
+                os.utime(changed, ns=(before.st_atime_ns, before.st_mtime_ns))
+                os.utime(stable, (1, 1))
+                extract.return_value = {"bpm": 80, "loudness": -30}
+                run_preparation(options)
+                run_preparation(options)
+                extract.assert_called_once_with(changed.resolve())
+            with closing(TonepathStore()) as store:
+                tracks = {track.title: track.id for track in store.list_tracks()}
+                self.assertEqual(store.get_features(tracks["changed"]).loudness, -30)
+                self.assertEqual(store.list_enrichment(tracks["changed"]), [])
+                self.assertEqual(store.get_features(tracks["stable"]).loudness, -15)
+                self.assertEqual(store.list_enrichment(tracks["stable"])[0].value, "C")
+
+    def test_rescan_invalidates_old_evidence_before_analysis_but_keeps_user_choices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, closing(TonepathStore(Path(tmp) / "test.db")) as store:
+            root = Path(tmp)
+            path = root / "song.mp3"
+            path.write_bytes(b"old recording")
+            scan_library(store, (root,))
+            track_id = store.list_tracks()[0].id
+            store.upsert_features(TrackFeatures(track_id, vocalness=0.8, valence_estimate=0.2))
+            store.upsert_enrichment(EnrichmentRecord(track_id, "tag:voice", "0.8", "features", "model", "high"))
+            store.upsert_enrichment(EnrichmentRecord(track_id, "genre", "rock", "local", "local-metadata", "medium"))
+            store.upsert_metadata_override(track_id, METADATA_TITLE_FIELD, "My title")
+            store.set_track_reaction(track_id, "liked")
+            path.write_bytes(b"new recording")
+            scan_library(store, (root,))
+            self.assertIsNone(store.get_features(track_id))
+            self.assertEqual([item.field for item in store.list_enrichment(track_id)], [METADATA_TITLE_FIELD])
+            self.assertEqual(store.get_track(track_id, effective_metadata=True).title, "My title")
+            self.assertEqual(store.get_track_reaction(track_id), "liked")
+
     def test_resolve_prepare_mode_rejects_conflicting_flags(self) -> None:
         with self.assertRaisesRegex(ValueError, "cannot be used together"):
             resolve_prepare_mode("balanced", fast=True, full=True)

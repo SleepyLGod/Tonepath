@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.models import Track
+from tonepath.scanner import fingerprint
 
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -280,8 +281,8 @@ class CliAnalyzeTest(unittest.TestCase):
                         Track(
                             id=None,
                             path=path,
-                            file_hash=f"hash-{index}",
-                            mtime=1.0,
+                            file_hash=fingerprint(path),
+                            mtime=path.stat().st_mtime,
                             title=f"song-{index}",
                             artist="artist",
                             album=None,

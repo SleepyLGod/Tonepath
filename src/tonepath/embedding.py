@@ -72,6 +72,9 @@ def read_clap_audio_embedding(track: Track) -> list[float] | None:
         return None
     if not isinstance(payload, dict):
         return None
+    # Older cache entries only have size and mtime; keep their existing checks.
+    if "file_hash" in payload and payload["file_hash"] != track.file_hash:
+        return None
     embedding = vector_from_payload(payload)
     if embedding is None:
         return None
@@ -94,6 +97,7 @@ def write_clap_audio_embedding(track: Track, payload: dict[str, object]) -> Path
     metadata = track_embedding_metadata(track, len(embedding), model_id)
     output = {
         **metadata,
+        "file_hash": track.file_hash,
         "cache_key": embedding_cache_key(metadata),
         "embedding": embedding,
     }

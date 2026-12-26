@@ -207,6 +207,24 @@ class TonepathStore:
     def upsert_track(self, track: Track) -> int:
         """Insert or update a local track and return its database id."""
 
+        # A scan must not publish the new fingerprint alongside the old recording's evidence.
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            previous = self.conn.execute(
+                "SELECT id, file_hash FROM tracks WHERE path = ?", (str(track.path),)
+            ).fetchone()
+            if previous is not None and previous["file_hash"] != track.file_hash:
+                self.conn.execute("DELETE FROM track_features WHERE track_id = ?", (previous["id"],))
+                self.conn.execute(
+                    """
+                    DELETE FROM track_enrichment
+                    WHERE track_id = ? AND (tier = 'features' OR source = 'local-metadata')
+                    """,
+                    (previous["id"],),
+                )
+            return self._write_track(track)
+
+    def _write_track(self, track: Track) -> int:
         self.conn.execute(
             """
             INSERT INTO tracks (
@@ -236,7 +254,6 @@ class TonepathStore:
                 track.format,
             ),
         )
-        self.conn.commit()
         row = self.conn.execute("SELECT id FROM tracks WHERE path = ?", (str(track.path),)).fetchone()
         if row is None:
             raise RuntimeError("Track upsert did not return a row.")
