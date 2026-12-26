@@ -83,8 +83,9 @@ class PrivacyScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(screen.inventory.categories), 5)
                     self.assertIn("Data & Privacy", screen.query_one("#privacy-heading").render().plain)
                     self.assertIn("d          Data & Privacy", app.help_panel_text())
-                    self.assertIn("d  Data", app.command_bar_renderable().plain)
                     await pilot.press("escape")
+                    await pilot.resize_terminal(160, 45)
+                    self.assertIn("d  Data", app.query_one("#command-bar").render().plain)
 
     async def test_browsing_preserves_current_runner_queue_and_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

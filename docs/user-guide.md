@@ -83,7 +83,7 @@ uv run tonepath scan /path/to/music
 
 ## TUI and Playback
 
-The TUI opens as a local workbench. On a genuinely new `TONEPATH_HOME`, it first opens **Getting Started** so you can choose Music, Experience, and Review & Start without learning the advanced config names. Once a config exists, setup no longer opens automatically. Press `c` outside Request or Memory input whenever you want to review or change one setup area.
+On a new `TONEPATH_HOME`, the player opens **Getting Started** so you can choose Music, Experience, and Review & Start without learning the advanced config names. Once a config exists, setup no longer opens automatically. Press `c` outside Request or Memory input whenever you want to review or change one setup area.
 
 Run `uv run tonepath` or `uv run tonepath tui`, type a listening goal, and press Enter to create a session. Passing a prompt to `tonepath tui "..."` creates the session immediately, but still does not autoplay. With playback history enabled, Tonepath records playback events locally in SQLite.
 
@@ -93,7 +93,9 @@ The TUI has a small built-in theme pack: `Warmline`, `Midnight`, `High Contrast`
 
 These palettes are fixed local Tonepath palettes inspired by mature terminal color systems such as Solarized, Catppuccin, Dracula, and black/green music-player TUIs. Tonepath does not download external theme files and does not require Ghostty, iTerm, oh-my-zsh, or any terminal theme to be installed. Fonts are controlled by your terminal app, not Tonepath. Use a readable monospace font in Ghostty, iTerm, Terminal, or your preferred terminal.
 
-The bottom command bar stays visible while you type, so playback keys do not disappear when the Request input is focused. The Now panel reads position, duration, pause state, and volume from the managed `mpv` process. The pulse meter is a decorative energy visual derived from local features; it is not a real-time audio spectrum.
+At 80×24, the queue uses the full width. Press `w` for the current track’s selection evidence or `?` for all shortcuts, then `Esc` to return. Wider windows show the queue and explanation side by side. The bottom bar shows the shortcuts that fit, and `e` expands the latest event into a scrollable log.
+
+The Now panel reads position, duration, pause state, and volume from the managed `mpv` process. The pulse meter is a decorative energy visual derived from local features; it is not a real-time audio spectrum.
 
 TUI keys:
 
@@ -130,7 +132,9 @@ Tab        move to Apply, Dismiss, or Remove; Enter activates the button
 t          cycle visual theme
 i          show AI Assist status
 e          expand/collapse event log
-w          write full why to events
+w          show full selection evidence
+PgUp/PgDn  scroll the focused explanation, help or event log
+Esc        leave Request editing or close the open panel
 a          show Codex audit command
 r          show latest Codex rerank preview
 ?          show full help panel

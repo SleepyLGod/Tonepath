@@ -225,7 +225,8 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIsInstance(app.screen, HistoryScreen)
                     self.assertIs(app.runner, runner)
                     self.assertEqual(app.runner.queue if app.runner is not None else [], queue)
-                    self.assertIn("Ctrl+L", app.command_bar_renderable().plain)
+                    await pilot.resize_terminal(160, 45)
+                    self.assertIn("Ctrl+L", app.query_one("#command-bar").render().plain)
                     self.assertIn("listening history", app.help_panel_text())
                     await pilot.press("ctrl+q")
 

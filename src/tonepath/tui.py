@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from rich.cells import cell_len, set_cell_size
 from rich.text import Text
 
 from tonepath import config, preparation as tonepath_preparation
@@ -48,11 +49,11 @@ try:
     from textual import events, on
     from textual.app import App, ComposeResult
     from textual.binding import Binding
-    from textual.containers import Horizontal, Vertical
+    from textual.containers import Horizontal, Vertical, VerticalScroll
     from textual.theme import Theme
     from textual.screen import ModalScreen
     from textual.worker import Worker, WorkerState
-    from textual.widgets import Button, DataTable, Header, Input, RichLog, Static, TextArea
+    from textual.widgets import Button, DataTable, Input, RichLog, Static, TextArea
 except ImportError as exc:  # pragma: no cover - exercised before dependency install
     raise RuntimeError("Textual is not installed. Run `uv sync` before launching the TUI.") from exc
 
@@ -107,6 +108,16 @@ class SuggestionTable(DataTable):
     """A mouse click selects a row; only Enter or the Apply button commits it."""
 
     BINDINGS = [Binding("enter", "app.apply_memory_suggestion", "Apply", show=False)]
+
+
+class PlayerQueue(DataTable):
+    """Measure the queue itself, after the split pane has been laid out."""
+
+    column_budget = 0
+
+    def on_resize(self, event: events.Resize) -> None:
+        if self.size.width > 0 and self.size.width != self.column_budget:
+            self.app.refresh_queue()
 
 
 class RemovePreferenceModal(ModalScreen[bool]):
@@ -196,15 +207,9 @@ class TonepathApp(App[None]):
         padding: 0 1;
     }
 
-    #left-pane {
-        width: 60%;
-        min-width: 50;
-        padding-right: 1;
-    }
-
     #right-pane {
-        width: 40%;
-        min-width: 28;
+        width: 2fr;
+        margin-left: 1;
         overflow-y: auto;
     }
 
@@ -220,13 +225,15 @@ class TonepathApp(App[None]):
     }
 
     #now-playing {
-        height: 10;
-        margin-bottom: 1;
+        height: 7;
+        margin: 0 1;
+        padding: 0 2;
         border-left: heavy $primary;
         border-title-color: $primary;
     }
 
     #queue {
+        width: 3fr;
         height: 1fr;
         background: $panel;
         border: round $surface;
@@ -241,7 +248,12 @@ class TonepathApp(App[None]):
         background: $surface;
     }
 
-    #queue .datatable--cursor,
+    #queue .datatable--cursor {
+        text-style: bold;
+        color: auto;
+        background: $primary;
+    }
+
     #profile-rules .datatable--cursor {
         text-style: bold;
         color: $foreground;
@@ -288,17 +300,33 @@ class TonepathApp(App[None]):
     #preference-actions Button { min-width: 10; margin-right: 1; }
 
     #event-log {
-        height: 8;
+        height: 1;
         margin: 0 1;
         background: $surface;
+    }
+
+    #event-summary { padding: 0 1; color: $foreground; }
+    #event-log RichLog { display: none; height: 1fr; }
+    #event-log.expanded {
+        height: 30%;
+        max-height: 16;
         border: round $panel;
         border-title-color: $foreground;
         color: $foreground;
     }
+    #event-log.expanded #event-summary { display: none; }
+    #event-log.expanded RichLog { display: block; }
+
+    .narrow #right-pane { display: none; margin-left: 0; }
+    .narrow #body.reading #queue { display: none; }
+    .narrow #body.reading #right-pane { display: block; }
+
+    .short #timeline { height: 1; border: none; padding: 0 1; }
+    .short #event-log.expanded { height: 6; }
+    .short #why-panel, .short #memory-input { padding: 0 1; }
 
     #command-bar {
         height: 1;
-        padding: 0 1;
         background: $surface;
         color: $foreground;
     }
@@ -394,16 +422,15 @@ class TonepathApp(App[None]):
     def compose(self) -> ComposeResult:
         """Compose the terminal product surface with Textual built-ins."""
 
-        yield Header()
         yield Static("", id="status-bar")
         yield Input(placeholder=PROMPT_PLACEHOLDER, id="prompt-input")
         yield Static("", id="timeline")
+        yield Static("", id="now-playing")
         with Horizontal(id="body"):
-            with Vertical(id="left-pane"):
-                yield Static("", id="now-playing")
-                yield DataTable(id="queue")
+            yield PlayerQueue(id="queue", cursor_type="row")
             with Vertical(id="right-pane"):
-                yield Static("", id="why-panel")
+                with VerticalScroll(id="why-panel"):
+                    yield Static("", id="why-text")
                 yield TextArea(
                     "",
                     id="memory-input",
@@ -419,7 +446,9 @@ class TonepathApp(App[None]):
                     yield Button("Apply", id="apply-suggestion")
                     yield Button("Dismiss", id="dismiss-suggestion")
                     yield Button("Remove...", id="remove-preference")
-        yield RichLog(id="event-log", wrap=True, markup=False)
+        with Vertical(id="event-log"):
+            yield Static("", id="event-summary")
+            yield RichLog(wrap=True, min_width=1, markup=False)
         yield Static("", id="command-bar")
 
     def on_mount(self) -> None:
@@ -429,8 +458,7 @@ class TonepathApp(App[None]):
         self.install_themes()
         self.theme = self.theme_key
         self.apply_panel_titles()
-        table = self.query_one("#queue", DataTable)
-        table.add_columns("#", "Phase", "Track", "Fit", "You", "Energy", "Conf")
+        self.update_layout_classes()
         suggestions = self.query_one("#memory-suggestions", DataTable)
         suggestions.cursor_type = "row"
         rules = self.query_one("#profile-rules", DataTable)
@@ -459,6 +487,30 @@ class TonepathApp(App[None]):
             self.query_one("#prompt-input", Input).focus()
             return
         self.create_session(self.initial_prompt)
+
+    def update_layout_classes(self) -> None:
+        """Stack the queue and tools when a readable second column won't fit."""
+
+        self.layout_size = self.size
+        self.default_screen.set_class(self.size.width < 104, "narrow")
+        self.default_screen.set_class(self.size.height < 30, "short")
+
+    def on_resize(self, event: events.Resize) -> None:
+        """Reflow only the presentation, without restarting playback or editing drafts."""
+
+        if self.store is not None and event.size != self.layout_size:
+            self.call_after_refresh(self.reflow_player)
+
+    def reflow_player(self) -> None:
+        """Recalculate text budgets after Textual has accepted the terminal size."""
+
+        self.update_layout_classes()
+        self.query_one("#command-bar", Static).update(self.command_bar_renderable())
+        if self.runner is not None:
+            self.query_one("#timeline", Static).update(self.timeline_renderable())
+            self.query_one("#now-playing", Static).update(self.now_playing_renderable())
+        if self.right_panel in {"memory_suggestions", "memory_profile"}:
+            self.call_after_refresh(self.refresh_right_panel)
 
     def on_unmount(self) -> None:
         """Close local storage when the terminal app exits."""
@@ -495,12 +547,16 @@ class TonepathApp(App[None]):
         self.exit()
 
     def action_blur_prompt(self) -> None:
-        """Leave prompt editing without submitting or clearing the request."""
+        """Leave the editor or close the current view without clearing drafts."""
 
         prompt_input = self.query_one("#prompt-input", Input)
-        if not bool(getattr(prompt_input, "has_focus", False)):
-            return
-        prompt_input.blur()
+        if prompt_input.has_focus:
+            prompt_input.blur()
+        elif self.events_expanded:
+            self.action_toggle_events()
+        elif self.right_panel != "why":
+            self.right_panel = "why"
+            self.show_reading_panel()
 
     def action_skip(self) -> None:
         """Skip the current candidate and refresh upcoming recommendations."""
@@ -754,8 +810,7 @@ class TonepathApp(App[None]):
         if self.right_panel == "memory":
             self.sync_memory_draft()
         self.right_panel = "why" if self.right_panel == "help" else "help"
-        self.log_event("Showing help panel." if self.right_panel == "help" else "Showing why panel.")
-        self.refresh_session_view()
+        self.show_reading_panel()
 
     def action_ai_assist(self) -> None:
         """Show local AI Assist status without changing config or calling a model."""
@@ -763,8 +818,18 @@ class TonepathApp(App[None]):
         if self.right_panel == "memory":
             self.sync_memory_draft()
         self.right_panel = "why" if self.right_panel == "ai_assist" else "ai_assist"
-        self.log_event("Showing AI Assist status." if self.right_panel == "ai_assist" else "Showing why panel.")
-        self.refresh_session_view()
+        self.show_reading_panel()
+
+    def show_reading_panel(self) -> None:
+        """Put scrolling keys on the visible text and return them to the queue on close."""
+
+        self.refresh_right_panel()
+        panel = self.query_one("#why-panel", VerticalScroll)
+        panel.scroll_home(animate=False)
+        if self.right_panel == "why":
+            self.query_one("#queue", DataTable).focus()
+        else:
+            panel.focus()
 
     def action_toggle_memory(self) -> None:
         """Toggle the private memory notes panel without losing its draft."""
@@ -1323,8 +1388,13 @@ class TonepathApp(App[None]):
         """Expand or collapse the event log panel."""
 
         self.events_expanded = not self.events_expanded
-        log = self.query_one("#event-log", RichLog)
-        log.styles.height = 16 if self.events_expanded else 8
+        self.query_one("#event-log").set_class(self.events_expanded, "expanded")
+        log = self.query_one("#event-log RichLog", RichLog)
+        if self.events_expanded:
+            log.focus()
+            self.call_after_refresh(log.scroll_end, animate=False)
+        elif log.has_focus:
+            self.set_focus(None)
         self.apply_panel_titles()
 
     def action_focus_prompt(self) -> None:
@@ -1376,14 +1446,15 @@ class TonepathApp(App[None]):
         self.apply_feedback("too-slow")
 
     def action_why(self) -> None:
-        """Write the current auditable explanation to the event log."""
+        """Toggle the full explanation without displacing the player controls."""
 
         if self.right_panel == "memory":
             self.sync_memory_draft()
         if self.runner is None:
             self.log_event("Enter a listening goal first.")
             return
-        self.log_event(self.runner.current_explanation())
+        self.right_panel = "why" if self.right_panel == "details" else "details"
+        self.show_reading_panel()
 
     def action_codex_audit(self) -> None:
         """Show the explicit Codex audit command for the active session."""
@@ -1875,11 +1946,7 @@ class TonepathApp(App[None]):
             return
 
         self.apply_panel_titles()
-        if self.setup_prepare_busy:
-            planning = "Preparing library"
-        else:
-            planning = "Planning next path" if self.request_busy else None
-        self.query_one("#status-bar", Static).update(self.status_bar_text(extra=planning))
+        self.query_one("#status-bar", Static).update(self.status_bar_text())
         self.query_one("#timeline", Static).update(self.timeline_renderable())
         self.query_one("#now-playing", Static).update(self.now_playing_renderable())
         self.refresh_right_panel()
@@ -1891,8 +1958,23 @@ class TonepathApp(App[None]):
 
         if self.runner is None:
             return
-        table = self.query_one("#queue", DataTable)
-        table.clear(columns=False)
+        table = self.query_one("#queue", PlayerQueue)
+        table.column_budget = table.size.width
+        table.clear(columns=True)
+        # Budget terminal cells, including both cell gutters and a vertical scrollbar.
+        width = table.size.width - 2
+        artist_width = min(32, width // 5) if width >= 88 else 0
+        fit_width = 19 if width - artist_width >= 80 else 11
+        columns = {"#": 3, "Phase": 11, "Track": 0}
+        if artist_width:
+            columns["Artist"] = artist_width
+        columns.update(Fit=fit_width, You=3)
+        if width >= 65:
+            columns["Time"] = 6
+        title_width = max(6, width - sum(columns.values()) - 2 * len(columns))
+        columns["Track"] = title_width
+        for label, cells in columns.items():
+            table.add_column(label, width=cells)
         candidates = []
         current = self.runner.current()
         if current is not None:
@@ -1901,15 +1983,24 @@ class TonepathApp(App[None]):
 
         for position, candidate in candidates:
             current = position == "now"
-            table.add_row(
+            track = candidate.track
+            title = fallback_track_label(track.title, track.path.name)
+            cells = [
                 queue_cell(queue_marker(position), current=current, align="center", palette=self.palette),
                 queue_cell(candidate.phase.label, current=current, palette=self.palette),
-                queue_cell(truncate(fallback_track_label(candidate.track.title, candidate.track.path.name), 28), current=current, palette=self.palette),
-                fit_cell(self.fit_label(candidate), current=current, palette=self.palette),
-                reaction_cell(self.track_reaction(candidate.track.id), current=current, palette=self.palette),
-                queue_cell(self.energy_text(candidate.track.id), current=current, palette=self.palette),
-                queue_cell(confidence_label(candidate.confidence), current=current, palette=self.palette),
-            )
+                queue_cell(truncate(title, title_width), current=current, palette=self.palette),
+            ]
+            if artist_width:
+                cells.append(queue_cell(truncate(display_artist(track), artist_width), current=current, palette=self.palette))
+            fit = self.fit_label(candidate)
+            if cell_len(fit) > fit_width:
+                fit = fit.split()[0]
+            cells.append(fit_cell(fit, current=current, palette=self.palette))
+            cells.append(reaction_cell(self.track_reaction(track.id), current=current, palette=self.palette))
+            if "Time" in columns:
+                duration = format_clock(track.duration) if track.duration else "--:--"
+                cells.append(queue_cell(duration, current=current, align="right", palette=self.palette))
+            table.add_row(*cells)
 
     def timeline_text(self) -> str:
         """Return a compact path timeline for the current plan."""
@@ -1935,12 +2026,11 @@ class TonepathApp(App[None]):
             text.append(part, style=f"bold {styles[min(index, len(styles) - 1)]}")
         if self.runner.current() is not None:
             timing = path_timing(plan, self.runner.queue)
-            if len(text) + len(timing) + 3 > self.size.width - 8:
-                text = Text(request.source_state, style=f"bold {self.palette.warning}")
+            if text.cell_len + cell_len(timing) + 3 > self.size.width - 8:
+                # The current phase stays visible in Now when only the endpoints fit.
+                text = Text(request.source_state, style=f"bold {self.palette.warning}", no_wrap=True, overflow="ellipsis")
                 text.append(" ◇ ", style=self.palette.muted)
                 text.append(request.target_state, style=f"bold {self.palette.success}")
-            if len(text) + len(timing) + 3 > self.size.width - 8:
-                return Text(timing, style=f"bold {self.palette.primary}", no_wrap=True, overflow="ellipsis")
             text.append(f" · {timing}", style=f"bold {self.palette.primary}")
         return text
 
@@ -1966,9 +2056,9 @@ class TonepathApp(App[None]):
             reaction_label = " · × Disliked"
         return "\n".join(
             [
-                f"{self.playback_status} · {candidate.phase.label} · {self.playback_mode} · {confidence_label(candidate.confidence)}{reaction_label}",
-                truncate(fallback_track_label(candidate.track.title, candidate.track.path.name), 38),
-                truncate(display_artist(candidate.track), 38),
+                f"{self.playback_status} · {candidate.phase.label}{reaction_label}",
+                truncate(fallback_track_label(candidate.track.title, candidate.track.path.name), self.size.width - 8),
+                truncate(display_artist(candidate.track), self.size.width - 8),
                 (
                     f"{self.pulse_text(features.energy if features is not None else None, features.arousal_estimate if features is not None else None)}"
                     f" · E {energy} · {bpm} BPM · {loudness}"
@@ -2012,9 +2102,14 @@ class TonepathApp(App[None]):
         duration = self.live_playback_state.duration_sec
         elapsed = self.live_playback_state.position_sec
         if duration is None or duration <= 0 or elapsed is None:
-            return "--:-- ──────────── --:--"
-        elapsed = min(max(elapsed, 0.0), duration)
-        return f"{format_clock(elapsed)} {progress_bar(elapsed, duration)} {format_clock(duration)}"
+            elapsed = duration = 0.0
+            start = end = "--:--"
+        else:
+            elapsed = min(max(elapsed, 0.0), duration)
+            start, end = format_clock(elapsed), format_clock(duration)
+        # Reserve the Now margins, border, padding, both clocks and the volume.
+        width = max(4, self.size.width - 8 - len(f"{start}  {end} · vol {self.volume_text()}"))
+        return f"{start} {progress_bar(elapsed, duration, width)} {end}"
 
     def volume_text(self) -> str:
         """Return the volume reported by the managed mpv process."""
@@ -2038,6 +2133,8 @@ class TonepathApp(App[None]):
             return self.help_panel_text()
         if self.right_panel == "ai_assist":
             return self.ai_assist_panel_text()
+        if self.right_panel == "details" and self.runner is not None:
+            return self.runner.current_explanation()
         if self.runner is None:
             return "Why panel\n\nA verifiable explanation appears after Tonepath creates a listening path."
         candidate = self.runner.current()
@@ -2129,10 +2226,11 @@ class TonepathApp(App[None]):
                 "Profile    active preferences below notes; Remove... asks confirmation",
                 "i          AI Assist status",
                 "e          expand/collapse events",
-                "w          write full why to events",
+                "w          show full selection evidence",
+                "PgUp/PgDn  scroll open details, help or events",
                 "a / r      Codex audit / rerank preview",
                 "/ / n      prompt / new request",
-                "Esc        finish prompt editing without submitting",
+                "Esc        finish prompt editing without submitting, or return to the queue",
                 "Theme",
                 "t          cycle Warmline / Midnight / High Contrast / Solarized / Catppuccin / Dracula / Jukebox",
                 "q          quit when prompt is not focused",
@@ -2175,7 +2273,9 @@ class TonepathApp(App[None]):
 
         text = Text()
         for line in self.why_panel_text().splitlines():
-            if line in {"Why", "Evidence", "Help", "Playback", "Feedback", "Tools", "Theme", "AI Assist"} or line.startswith("Missing evidence"):
+            if line in {"Why", "Help", "AI Assist"}:
+                continue  # Already shown in the panel title.
+            if line in {"Evidence", "Playback", "Feedback", "Tools", "Theme"} or line.startswith("Missing evidence"):
                 if text:
                     text.append("\n")
                 if line == "Evidence":
@@ -2186,7 +2286,8 @@ class TonepathApp(App[None]):
                     style = self.palette.primary
                 text.append(line, style=f"bold {style}")
                 continue
-            text.append("\n")
+            if text:
+                text.append("\n")
             if "caution" in line or "risk" in line:
                 style = self.palette.warning
             elif line.startswith("Confidence") or line.startswith("BPM") or line.startswith("Vocalness"):
@@ -2207,11 +2308,7 @@ class TonepathApp(App[None]):
         else:
             guidance = "Ready for playback. How are you feeling? What should music help you become?"
         self.apply_panel_titles()
-        if self.setup_prepare_busy:
-            status_extra = "Preparing library"
-        else:
-            status_extra = "Planning next path" if self.request_busy else "Enter to plan"
-        self.query_one("#status-bar", Static).update(self.status_bar_text(extra=status_extra))
+        self.query_one("#status-bar", Static).update(self.status_bar_text(extra="Enter to plan"))
         self.query_one("#timeline", Static).update("No session yet · feeling → path → feedback → memory")
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())
         self.query_one("#now-playing", Static).update(
@@ -2225,16 +2322,6 @@ class TonepathApp(App[None]):
         self.refresh_right_panel()
         table = self.query_one("#queue", DataTable)
         table.clear(columns=False)
-
-    def energy_text(self, track_id: int | None) -> str:
-        """Return a compact energy value for queue rows."""
-
-        if self.store is None or track_id is None:
-            return "--"
-        features = self.store.get_features(track_id)
-        if features is None or features.energy is None:
-            return "--"
-        return f"{features.energy:.2f}"
 
     def fit_label(self, candidate: CandidateScore) -> str:
         """Return a short queue label that explains candidate fit at a glance."""
@@ -2317,8 +2404,12 @@ class TonepathApp(App[None]):
         settings = config.load_config()
         llm_state = self.status_ai_label(settings)
         model_state = "Model ✓" if self.model_runtime_ready else "Model missing"
+        if self.setup_prepare_busy:
+            extra = "Preparing library"
+        elif self.request_busy:
+            extra = "Planning next path"
         parts = [
-            f"{playback_symbol(self.playback_status)} {self.playback_status}",
+            "TONEPATH",
             self.playback_mode,
             self.experience_label(),
             model_state,
@@ -2326,33 +2417,34 @@ class TonepathApp(App[None]):
             f"{self.library_count()} tracks",
         ]
         if extra:
-            parts.append(extra)
+            parts.insert(3, extra)
         return " · ".join(parts)
 
     def command_bar_renderable(self) -> Text:
         """Return the persistent player command bar."""
 
         commands = [
-            ("Space", "Play/Pause"),
+            ("Space", {"Playing": "Pause", "Paused": "Resume"}.get(self.playback_status, "Play")),
             (">", "Next"),
-            ("<", "Prev"),
             ("s", "Skip"),
             ("l", "Like"),
             ("u", "Dislike"),
+            ("w", "Why"),
+            ("<", "Prev"),
             ("m", "Mode"),
             ("Ctrl+L", "History"),
             ("d", "Data"),
             ("Ctrl+O", "Memory"),
             ("t", "Theme"),
-            ("?", "Help"),
         ]
         if not config.config_path().exists() or readiness_blocks_session(self.readiness):
-            commands.insert(7, ("c", "Setup"))
+            commands.insert(0, ("c", "Setup"))
         if self.store is not None and self.store.list_track_reactions("disliked"):
-            commands.insert(7, ("h", "Disliked"))
+            commands.insert(5, ("h", "Disliked"))
         if self.check_action("save_memory", ()):
             commands.insert(0, ("Ctrl+S", "Save"))
             commands.insert(1, ("Ctrl+Enter", "Save+Learn"))
+            commands.insert(2, ("Ctrl+O", "Memory"))
         elif self.right_panel == "memory_suggestions":
             if isinstance(self.focused, DataTable) and self.focused.id == "memory-suggestions":
                 commands.insert(0, ("Enter", "Apply"))
@@ -2362,10 +2454,15 @@ class TonepathApp(App[None]):
             commands.insert(0, ("Enter", "Submit"))
             commands.insert(1, ("Esc", "Done"))
             commands.insert(2, ("Ctrl+Q", "Quit"))
-        text = Text()
-        for index, (key, label) in enumerate(commands):
-            if index:
-                text.append("  ", style=self.palette.muted)
+        text = Text(no_wrap=True, overflow="ellipsis")
+        # Keep shortcuts whole and reserve the final slot for Help.
+        available = self.size.width
+        for key, label in dict(commands + [("?", "Help")]).items():
+            needed = len(key) + len(label) + 3 + bool(text)
+            if key != "?" and text.cell_len + needed + len("  ?  Help") > available:
+                continue
+            if text:
+                text.append(" ")
             text.append(f" {key} ", style=f"bold {self.palette.background} on {self.palette.primary}")
             text.append(f" {label}", style=f"bold {self.palette.text}")
         return text
@@ -2462,21 +2559,24 @@ class TonepathApp(App[None]):
     def log_event(self, message: str) -> None:
         """Append an event to the bottom log panel."""
 
-        self.query_one("#event-log", RichLog).write(message)
+        summary = Text("e Events  ", style=f"bold {self.palette.secondary}", no_wrap=True, overflow="ellipsis")
+        summary.append(" ".join(message.splitlines()))
+        self.query_one("#event-summary", Static).update(summary)
+        self.query_one("#event-log RichLog", RichLog).write(message)
 
     def apply_panel_titles(self) -> None:
         """Apply stable panel titles to the TUI widgets."""
 
         self.query_one("#now-playing", Static).border_title = "Now"
         self.query_one("#queue", DataTable).border_title = "Queue"
-        titles = {"why": "Why", "help": "Help", "ai_assist": "AI Assist"}
-        self.query_one("#why-panel", Static).border_title = titles.get(self.right_panel, "Why")
+        titles = {"why": "Why this track · w Details", "details": "Why · Esc Back", "help": "Help · Esc Back", "ai_assist": "AI Assist · Esc Back"}
+        self.query_one("#why-panel").border_title = titles.get(self.right_panel, "Why")
         memory_input = self.query_one("#memory-input", TextArea)
         memory_input.border_title = "Memory"
         memory_input.border_subtitle = self.memory_status_message if self.right_panel == "memory" else ""
         self.query_one("#memory-profile", Static).border_title = "Memory Profile"
         self.query_one("#memory-suggestions", DataTable).border_title = "Suggestions · g Generate with AI"
-        self.query_one("#event-log", RichLog).border_title = "Events expanded" if self.events_expanded else "Events"
+        self.query_one("#event-log").border_title = "Events · e Close"
         self.query_one("#prompt-input", Input).border_title = "Request"
         self.query_one("#timeline", Static).border_title = "Path"
 
@@ -2486,7 +2586,8 @@ class TonepathApp(App[None]):
         memory_input = self.query_one("#memory-input", TextArea)
         if self.right_panel != "memory" and bool(getattr(memory_input, "display", False)):
             self.memory_draft = memory_input.text
-        self.query_one("#why-panel", Static).display = self.right_panel in {"why", "help", "ai_assist"}
+        self.query_one("#body").set_class(self.right_panel != "why", "reading")
+        self.query_one("#why-panel").display = self.right_panel in {"why", "details", "help", "ai_assist"}
         memory_input.display = self.right_panel == "memory"
         self.query_one("#memory-profile", Static).display = self.right_panel == "memory_profile"
         self.query_one("#memory-suggestions", DataTable).display = self.right_panel == "memory_suggestions"
@@ -2504,8 +2605,8 @@ class TonepathApp(App[None]):
 
         self.apply_panel_titles()
         self.show_right_panel()
-        if self.right_panel in {"why", "help", "ai_assist"}:
-            self.query_one("#why-panel", Static).update(self.why_panel_renderable())
+        if self.right_panel in {"why", "details", "help", "ai_assist"}:
+            self.query_one("#why-text", Static).update(self.why_panel_renderable())
         elif self.right_panel == "memory":
             memory_input = self.query_one("#memory-input", TextArea)
             if bool(getattr(memory_input, "has_focus", False)):
@@ -2633,6 +2734,8 @@ class TonepathApp(App[None]):
         """Reserve column padding and scrollbar space before the panel is revealed."""
 
         pane_width = self.query_one("#right-pane").content_size.width
+        if self.default_screen.has_class("narrow"):
+            pane_width = self.size.width - 2
         return max(16, pane_width - table.styles.gutter.width - 4)
 
     def refresh_memory_suggestions(self) -> None:
@@ -2680,9 +2783,10 @@ def run_tui(prompt: str | None = None) -> None:
 def truncate(value: str, limit: int) -> str:
     """Truncate long labels for stable terminal layout."""
 
-    if len(value) <= limit:
+    value = " ".join(value.split())
+    if cell_len(value) <= limit:
         return value
-    return f"{value[: max(limit - 1, 0)]}…"
+    return set_cell_size(value, max(limit - 1, 0)).rstrip() + "…"
 
 
 def queue_marker(position: str) -> str:
