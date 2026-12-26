@@ -176,7 +176,7 @@ class PrivacyScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(memory.exists())
                     await pilot.press("escape")
 
-    async def test_confirmed_delete_keeps_screen_open_but_does_not_block_player_controls(self) -> None:
+    async def test_confirmed_delete_keeps_privacy_responsive_and_player_keys_local(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             memory = home / "memory" / "profile.md"
@@ -216,15 +216,17 @@ class PrivacyScreenTest(unittest.IsolatedAsyncioTestCase):
                     await self.wait_until(pilot, started.is_set)
 
                     self.assertEqual(screen.busy, "delete")
-                    await pilot.press("m")
-                    self.assertNotEqual(app.playback_mode, original_mode)
-                    await pilot.press("escape")
+                    await pilot.press("m", "escape")
+                    self.assertEqual(app.playback_mode, original_mode)
                     self.assertIs(app.screen, screen)
+                    self.assertIn("still running", screen.status_message)
 
                     release.set()
                     await self.wait_until(pilot, lambda: not screen.busy)
                     await pilot.press("escape")
                     self.assertIsNot(app.screen, screen)
+                    await pilot.press("m")
+                    self.assertNotEqual(app.playback_mode, original_mode)
 
     async def test_memory_delete_keeps_current_queue_and_clears_memory_draft(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

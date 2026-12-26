@@ -45,6 +45,7 @@ from tonepath.selector import empty_path_guidance
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES, TonepathPalette, next_theme, normalize_theme
 
 try:
+    from textual import events, on
     from textual.app import App, ComposeResult
     from textual.binding import Binding
     from textual.containers import Horizontal, Vertical
@@ -304,8 +305,8 @@ class TonepathApp(App[None]):
     """
 
     BINDINGS = [
-        Binding("/", "focus_prompt", "Prompt", show=False),
-        Binding("n", "new_prompt", "New", show=False),
+        Binding("/", "focus_prompt", "Prompt", show=False, priority=True),
+        Binding("n", "new_prompt", "New", show=False, priority=True),
         Binding("space", "play", "Play", key_display="Space"),
         Binding("p", "play", "Play", show=False),
         Binding("left", "seek_backward", "Back 10s", show=False, priority=True),
@@ -345,7 +346,7 @@ class TonepathApp(App[None]):
         Binding("-", "too_slow", "More energy", show=False),
         Binding("w", "why", "Why", show=False),
         Binding("escape", "blur_prompt", "Done", show=False),
-        Binding("ctrl+q", "quit", "Quit", show=False),
+        Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
         Binding("q", "quit", "Quit", show=False),
     ]
 
@@ -378,7 +379,7 @@ class TonepathApp(App[None]):
         self.selected_memory_suggestion_index = 0
         self.selected_profile_rule_id: int | None = None
         self.displayed_rules: dict[int, ProfileRule] = {}
-        self.request_busy = False
+        self.request_worker: Worker[RequestWorkerResult] | None = None
         self.request_pending_prompt: str | None = None
         self.pending_preferences: PreferenceSnapshot | None = None
         self.request_prompt_interacted = False
@@ -467,6 +468,25 @@ class TonepathApp(App[None]):
         if self.store is not None:
             self.store.close()
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Let tools own their keys and require editor focus to submit a private note."""
+
+        if self.tool_screen_is_open():
+            return action in {"quit", "focus_next", "focus_previous"}
+        if action in {"focus_prompt", "new_prompt"} and isinstance(self.focused, (Input, TextArea)):
+            return False
+        if action in {"save_memory", "save_and_learn_memory"}:
+            return self.right_panel == "memory" and getattr(self.focused, "id", None) == "memory-input"
+        return super().check_action(action, parameters)
+
+    @on(events.DescendantFocus)
+    @on(events.DescendantBlur)
+    def refresh_focus_commands(self) -> None:
+        """Keep shortcuts in sync when focus moves by keyboard or mouse."""
+
+        if not self.tool_screen_is_open():
+            self.query_one("#command-bar", Static).update(self.command_bar_renderable())
+
     def action_quit(self) -> None:
         """Stop local playback before exiting the TUI."""
 
@@ -481,7 +501,6 @@ class TonepathApp(App[None]):
         if not bool(getattr(prompt_input, "has_focus", False)):
             return
         prompt_input.blur()
-        self.query_one("#command-bar", Static).update(self.command_bar_renderable(prompt_focused=False))
 
     def action_skip(self) -> None:
         """Skip the current candidate and refresh upcoming recommendations."""
@@ -647,40 +666,9 @@ class TonepathApp(App[None]):
         self.refresh_session_view()
 
     def forward_directional_key(self, direction: str) -> bool:
-        """Keep arrow-key behavior inside text editors and History."""
+        """Route player arrow keys to the focused editor or preference table."""
 
         focused = self.focused
-        if isinstance(self.screen, RemovePreferenceModal):
-            return True
-        if isinstance(self.screen, HistoryScreen):
-            if direction == "up":
-                self.screen.action_previous_history()
-            elif direction == "down":
-                self.screen.action_next_history()
-            return True
-        if isinstance(self.screen, DislikedTracksScreen):
-            if direction == "up":
-                self.screen.action_previous_track()
-            elif direction == "down":
-                self.screen.action_next_track()
-            return True
-        if isinstance(self.screen, PrivacyScreen):
-            if direction == "up":
-                self.screen.action_previous_category()
-            elif direction == "down":
-                self.screen.action_next_category()
-            return True
-        if isinstance(self.screen, SetupScreen):
-            if direction == "up" and not isinstance(focused, Input):
-                self.screen.action_previous_option()
-            elif direction == "down" and not isinstance(focused, Input):
-                self.screen.action_next_option()
-            elif isinstance(focused, Input):
-                if direction == "left":
-                    focused.action_cursor_left()
-                elif direction == "right":
-                    focused.action_cursor_right()
-            return True
         if isinstance(focused, Input):
             if direction == "left":
                 focused.action_cursor_left()
@@ -783,22 +771,18 @@ class TonepathApp(App[None]):
 
         if self.right_panel == "memory":
             self.sync_memory_draft()
+            self.set_focus(self.query_one("#queue", DataTable))
             self.right_panel = "why"
         else:
             self.right_panel = "memory"
         self.refresh_session_view()
         if self.right_panel == "memory":
-            self.query_one("#memory-input", TextArea).focus()
-            self.query_one("#command-bar", Static).update(self.command_bar_renderable(prompt_focused=False))
+            # Widget.focus() defers the change, so buffered typing can reach the player.
+            self.set_focus(self.query_one("#memory-input", TextArea))
 
     def action_history(self) -> None:
         """Open listening history without changing the active player state."""
 
-        if isinstance(self.screen, HistoryScreen):
-            self.screen.dismiss(None)
-            return
-        if self.tool_screen_is_open():
-            return
         if self.store is None:
             self.log_event("Local store is unavailable.")
             return
@@ -807,11 +791,6 @@ class TonepathApp(App[None]):
     def action_disliked_tracks(self) -> None:
         """Open the reversible list of tracks hidden by explicit dislikes."""
 
-        if isinstance(self.screen, DislikedTracksScreen):
-            self.screen.action_close_disliked()
-            return
-        if self.tool_screen_is_open():
-            return
         if self.store is None:
             self.log_event("Local store is unavailable.")
             return
@@ -820,19 +799,11 @@ class TonepathApp(App[None]):
     def action_privacy(self) -> None:
         """Open the local Data & Privacy browser outside text input focus."""
 
-        if isinstance(self.screen, PrivacyScreen):
-            return
-        if self.tool_screen_is_open():
-            return
         self.push_screen(PrivacyScreen())
 
     def action_setup(self) -> None:
         """Open setup outside text input focus without changing the current path."""
 
-        if isinstance(self.screen, SetupScreen):
-            return
-        if self.tool_screen_is_open():
-            return
         if self.setup_prepare_busy:
             self.log_event("Library preparation is already running. Wait for it to finish before changing setup.")
             return
@@ -951,6 +922,7 @@ class TonepathApp(App[None]):
             if self.right_panel == "memory_suggestions":
                 self.right_panel = "why"
         if database_records_cleared(result, "history"):
+            self.cancel_request_planning()
             if self.playback is not None:
                 self.playback.stop_current()
             self.playback_generation += 1
@@ -994,6 +966,7 @@ class TonepathApp(App[None]):
 
         if result is None:
             return
+        self.cancel_request_planning()
         if isinstance(result, HistoryRerunRequest):
             self.start_request_planning(
                 result.prompt,
@@ -1011,7 +984,7 @@ class TonepathApp(App[None]):
         self.right_panel = "why"
         prompt_input = self.query_one("#prompt-input", Input)
         prompt_input.value = self.runner.active_plan().request.prompt
-        prompt_input.blur()
+        self.set_focus(self.query_one("#queue", DataTable))
         for item in result.omitted:
             label = item.title or item.path.name
             self.log_event(f"History omitted missing file: {label}")
@@ -1359,12 +1332,12 @@ class TonepathApp(App[None]):
 
         if self.request_busy:
             self.request_prompt_interacted = True
-        self.query_one("#prompt-input", Input).focus()
-        self.query_one("#command-bar", Static).update(self.command_bar_renderable(prompt_focused=True))
+        self.set_focus(self.query_one("#prompt-input", Input))
 
     def action_new_prompt(self) -> None:
         """Return to the prompt intake state."""
 
+        self.cancel_request_planning()
         if self.playback is not None:
             self.playback.stop_current()
         self.runner = None
@@ -1374,7 +1347,7 @@ class TonepathApp(App[None]):
         prompt_input = self.query_one("#prompt-input", Input)
         prompt_input.value = ""
         self.render_intake()
-        prompt_input.focus()
+        self.set_focus(prompt_input)
         self.log_event("New request. Type a listening goal, then press Enter.")
 
     def action_like(self) -> None:
@@ -1560,6 +1533,28 @@ class TonepathApp(App[None]):
         ):
             self.request_prompt_interacted = True
 
+    @property
+    def request_busy(self) -> bool:
+        """Return whether a pending plan can still become the current path."""
+
+        return self.request_worker is not None
+
+    def cancel_request_planning(self) -> None:
+        """Retire a superseded plan even if its network call is already in flight."""
+
+        if self.request_worker is not None:
+            self.request_worker.cancel()
+            self.clear_pending_request()
+
+    def clear_pending_request(self) -> None:
+        """Release the active worker and the inputs captured for that request."""
+
+        self.request_worker = None
+        self.pending_preferences = None
+        self.request_pending_prompt = None
+        self.request_prompt_interacted = False
+        self.request_status_message = ""
+
     def start_request_planning(
         self,
         prompt: str,
@@ -1595,7 +1590,6 @@ class TonepathApp(App[None]):
             )
             return
         self.pending_preferences = self.store.preference_snapshot()
-        self.request_busy = True
         self.request_pending_prompt = cleaned
         self.request_prompt_interacted = False
         self.request_status_message = "Planning next path in background; current playback continues."
@@ -1603,8 +1597,7 @@ class TonepathApp(App[None]):
         prompt_input.value = cleaned
         prompt_input.blur()
         self.log_event(self.request_status_message)
-        self.refresh_session_view()
-        self.run_worker(
+        self.request_worker = self.run_worker(
             partial(
                 self.request_planning_job,
                 cleaned,
@@ -1618,6 +1611,7 @@ class TonepathApp(App[None]):
             exclusive=True,
             thread=True,
         )
+        self.refresh_session_view()
 
     def request_planning_job(
         self,
@@ -1638,18 +1632,16 @@ class TonepathApp(App[None]):
     def finish_request_worker(self, worker: Worker[Any], state: WorkerState) -> None:
         """Finish background request planning without replacing state on failure."""
 
-        self.request_busy = False
+        if worker is not self.request_worker:
+            return
         preferences = self.pending_preferences
-        self.pending_preferences = None
+        interacted = self.request_prompt_interacted
+        self.clear_pending_request()
         if state == WorkerState.SUCCESS and isinstance(worker.result, RequestWorkerResult):
             prompt_input = self.query_one("#prompt-input", Input)
-            preserve_prompt = self.request_prompt_interacted or prompt_input.value.strip() != worker.result.prompt
-            self.request_pending_prompt = None
-            self.request_prompt_interacted = False
+            preserve_prompt = interacted or prompt_input.value.strip() != worker.result.prompt
             self.activate_session(worker.result, preferences=preferences, preserve_prompt=preserve_prompt)
             return
-        self.request_pending_prompt = None
-        self.request_prompt_interacted = False
         if state == WorkerState.ERROR:
             self.request_status_message = f"Request planning failed: {worker.error}. Current path is unchanged."
         elif state == WorkerState.CANCELLED:
@@ -1720,7 +1712,9 @@ class TonepathApp(App[None]):
             self.playback.stop_current()
         self.live_playback_state = PlaybackState(False, False, None, None, None)
         self.pulse_tick = 0
-        self.right_panel = "why"
+        editing_memory = self.right_panel == "memory"
+        if not editing_memory:
+            self.right_panel = "why"
         self.intent_note = result.intent_note
         self.runner = new_runner
         self.playback = self.playback or PlaybackController(self.store)
@@ -1741,7 +1735,7 @@ class TonepathApp(App[None]):
             )
         self.log_event(self.request_status_message)
         self.refresh_session_view()
-        if not preserve_prompt:
+        if not preserve_prompt and not editing_memory:
             self.query_one("#queue", DataTable).focus()
 
     def start_current_playback(self, mark_previous_skipped: bool = False) -> None:
@@ -2219,7 +2213,7 @@ class TonepathApp(App[None]):
             status_extra = "Planning next path" if self.request_busy else "Enter to plan"
         self.query_one("#status-bar", Static).update(self.status_bar_text(extra=status_extra))
         self.query_one("#timeline", Static).update("No session yet · feeling → path → feedback → memory")
-        self.query_one("#command-bar", Static).update(self.command_bar_renderable(prompt_focused=True))
+        self.query_one("#command-bar", Static).update(self.command_bar_renderable())
         self.query_one("#now-playing", Static).update(
             Text.assemble(
                 ("● No session yet\n", f"bold {self.palette.primary}"),
@@ -2337,11 +2331,9 @@ class TonepathApp(App[None]):
             parts.append(extra)
         return " · ".join(parts)
 
-    def command_bar_renderable(self, prompt_focused: bool | None = None) -> Text:
+    def command_bar_renderable(self) -> Text:
         """Return the persistent player command bar."""
 
-        if prompt_focused is None:
-            prompt_focused = bool(getattr(self.query_one("#prompt-input", Input), "has_focus", False))
         commands = [
             ("Space", "Play/Pause"),
             (">", "Next"),
@@ -2360,7 +2352,7 @@ class TonepathApp(App[None]):
             commands.insert(7, ("c", "Setup"))
         if self.store is not None and self.store.list_track_reactions("disliked"):
             commands.insert(7, ("h", "Disliked"))
-        if self.right_panel == "memory":
+        if self.check_action("save_memory", ()):
             commands.insert(0, ("Ctrl+S", "Save"))
             commands.insert(1, ("Ctrl+Enter", "Save+Learn"))
         elif self.right_panel == "memory_suggestions":
@@ -2368,7 +2360,7 @@ class TonepathApp(App[None]):
                 commands.insert(0, ("Enter", "Apply"))
                 commands.insert(1, ("j/k", "Move"))
             commands.insert(0, ("Tab", "Review controls"))
-        if prompt_focused:
+        if getattr(self.focused, "id", None) == "prompt-input":
             commands.insert(0, ("Enter", "Submit"))
             commands.insert(1, ("Esc", "Done"))
             commands.insert(2, ("Ctrl+Q", "Quit"))
@@ -2466,7 +2458,7 @@ class TonepathApp(App[None]):
             "No scanned tracks.\n\nPress c for Setup, or run:\nuv run tonepath setup"
         )
         self.refresh_right_panel()
-        self.query_one("#command-bar", Static).update(self.command_bar_renderable(prompt_focused=True))
+        self.query_one("#command-bar", Static).update(self.command_bar_renderable())
         self.log_event("No local tracks found.")
 
     def log_event(self, message: str) -> None:

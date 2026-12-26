@@ -30,6 +30,7 @@ from tonepath.tui import (
     vocalness_text,
 )
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES
+from textual import events
 from textual.theme import Theme
 from textual.worker import WorkerState
 from textual.widgets import DataTable, Input, Static, TextArea
@@ -1225,6 +1226,101 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIs(app.screen, setup_screen)
                     self.assertEqual(len(app.screen_stack), stack_size)
                     await pilot.press("escape")
+
+    async def test_full_screen_tools_do_not_pass_keys_to_player(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test() as pilot:
+                runner = app.runner
+                queue = list(runner.queue)
+                for key in ("ctrl+l", "c", "d", "h"):
+                    with self.subTest(key=key):
+                        await pilot.press(key)
+                        self.assertEqual(len(app.screen_stack), 2)
+                        await pilot.press("l", "u", "s", "m", "ctrl+o")
+                        self.assertEqual(app.store.list_track_reactions(), [])
+                        self.assertEqual(app.store.session_feedback_rows(runner.session_id), [])
+                        self.assertIs(app.runner, runner)
+                        self.assertEqual(runner.queue, queue)
+                        self.assertEqual(app.playback_mode, "Manual")
+                        self.assertEqual(app.right_panel, "why")
+                    await pilot.press("escape")
+
+    async def test_typing_immediately_after_opening_memory_stays_in_editor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test() as pilot:
+                # One terminal read can deliver the shortcut and text without a refresh.
+                app.post_message(events.Key("ctrl+o", None))
+                for letter in "lums":
+                    app.post_message(events.Key(letter, letter))
+                await pilot.pause()
+                self.assertEqual(app.query_one("#memory-input", TextArea).text, "lums")
+                self.assertEqual(app.store.list_track_reactions(), [])
+                await pilot.press("ctrl+o", "ctrl+l", "escape", "m")
+                self.assertEqual(app.playback_mode, "Continue Path")
+                await pilot.press("ctrl+o")
+                self.assertEqual(app.query_one("#memory-input", TextArea).text, "lums")
+
+    async def test_request_shortcuts_capture_immediate_typing_but_are_text_in_editors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test() as pilot:
+                prompt = app.query_one("#prompt-input", Input)
+                for key, character in (("slash", "/"), ("n", "n")):
+                    app.post_message(events.Key(key, character))
+                    for letter in "lums":
+                        app.post_message(events.Key(letter, letter))
+                    await pilot.pause()
+                    self.assertIn("lums", prompt.value)
+                    self.assertEqual(app.playback_mode, "Manual")
+                    self.assertEqual(app.store.list_track_reactions(), [])
+                    await pilot.press("escape")
+                await pilot.press("/", "end", "n")
+                app.post_message(events.Key("slash", "/"))
+                await pilot.pause()
+                self.assertEqual(prompt.value, "lumsn/")
+                await pilot.press("ctrl+o", "n")
+                app.post_message(events.Key("slash", "/"))
+                await pilot.pause()
+                self.assertEqual(app.query_one("#memory-input", TextArea).text, "n/")
+
+    async def test_only_memory_editor_can_save_or_learn_a_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test() as pilot:
+                await pilot.press("ctrl+o", "a", "b", "ctrl+o")
+                with patch.object(app, "llm_ready", return_value=True), patch.object(app, "start_memory_worker") as start:
+                    await pilot.press("ctrl+l", "ctrl+s", "ctrl+enter", "escape")
+                    await pilot.press("ctrl+s", "ctrl+enter")
+                    await pilot.press("ctrl+o", "ctrl+l", "ctrl+s", "ctrl+enter", "escape")
+                    app.query_one("#prompt-input", Input).focus()
+                    await pilot.press("ctrl+s", "ctrl+enter")
+                    bar = app.query_one("#command-bar", Static)
+                    self.assertNotIn("Save+Learn", bar.render().plain)
+                    start.assert_not_called()
+                    self.assertFalse(memory_log_path().exists())
+                    editor = app.query_one("#memory-input", TextArea)
+                    self.assertEqual(editor.text, "ab")
+                    editor.focus()
+                    await pilot.press("ctrl+s")
+                    self.assertIn("Save+Learn", bar.render().plain)
+                    self.assertEqual(json.loads(memory_log_path().read_text())["body"], "ab")
+                    await pilot.press("ctrl+enter")
+                    start.assert_called_once()
 
     async def test_tui_memory_suggestions_do_not_start_duplicate_workers(self) -> None:
         suggestion = {

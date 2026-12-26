@@ -366,6 +366,78 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(start.call_count, 1)
                         await pilot.press("ctrl+q")
 
+    async def test_planning_can_finish_without_interrupting_memory_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            self.seed_history(tmp)
+            app = TonepathApp()
+            release = threading.Event()
+
+            def slow_plan(prompt: str, _settings: config.TonepathConfig) -> tuple[SessionPlan, str]:
+                release.wait(5)
+                return plan_session(prompt), "Parsed"
+
+            with patch.object(app, "llm_ready", return_value=True), patch(
+                "tonepath.tui.smart_plan_session", side_effect=slow_plan
+            ):
+                async with app.run_test() as pilot:
+                    try:
+                        app.query_one("#prompt-input").value = "sleep"
+                        await pilot.press("enter", "ctrl+l", "escape", "ctrl+o", "a")
+                        self.assertTrue(app.request_busy)
+                    finally:
+                        release.set()
+                    await self.wait_for_request_idle(app, pilot)
+                    await pilot.press("l")
+                    self.assertEqual(app.runner.prompt, "sleep")
+                    self.assertEqual(app.query_one("#memory-input").text, "al")
+                    self.assertEqual(app.store.list_track_reactions(), [])
+
+    async def test_late_plan_cannot_replace_an_explicit_history_load_or_new_request(self) -> None:
+        for keys in (("ctrl+l", "enter"), ("ctrl+l", "r"), ("n",)):
+            with self.subTest(keys=keys), tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True
+            ):
+                self.seed_history(tmp)
+                app = TonepathApp("current path")
+                started = threading.Event()
+                release = threading.Event()
+
+                def slow_plan(prompt: str, _settings: config.TonepathConfig) -> tuple[SessionPlan, str]:
+                    if prompt == "saved focus path for 30 minutes":
+                        return plan_session(prompt), "Rerun intent"
+                    started.set()
+                    release.wait(5)
+                    return plan_session(prompt), "Late intent"
+
+                async with app.run_test() as pilot:
+                    with patch.object(app, "llm_ready", return_value=True), patch(
+                        "tonepath.tui.smart_plan_session", side_effect=slow_plan
+                    ):
+                        try:
+                            await pilot.press("/")
+                            prompt = app.query_one("#prompt-input")
+                            prompt.value = "sleep for 10 minutes"
+                            await pilot.press("enter")
+                            self.assertTrue(started.is_set())
+                            await pilot.press(*keys)
+                            if keys[-1] == "r":
+                                await self.wait_for_request_idle(app, pilot)
+                            selected = app.runner
+                            if keys == ("n",):
+                                self.assertIsNone(selected)
+                            else:
+                                self.assertEqual(selected.prompt, "saved focus path for 30 minutes")
+                            count = app.store.profile_summary()["sessions"]
+                        finally:
+                            release.set()
+                        await app.workers.wait_for_complete()
+                        await pilot.pause()
+                        self.assertIs(app.runner, selected)
+                        self.assertEqual(app.store.profile_summary()["sessions"], count)
+                        self.assertEqual(prompt.value, selected.prompt if selected else "")
+                        self.assertFalse(app.request_busy)
+                        self.assertEqual(app.intent_note, "Rerun intent" if keys[-1] == "r" else None)
+
     async def test_failed_smart_request_planning_preserves_current_path_and_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
