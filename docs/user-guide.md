@@ -375,7 +375,9 @@ Without `TRACK_ID`, Like/Dislike/Clear target the song currently playing through
 
 Each Request uses the preferences in effect when you submit it. Reaction badges update immediately, but Skip, quieter, more energy, and no vocals rebuild the remaining path using the original preferences. The Why panel describes the choice at selection time. Exact replay loads the saved order; later adjustments use preferences from when you loaded it. Deleting Personalization clears those preferences even for a loaded path, without stopping playback.
 
-The following CLI commands record session feedback when playback history is on. They do not control the player or rebuild a running TUI queue:
+While a song is playing or paused, run `tonepath current` to see its session ID and `tonepath explain current` to see why it was chosen. Tonepath checks which file mpv is playing and reads the saved reasons for that song, even after the playlist advances.
+
+The following commands record feedback for that same song and session. They don't control playback or rebuild a running TUI queue. If playback has stopped, history is off, or you're previewing a song without a saved path, Tonepath won't invent an explanation or save session feedback. You can still Like or Dislike a song by ID.
 
 ```bash
 uv run tonepath feedback skip

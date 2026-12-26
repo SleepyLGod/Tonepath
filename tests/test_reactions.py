@@ -9,7 +9,8 @@ from typer.testing import CliRunner
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.models import SessionPhase, SessionPlan, SessionRequest, Track
-from tonepath.playback_controller import CURRENT_PLAY_ID_KEY, PlaybackController
+from tonepath.playback import MpvAdapter
+from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_PLAY_ID_KEY, PlaybackController
 from tonepath.selector import empty_path_guidance, score_track, select_path
 
 
@@ -165,9 +166,14 @@ class TrackReactionCliTest(unittest.TestCase):
                 track_id = add_track(store, tmp, "a.mp3")
                 play_id = store.start_play(session_id=None, track_id=track_id)
                 store.set_app_state(CURRENT_PLAY_ID_KEY, str(play_id))
+                stale = runner.invoke(app, ["feedback", "dislike"])
+                self.assertEqual(stale.exit_code, 2, stale.output)
+                self.assertIsNone(store.get_track_reaction(track_id))
+                store.set_app_state(CURRENT_MPV_IPC_PATH_KEY, str(home / "mpv.sock"))
                 store.close()
 
-                result = runner.invoke(app, ["feedback", "dislike"])
+                with patch.object(MpvAdapter, "send_command", return_value=str(Path(tmp) / "a.mp3")):
+                    result = runner.invoke(app, ["feedback", "dislike"])
 
                 self.assertEqual(result.exit_code, 0, result.output)
                 check = TonepathStore()

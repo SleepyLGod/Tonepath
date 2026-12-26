@@ -196,6 +196,23 @@ class PlaybackController:
         value = self.store.get_app_state(CURRENT_PLAY_ID_KEY)
         return parse_int(value)
 
+    def live_track_id(self) -> int:
+        """Identify the playing or paused file, including advances within an mpv playlist."""
+
+        ipc = self.active_ipc_path()
+        if ipc is None:
+            raise PlaybackControlError("No active track. Start playback in Tonepath first.")
+        try:
+            path = self.adapter.send_command(ipc, ["get_property", "path"])
+        except RuntimeError as exc:
+            raise PlaybackControlError("No active track could be confirmed with mpv.") from exc
+        if not isinstance(path, str) or not path or self.active_ipc_path() != ipc:
+            raise PlaybackControlError("No active track could be confirmed. Try again.")
+        track_id = self.store.track_id_for_path(path)
+        if track_id is None:
+            raise PlaybackControlError("Current track is not in the library.")
+        return track_id
+
     def clear(self, mark_skipped: bool = False) -> None:
         """Clear managed playback process, PID state, and active play state."""
 

@@ -47,6 +47,7 @@ from tonepath.history import (
     list_history,
     load_history,
     prepare_replay,
+    saved_selection,
 )
 from tonepath.llm import llm_doctor, parse_prompt_with_llm, provider_config
 from tonepath.library import clear_metadata_override, library_issues, set_metadata_override
@@ -641,11 +642,15 @@ def stop() -> None:
 
 @app.command()
 def current() -> None:
-    """Print the current known session id."""
+    """Print the session id for active playback, if recorded."""
 
-    store = TonepathStore()
-    session_id = store.current_session_id()
-    console.print(f"Current session: {session_id if session_id is not None else 'none'}")
+    with closing(TonepathStore()) as store:
+        try:
+            session_id, _ = current_selection(store)
+        except PlaybackControlError as exc:
+            console.print(f"Current session: none. {exc}", markup=False)
+            return
+    console.print(f"Current session: {session_id}")
 
 
 @history_app.command("list")
@@ -1971,28 +1976,49 @@ def privacy_delete_command(
 
 @explain_app.command("current")
 def explain_current() -> None:
-    """Explain the first available candidate for the current path."""
+    """Explain the saved selection for the song playing or paused in mpv."""
 
-    store = TonepathStore()
-    plan = plan_session("steady focus 30m")
-    candidates = select_path(store, plan, limit_per_phase=1)
-    if not candidates:
-        console.print("No candidate to explain. Check `tonepath status`.")
-        raise typer.Exit(code=1)
-    console.print(explain_candidate(store, candidates[0]))
+    with closing(TonepathStore()) as store:
+        try:
+            _, candidate = current_selection(store)
+        except PlaybackControlError as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(code=1) from exc
+        console.print(explain_candidate(store, candidate), markup=False)
+
+
+def current_selection(store: TonepathStore) -> tuple[int, CandidateScore]:
+    """Match mpv's live track with the queue saved for this playback."""
+
+    player = PlaybackController(store)
+    play_id = player.current_play_id()
+    track_id = player.live_track_id()
+    if not store.history_enabled:
+        raise PlaybackControlError("History is off. No saved selection is available.")
+    session_id = store.playing_session_id(play_id) if play_id is not None else None
+    if session_id is not None and player.current_play_id() == play_id:
+        try:
+            candidate = saved_selection(store, session_id, track_id)
+        except (RuntimeError, ValueError, TypeError) as exc:
+            raise PlaybackControlError("Could not read the saved selection for this track.") from exc
+        if candidate is not None:
+            return session_id, candidate
+    raise PlaybackControlError("No saved selection for this track. Start a Request with playback history on.")
 
 
 def record_feedback(feedback_type: str) -> None:
-    """Record feedback against the current session."""
+    """Record feedback against the live track and its original session."""
 
-    store = TonepathStore()
-    try:
-        if not store.record_feedback(feedback_type, session_id=store.current_session_id()):
-            console.print("History is off. Feedback was not saved. Use the TUI to adjust the current queue.")
-            return
-    finally:
-        store.close()
-    console.print(f"Recorded feedback: {feedback_type}")
+    with closing(TonepathStore()) as store:
+        try:
+            session_id, candidate = current_selection(store)
+        except PlaybackControlError as exc:
+            console.print(f"{exc} Feedback was not saved.", markup=False)
+            raise typer.Exit(code=1) from exc
+        if not store.record_feedback(feedback_type, session_id=session_id, track_id=candidate.track.id):
+            console.print("History is off. Feedback was not saved.")
+            raise typer.Exit(code=1)
+    console.print(f"Recorded feedback: {feedback_type} · {display_label(candidate.track)}", markup=False)
     console.print(profile_learning_hint())
 
 
@@ -2017,29 +2043,10 @@ def resolve_reaction_track_id(store: TonepathStore, track_id: int | None) -> int
         if store.get_track(track_id) is None:
             raise typer.BadParameter(f"Unknown track id: {track_id}")
         return track_id
-    # The live playlist can advance past its first track, even without a play row.
-    controller = PlaybackController(store)
-    ipc = controller.active_ipc_path()
-    if ipc is not None:
-        try:
-            path = controller.adapter.send_command(ipc, ["get_property", "path"])
-        except RuntimeError as exc:
-            raise typer.BadParameter("No active track. Pass a track id.") from exc
-        for track in store.list_tracks():
-            if track.id is not None and str(track.path) == path:
-                return track.id
-        raise typer.BadParameter("Current track is not in the library. Pass a track id.")
-    raw_play_id = store.get_app_state("current_play_id") if store.history_enabled else None
-    if raw_play_id is None:
-        raise typer.BadParameter("No active track. Pass a track id from `tonepath feedback reactions`.")
     try:
-        play_id = int(raw_play_id)
-    except ValueError:
-        raise typer.BadParameter("No active track. Pass a track id from `tonepath feedback reactions`.") from None
-    active_track_id = store.play_track_id(play_id)
-    if active_track_id is None:
-        raise typer.BadParameter("No active track. Pass a track id from `tonepath feedback reactions`.")
-    return active_track_id
+        return PlaybackController(store).live_track_id()
+    except PlaybackControlError as exc:
+        raise typer.BadParameter(f"{exc} Or pass a track id.") from exc
 
 
 def print_json_payload(payload: object) -> None:

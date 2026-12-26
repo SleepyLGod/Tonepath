@@ -83,6 +83,10 @@ class HistoryPolicyTest(unittest.TestCase):
         self.assertIsNone(self.store.get_app_state("current_play_id"))
         track = self.store.list_tracks()[1]
         with patch.object(MpvAdapter, "send_command", return_value=str(track.path)):
+            for args in (["explain", "current"], ["feedback", "skip"]):
+                result = cli.invoke(app, args)
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("History is off", result.output)
             result = cli.invoke(app, ["feedback", "dislike"])
             self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.store.get_track_reaction(track.id), "disliked")

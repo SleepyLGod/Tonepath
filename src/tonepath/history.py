@@ -113,6 +113,25 @@ def load_history(store: TonepathStore, session_id: int) -> HistoryRecord:
     )
 
 
+def saved_selection(store: TonepathStore, session_id: int, track_id: int) -> CandidateScore | None:
+    """Recover one track's recorded choice without replaying or reranking the path."""
+
+    track = store.get_track(track_id)
+    if track is None:
+        return None
+    queue = (_queue_item(row) for row in store.session_queue_items(session_id))
+    matches = [item for item in queue if item.track_id == track_id and item.path == track.path]
+    if len(matches) != 1:
+        return None
+    item = matches[0]
+    phases = (_session_phase(row) for row in store.session_phase_rows(session_id))
+    phase = next((phase for phase in phases if phase.label == item.phase_label), None)
+    if phase is None:
+        return None
+    snapshot = replace(track, title=item.title, artist=item.artist)
+    return CandidateScore(snapshot, phase, item.score, item.confidence, item.reasons)
+
+
 def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
     """Resolve an exact saved queue against files that still exist."""
 

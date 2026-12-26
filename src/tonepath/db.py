@@ -726,11 +726,19 @@ class TonepathStore:
         )
         self.conn.commit()
 
-    def play_track_id(self, play_id: int) -> int | None:
-        """Return the track associated with one playback row."""
+    def track_id_for_path(self, path: str) -> int | None:
+        """Look up the exact local path reported by mpv."""
 
-        row = self.conn.execute("SELECT track_id FROM plays WHERE id = ?", (play_id,)).fetchone()
-        return int(row["track_id"]) if row is not None else None
+        row = self.conn.execute("SELECT id FROM tracks WHERE path = ?", (path,)).fetchone()
+        return int(row["id"]) if row is not None else None
+
+    def playing_session_id(self, play_id: int) -> int | None:
+        """Return the session for an open play, not the last planned Request."""
+
+        row = self.conn.execute(
+            "SELECT session_id FROM plays WHERE id = ? AND ended_at IS NULL", (play_id,)
+        ).fetchone()
+        return int(row["session_id"]) if row and row["session_id"] is not None else None
 
     def preference_generation(self) -> int:
         """Only privacy erasure invalidates an already loaded request."""

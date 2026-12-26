@@ -9,12 +9,101 @@ from typer.testing import CliRunner
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.models import Track
+from tonepath.planner import plan_session
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY
+from tonepath.session import SessionRunner
+from tests.test_reactions import add_track
 
 
 class FakeProcess:
     pid = 4321
+
+
+class CurrentPlaybackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        self.cli = CliRunner()
+        self.store = TonepathStore()
+        self.addCleanup(self.store.close)
+        for name in ("first", "second", "third"):
+            add_track(self.store, tmp, f"{name}.mp3", title=name)
+        runner = SessionRunner(self.store, "sleep", limit_per_phase=1)
+        self.first, self.second = runner.queue[:2]
+        self.session = runner.session_id
+        self.play = self.store.start_play(self.session, self.first.track.id)
+        self.store.set_app_state(CURRENT_PLAY_ID_KEY, str(self.play))
+        self.store.set_app_state(CURRENT_MPV_IPC_PATH_KEY, str(Path(tmp) / "player.sock"))
+        self.mpv = self.enterContext(
+            patch.object(MpvAdapter, "send_command", return_value=str(self.second.track.path))
+        )
+
+    def test_playlist_advance_uses_live_track_and_the_playing_session_not_latest_request(self) -> None:
+        latest = SessionRunner(self.store, "energize").session_id
+        self.store.set_track_reaction(self.second.track.id, "disliked")
+        self.assertIn(f"Current session: {self.session}", self.cli.invoke(app, ["current"]).output)
+        with patch("tonepath.cli.select_path", side_effect=AssertionError("must not reselect")):
+            result = self.cli.invoke(app, ["explain", "current"])
+        self.assertEqual(result.exit_code, 0, result.exception)
+        self.assertIn(self.second.track.title, result.output)
+        self.assertIn(self.second.phase.label, result.output)
+        self.assertIn(self.second.reasons[0], result.output)
+        kinds = ["skip", "too-loud", "too-slow", "no-vocals"]
+        for kind in kinds:
+            result = self.cli.invoke(app, ["feedback", kind])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn(self.second.track.title, result.output)
+        self.assertEqual(self.store.session_feedback_rows(latest), [])
+        events = self.store.session_feedback_rows(self.session)
+        self.assertEqual(
+            [(row["type"], row["track_id"]) for row in events],
+            [(kind, self.second.track.id) for kind in kinds],
+        )
+        self.assertEqual(self.store.profile_summary()["plays"], 1)
+        self.assertTrue(all(call.args[1] == ["get_property", "path"] for call in self.mpv.call_args_list))
+
+    def test_stale_player_never_falls_back_to_the_first_song(self) -> None:
+        self.mpv.side_effect = RuntimeError("mpv exited")
+        for args in (["explain", "current"], ["feedback", "skip"], ["feedback", "like"]):
+            result = self.cli.invoke(app, args)
+            self.assertNotEqual(result.exit_code, 0)
+            self.assertIn("No active", result.output)
+        self.assertEqual(self.store.profile_summary()["feedback"], 0)
+        self.assertIsNone(self.store.get_track_reaction(self.first.track.id))
+
+    def test_preview_ended_play_and_missing_snapshot_cannot_borrow_an_explanation(self) -> None:
+        preview = self.store.start_play(None, self.second.track.id)
+        self.store.end_play(self.play)
+        missing = self.store.save_session(plan_session("focus"))
+        legacy = self.store.start_play(missing, self.second.track.id)
+        for play in (preview, self.play, legacy):
+            self.store.set_app_state(CURRENT_PLAY_ID_KEY, str(play))
+            for args in (["explain", "current"], ["feedback", "too-loud"]):
+                result = self.cli.invoke(app, args)
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("No saved selection", result.output)
+        self.assertEqual(self.store.profile_summary()["feedback"], 0)
+        self.assertEqual(self.cli.invoke(app, ["feedback", "like"]).exit_code, 0)
+        self.assertEqual(self.store.get_track_reaction(self.second.track.id), "liked")
+
+    def test_idle_player_cannot_record_or_explain_a_loaded_queue(self) -> None:
+        self.store.delete_app_state(CURRENT_MPV_IPC_PATH_KEY)
+        self.assertIn("Current session: none", self.cli.invoke(app, ["current"]).output)
+        for args in (["explain", "current"], ["feedback", "skip"]):
+            result = self.cli.invoke(app, args)
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn("No active track", result.output)
+        self.assertEqual(self.store.profile_summary()["feedback"], 0)
+
+    def test_unrelated_live_file_is_not_assigned_to_the_saved_session(self) -> None:
+        extra_id = add_track(self.store, str(self.store.path.parent), "extra.mp3")
+        self.mpv.return_value = str(self.store.get_track(extra_id).path)
+        for args in (["explain", "current"], ["feedback", "no-vocals"]):
+            result = self.cli.invoke(app, args)
+            self.assertEqual(result.exit_code, 1)
+            self.assertIn("No saved selection", result.output)
+        self.assertEqual(self.store.profile_summary()["feedback"], 0)
 
 
 class CliPlaybackTest(unittest.TestCase):
