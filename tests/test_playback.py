@@ -9,7 +9,7 @@ from inspect import signature
 from pathlib import Path
 from unittest.mock import patch
 
-from tonepath.playback import MpvAdapter
+from tonepath.playback import MpvAdapter, PlaybackControlError
 
 
 class FakeInterruptProcess:
@@ -81,6 +81,12 @@ class PlaybackTest(unittest.TestCase):
         with patch("tonepath.playback.os.kill", side_effect=ProcessLookupError):
             stopped = MpvAdapter().stop_pid(1234)
         self.assertFalse(stopped)
+
+    def test_stop_does_not_claim_success_when_exit_is_unconfirmed(self) -> None:
+        with patch("tonepath.playback.os.kill") as kill, patch("tonepath.playback.STOP_TIMEOUT_SEC", 0):
+            with self.assertRaisesRegex(PlaybackControlError, "Could not confirm"):
+                MpvAdapter().stop_pid(1234)
+        self.assertEqual([call.args[1] for call in kill.call_args_list], [signal.SIGTERM, signal.SIGKILL])
 
     def test_stop_pid_uses_sigterm_first(self) -> None:
         with patch("tonepath.playback.os.kill", side_effect=ProcessLookupError) as kill:

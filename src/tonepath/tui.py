@@ -27,6 +27,7 @@ from tonepath.memory import (
 )
 from tonepath.model_runtime import model_runtime_status
 from tonepath.models import PREFERENCE_REASON_PREFIXES, CandidateScore, FeedbackType, PreferenceSnapshot, SessionPlan, TrackReaction
+from tonepath.playback import PlaybackControlError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
 from tonepath.profile import apply_suggestion_group, pending_suggestion_groups, profile_learning_hint, save_suggestions
@@ -618,7 +619,11 @@ class TonepathApp(App[None]):
         if self.playback is None:
             self.log_event("No playback controller.")
             return
-        stopped = self.playback.stop_current()
+        try:
+            stopped = self.playback.stop_current(include_recorded=True)
+        except PlaybackControlError as exc:
+            self.log_event(str(exc))
+            return
         self.playback_generation += 1
         self.playback_state_busy = False
         self.playback_poll_failures = 0

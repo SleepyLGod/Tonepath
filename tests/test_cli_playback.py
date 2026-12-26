@@ -10,7 +10,7 @@ from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.models import Track
 from tonepath.playback import MpvAdapter
-from tonepath.playback_controller import CURRENT_MPV_PID_KEY
+from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY
 
 
 class FakeProcess:
@@ -18,6 +18,56 @@ class FakeProcess:
 
 
 class CliPlaybackTest(unittest.TestCase):
+    def test_denied_stop_keeps_control_and_blocks_replacement_until_retry(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        with patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            self.add_track(tmp)
+            runner = CliRunner()
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()), patch.object(MpvAdapter, "wait_for_ipc"):
+                result = runner.invoke(app, ["start", "focus", "--background"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            store = TonepathStore()
+            self.addCleanup(store.close)
+            ipc = Path(store.get_app_state(CURRENT_MPV_IPC_PATH_KEY))
+            ipc.touch()
+            play_id = store.get_app_state(CURRENT_PLAY_ID_KEY)
+            session = store.current_session_id()
+            track = store.list_tracks()[0]
+            commands = (
+                ["stop"],
+                ["feedback", "play", str(track.id)],
+                ["start", "focus"],
+                ["history", "replay", str(session)],
+            )
+            with (
+                patch("tonepath.playback.os.kill", side_effect=PermissionError),
+                patch.object(MpvAdapter, "start") as start,
+            ):
+                for args in commands:
+                    with self.subTest(args=args):
+                        result = runner.invoke(app, args)
+                        self.assertEqual(result.exit_code, 1, result.output)
+                        self.assertIn("Permission denied", result.output)
+                        self.assertNotIn("stale PID", result.output)
+                        self.assertEqual(store.get_app_state(CURRENT_MPV_PID_KEY), "4321")
+                        self.assertEqual(store.get_app_state(CURRENT_MPV_IPC_PATH_KEY), str(ipc))
+                        self.assertTrue(ipc.exists())
+                        self.assertEqual(store.get_app_state(CURRENT_PLAY_ID_KEY), play_id)
+                        self.assertEqual(store.current_session_id(), session)
+                        self.assertIsNone(store.conn.execute("SELECT ended_at FROM plays").fetchone()[0])
+                start.assert_not_called()
+            with patch("tonepath.playback.os.kill") as signal:
+                result = runner.invoke(app, ["start", "focus"])
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("already playing", result.output)
+                signal.assert_called_once_with(4321, 0)
+            with patch("tonepath.playback.os.kill", side_effect=[None, ProcessLookupError]):
+                result = runner.invoke(app, ["stop"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertFalse(ipc.exists())
+            self.assertIsNone(store.get_app_state(CURRENT_MPV_PID_KEY))
+            self.assertIsNotNone(store.conn.execute("SELECT ended_at FROM plays").fetchone()[0])
+
     def test_stop_without_active_pid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

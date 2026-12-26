@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from tonepath import config
 from tonepath.db import TonepathStore
-from tonepath.playback import MpvAdapter, MpvCommandError
+from tonepath.playback import MpvAdapter, MpvCommandError, PlaybackControlError, pid_running
 
 
 CURRENT_MPV_PID_KEY = "current_mpv_pid"
@@ -37,6 +37,16 @@ class PlaybackController:
         self.process: subprocess.Popen[bytes] | None = None
         self.ipc_path: Path | None = None
         self.volume = 100.0
+
+    def require_idle(self) -> None:
+        """Check before saving a new CLI session, without interrupting live playback."""
+
+        pid = self.current_pid()
+        if pid is None:
+            return
+        if pid_running(pid):
+            raise PlaybackControlError("Tonepath is already playing. Run 'tonepath stop' first.")
+        self.clear()
 
     def start(
         self,
@@ -135,7 +145,7 @@ class PlaybackController:
     ) -> subprocess.Popen[bytes]:
         """Stop current playback and start replacement playback."""
 
-        self.stop_current(mark_skipped=mark_current_skipped)
+        self.stop_current(mark_skipped=mark_current_skipped, include_recorded=True)
         return self.start(paths, session_id=session_id, track_id=track_id)
 
     def wait_foreground(self, process: subprocess.Popen[bytes]) -> int:
@@ -146,19 +156,14 @@ class PlaybackController:
         finally:
             self.clear()
 
-    def stop_current(self, mark_skipped: bool = False) -> bool:
-        """Stop the current managed process or recorded PID."""
+    def stop_current(self, mark_skipped: bool = False, *, include_recorded: bool = False) -> bool:
+        """Only explicit stop or replacement should reach another player's PID."""
 
-        stopped = False
-        if self.process is not None:
-            self.adapter.stop_process(self.process)
-            self.process = None
-            stopped = True
-        else:
-            stopped = self.stop_recorded(mark_skipped=mark_skipped)
-            return stopped
+        if self.process is None:
+            return self.stop_recorded(mark_skipped=mark_skipped) if include_recorded else False
+        self.adapter.stop_process(self.process)
         self.clear(mark_skipped=mark_skipped)
-        return stopped
+        return True
 
     def stop_recorded(self, mark_skipped: bool = False) -> bool:
         """Stop the recorded Tonepath mpv PID without touching unrelated mpv processes."""

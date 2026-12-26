@@ -68,7 +68,7 @@ from tonepath.model_runtime import (
 )
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track, TrackReaction
 from tonepath.planner import plan_session, request_constraints
-from tonepath.playback import MpvAdapter
+from tonepath.playback import MpvAdapter, PlaybackControlError
 from tonepath.playback_controller import PlaybackController
 from tonepath import preparation as tonepath_preparation
 from tonepath.preparation import AnalysisFailure, PreparationEvent, PreparationOptions, ScanSummary
@@ -559,6 +559,18 @@ def start(
         store.close()
 
 
+def idle_player(store: TonepathStore, adapter: MpvAdapter) -> PlaybackController:
+    """Check for existing playback before creating a session or replay."""
+
+    controller = PlaybackController(store, adapter=adapter)
+    try:
+        controller.require_idle()
+    except PlaybackControlError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1) from exc
+    return controller
+
+
 def run_planned_session(
     store: TonepathStore,
     plan: SessionPlan,
@@ -585,9 +597,9 @@ def run_planned_session(
         console.print("Dry-run only; session not saved.")
         return
 
+    controller = idle_player(store, adapter)
     session_id = store.save_session(plan)
     store.replace_session_queue(session_id, candidates)
-    controller = PlaybackController(store, adapter=adapter)
     first_track_id = candidates[0].track.id
     process = controller.start(paths, session_id=session_id, track_id=first_track_id)
     label = f"Session {session_id}" if session_id is not None else "Playback (history off)"
@@ -616,6 +628,9 @@ def stop() -> None:
             console.print(f"Stopped Tonepath playback PID {pid}.")
         else:
             console.print("No active Tonepath playback. Cleared stale PID.")
+    except PlaybackControlError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1) from exc
     finally:
         store.close()
 
@@ -784,8 +799,8 @@ def history_replay_command(
             console.print("Dry-run only; replay session not saved.")
             return
 
+        controller = idle_player(store, adapter)
         replay_session_id = create_replay_session(store, replay)
-        controller = PlaybackController(store, adapter=adapter)
         first_track_id = replay.candidates[0].track.id
         process = controller.start(
             paths,
@@ -1419,7 +1434,11 @@ def feedback_play(
         if not track.path.is_file():
             raise typer.BadParameter(f"Track file is missing: {track.path}")
         controller = PlaybackController(store)
-        process = controller.replace([track.path], session_id=None, track_id=track_id)
+        try:
+            process = controller.replace([track.path], session_id=None, track_id=track_id)
+        except PlaybackControlError as exc:
+            console.print(str(exc), markup=False)
+            raise typer.Exit(code=1) from exc
         console.print(f"Previewing {display_label(track)} with mpv PID {process.pid}.")
         if background:
             console.print("Run `tonepath stop` to stop background playback.")

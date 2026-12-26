@@ -16,6 +16,24 @@ STOP_TIMEOUT_SEC = 5.0
 IPC_READY_TIMEOUT_SEC = 2.0
 
 
+class PlaybackControlError(RuntimeError):
+    """Playback may still be running; keep its control information intact."""
+
+
+def pid_running(pid: int) -> bool:
+    """Only a missing process proves the recorded PID is stale."""
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError as exc:
+        raise PlaybackControlError(
+            f"Permission denied checking mpv PID {pid}. Run 'tonepath stop' from the original terminal."
+        ) from exc
+    return True
+
+
 class MpvCommandError(RuntimeError):
     """Report an error returned by mpv over its local control socket."""
 
@@ -154,21 +172,21 @@ class MpvAdapter:
     def stop_pid(self, pid: int) -> bool:
         """Stop a recorded mpv process by PID."""
 
-        try:
-            os.kill(pid, signal.SIGTERM)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                return sig == signal.SIGKILL
+            except PermissionError as exc:
+                raise PlaybackControlError(
+                    f"Permission denied stopping mpv PID {pid}. Run 'tonepath stop' from the original terminal."
+                ) from exc
             deadline = time.monotonic() + STOP_TIMEOUT_SEC
             while time.monotonic() < deadline:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
+                if not pid_running(pid):
                     return True
                 time.sleep(0.05)
-            os.kill(pid, signal.SIGKILL)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return False
+        raise PlaybackControlError(f"Could not confirm that mpv PID {pid} stopped. Retry 'tonepath stop'.")
 
 
 def decode_ipc_response(response: bytes) -> dict[str, object]:

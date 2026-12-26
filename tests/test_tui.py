@@ -546,6 +546,27 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(prompt_input.value, "focus")
                         await pilot.press("ctrl+q")
 
+    async def test_denied_background_stop_does_not_lose_control_or_start_another_player(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.set_app_state("current_mpv_pid", "4321")
+            store.close()
+            app = TonepathApp("focus")
+            with patch("tonepath.playback.os.kill", side_effect=PermissionError) as signal, patch.object(
+                MpvAdapter, "start"
+            ) as start, patch.object(app, "log_event") as log:
+                async with app.run_test() as pilot:
+                    signal.assert_not_called()
+                    for key in ("x", "space"):
+                        await pilot.press(key)
+                        self.assertIn("Permission denied", log.call_args.args[0])
+                        self.assertEqual(app.playback.current_pid(), 4321)
+                        self.assertEqual(app.playback_status, "Ready")
+                    await pilot.press("ctrl+q")
+                self.assertEqual(signal.call_count, 2)
+                start.assert_not_called()
+
     async def test_tui_quit_stops_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

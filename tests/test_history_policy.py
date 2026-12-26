@@ -69,7 +69,11 @@ class HistoryPolicyTest(unittest.TestCase):
 
     def test_cli_playback_and_reactions_without_history(self) -> None:
         cli = CliRunner()
-        with patch.object(MpvAdapter, "start", return_value=Mock(pid=1234)), patch.object(MpvAdapter, "wait_for_ipc"):
+        with (
+            patch.object(MpvAdapter, "start", return_value=Mock(pid=1234)),
+            patch.object(MpvAdapter, "wait_for_ipc"),
+            patch("tonepath.playback.os.kill", side_effect=ProcessLookupError),
+        ):
             for args in (["start", "private focus"], ["history", "replay", str(self.original)]):
                 result = cli.invoke(app, [*args, "--background"])
                 self.assertEqual(result.exit_code, 0, result.output)
