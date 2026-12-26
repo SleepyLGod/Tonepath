@@ -23,10 +23,10 @@ except ImportError as exc:  # pragma: no cover - exercised before dependency ins
 
 from tonepath.analysis import AnalysisProgress, analyze_library
 from tonepath.db import TonepathStore
-from tonepath.display import clean_metadata_text, display_artist, display_label, display_title
+from tonepath.display import clean_metadata_text, display_artist, display_label, display_title, path_timing
 from tonepath.doctor import run_doctor
 from tonepath.enrichment import EnrichmentProvider, enrich_library
-from tonepath.experience import listen_intelligence_summary, setup_next_step, smart_plan_session
+from tonepath.experience import listen_intelligence_summary, plan_from_llm_payload, setup_next_step, smart_plan_session
 from tonepath.evaluation import (
     evaluate_audit,
     evaluate_bakeoff,
@@ -417,7 +417,7 @@ def listen(
     prompt: Annotated[str, typer.Argument(help="What you feel now and what music should help you become.")],
     dry_run: Annotated[bool, typer.Option(help="Print the selected path without launching mpv.")] = False,
     background: Annotated[bool, typer.Option(help="Start mpv in the background and return immediately.")] = False,
-    limit_per_phase: Annotated[int, typer.Option(help="Number of tracks to select per phase.")] = 2,
+    limit_per_phase: Annotated[int | None, typer.Option(min=1, help="Use a fixed track count per phase instead of timing.")] = None,
 ) -> None:
     """Smart default entrypoint: check readiness, plan a path, and play or preview it."""
 
@@ -547,7 +547,7 @@ def start(
     prompt: Annotated[str, typer.Argument(help="State transition prompt.")],
     dry_run: Annotated[bool, typer.Option(help="Print the selected queue without launching mpv.")] = False,
     background: Annotated[bool, typer.Option(help="Start mpv in the background and return immediately.")] = False,
-    limit_per_phase: Annotated[int, typer.Option(help="Number of tracks to select per phase.")] = 2,
+    limit_per_phase: Annotated[int | None, typer.Option(min=1, help="Use a fixed track count per phase instead of timing.")] = None,
 ) -> None:
     """Start a state-transition music session."""
 
@@ -564,7 +564,7 @@ def run_planned_session(
     plan: SessionPlan,
     dry_run: bool,
     background: bool,
-    limit_per_phase: int,
+    limit_per_phase: int | None,
     preferences: PreferenceSnapshot | None = None,
 ) -> None:
     """Create and optionally play one already-planned session."""
@@ -574,6 +574,7 @@ def run_planned_session(
         console.print(empty_path_guidance(store))
         raise typer.Exit(code=1)
 
+    console.print(path_timing(plan, candidates))
     render_plan(candidates)
     paths = [candidate.track.path for candidate in candidates]
     adapter = MpvAdapter()
@@ -773,6 +774,7 @@ def history_replay_command(
             raise typer.BadParameter(str(exc)) from exc
         for item in replay.omitted:
             console.print(f"Omitted missing track: {escape(str(item.path))}")
+        console.print(path_timing(replay.plan, replay.candidates))
         render_plan(list(replay.candidates))
         paths = [candidate.track.path for candidate in replay.candidates]
         adapter = MpvAdapter()
@@ -1036,6 +1038,7 @@ def parse_command(
             "source_state": plan.request.source_state,
             "target_state": plan.request.target_state,
             "duration_min": plan.request.duration_sec // 60,
+            "time_mode": plan.request.time_mode,
             "constraints": request_constraints(plan.request),
         }
         console.print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1044,6 +1047,9 @@ def parse_command(
         payload = parse_prompt_with_llm(prompt, provider=provider)
     except (RuntimeError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
+    request = plan_from_llm_payload(prompt, payload).request
+    payload["time_mode"] = request.time_mode
+    payload["duration_min"] = request.duration_sec // 60
     console.print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 

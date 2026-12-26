@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from tonepath.models import SessionPhase, SessionPlan, SessionRequest
+from tonepath.models import SessionPhase, SessionPlan, SessionRequest, TimeMode
 
 
 DEFAULT_DURATION_SEC = 30 * 60
@@ -164,10 +164,19 @@ ENGLISH_NUMBERS: dict[str, int] = {
 }
 
 
+_NUMBER_WORDS = "|".join(sorted(ENGLISH_NUMBERS, key=len, reverse=True))
+_TIME = re.compile(
+    r"半个?小时|\bhalf (?:an? )?hour\b|"
+    rf"(?P<number>\d+|[零一二两三四五六七八九十]+|\b(?:{_NUMBER_WORDS})(?:[- ](?:{_NUMBER_WORDS}))?\b)"
+    r"[\s-]*(?P<unit>分钟|分(?!贝|数)|个?小时|(?:hours?|hrs?|h|minutes?|mins?|m)(?![a-z]))",
+    re.IGNORECASE,
+)
+
+
 def parse_request(prompt: str) -> SessionRequest:
     """Parse a user prompt into a state-transition request."""
 
-    duration_sec = parse_duration(prompt) or DEFAULT_DURATION_SEC
+    duration_sec, time_mode = parse_timing(prompt)
     source_state = infer_source_state(prompt)
     target_state = infer_target_state(prompt)
     no_vocals = contains_any(prompt, NO_VOCALS_KEYWORDS)
@@ -179,6 +188,7 @@ def parse_request(prompt: str) -> SessionRequest:
         duration_sec=duration_sec,
         no_vocals=no_vocals,
         quiet=quiet,
+        time_mode=time_mode,
     )
 
 
@@ -206,29 +216,33 @@ def request_constraints(request: SessionRequest) -> list[str]:
 def parse_duration(prompt: str) -> int | None:
     """Parse a duration from Chinese or English shorthand."""
 
-    normalized = prompt.lower()
-    if any(token in normalized for token in ("半小时", "半个小时", "half an hour", "half hour")):
-        return 30 * 60
-    match = re.search(r"(\d+)\s*(分钟|分|min|mins|minute|minutes|m)", prompt, flags=re.IGNORECASE)
-    if match:
-        return int(match.group(1)) * 60
-    match = re.search(r"(\d+)\s*(小时|hour|hours|h)", prompt, flags=re.IGNORECASE)
-    if match:
-        return int(match.group(1)) * 3600
-    match = re.search(r"([零一二两三四五六七八九十]+)\s*(分钟|分)", prompt)
-    if match:
-        return parse_chinese_number(match.group(1)) * 60
-    match = re.search(r"([零一二两三四五六七八九十]+)\s*(小时)", prompt)
-    if match:
-        return parse_chinese_number(match.group(1)) * 3600
-    number_words = "|".join(sorted(ENGLISH_NUMBERS, key=len, reverse=True))
-    match = re.search(rf"\b({number_words})(?:[- ]({number_words}))?\s+(minutes?|mins?|hours?|hrs?)\b", normalized)
-    if match:
-        value = parse_english_number(" ".join(part for part in match.group(1, 2) if part))
-        unit = match.group(3)
-        if value is not None:
-            return value * (3600 if unit.startswith(("hour", "hr")) else 60)
-    return None
+    seconds, mode = parse_timing(prompt)
+    return seconds if mode != "default" else None
+
+
+def parse_timing(prompt: str) -> tuple[int, TimeMode]:
+    """Distinguish a listening duration from a deadline attached to a time phrase."""
+
+    text = prompt.lower()
+    for match in _TIME.finditer(text):
+        number, unit = match.groups()
+        if number is None:
+            seconds = 1800
+        else:
+            if number.isdecimal():
+                value = int(number)
+            elif number.isascii():
+                value = parse_english_number(number)
+            else:
+                value = parse_chinese_number(number)
+            if not value:
+                continue
+            seconds = value * (3600 if unit.startswith("h") or unit.endswith("小时") else 60)
+        before, after = text[:match.start()], text[match.end():]
+        if re.search(r"\b(?:in|within|after)\s+$", before) or re.match(r"\s*(?:之?后|以?内|之内|later\b)", after):
+            return seconds, "arrival"
+        return seconds, "duration"
+    return DEFAULT_DURATION_SEC, "default"
 
 
 def infer_source_state(prompt: str) -> str:
@@ -291,9 +305,13 @@ def build_phases(request: SessionRequest) -> list[SessionPhase]:
     """Build phase targets for a listening path."""
 
     total = request.duration_sec
-    first = max(total // 4, 60)
-    second = max(total // 3, first + 60)
-    second = min(second, total - 60)
+    # An arrival is a boundary, not an invented duration for the landing song.
+    if request.time_mode == "arrival":
+        first = total if request.target_state == "steady" else total // 2
+        second = total
+    else:
+        first = total // 4
+        second = max(total // 3, first + min(60, total // 4))
     vocal_policy = "avoid" if request.no_vocals else "allow"
 
     if request.target_state == "focus":

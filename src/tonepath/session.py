@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 
 from tonepath.db import TonepathStore
@@ -26,7 +27,7 @@ class SessionRunner:
         self,
         store: TonepathStore,
         prompt: str,
-        limit_per_phase: int = 2,
+        limit_per_phase: int | None = None,
         plan: SessionPlan | None = None,
         *,
         preferences: PreferenceSnapshot | None = None,
@@ -77,11 +78,11 @@ class SessionRunner:
             return None
         return self.queue[self.current_index]
 
-    def upcoming(self, limit: int = 6) -> list[CandidateScore]:
+    def upcoming(self, limit: int | None = None) -> list[CandidateScore]:
         """Return upcoming candidates after the current track."""
 
         start = min(self.current_index + 1, len(self.queue))
-        return self.queue[start : start + limit]
+        return self.queue[start : None if limit is None else start + limit]
 
     def move_next(self) -> bool:
         """Move to the next candidate without recording feedback."""
@@ -168,10 +169,15 @@ class SessionRunner:
         self.discard_erased_preferences()
         keep = self.queue[: min(self.current_index + 1, len(self.queue))]
         used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
+        # Never restart the transition or extend the path when adjusting the tail.
+        active_plan = self.active_plan()
+        slots = Counter(item.phase.label for item in self.queue[len(keep):])
         future = select_path(
             self.store,
-            self.active_plan(),
+            active_plan,
             limit_per_phase=self.limit_per_phase,
+            remaining_slots=slots,
+            elapsed_sec=sum(item.track.duration or 0 for item in keep),
             excluded_track_ids=used_ids,
             preferences=self.preferences,
         )

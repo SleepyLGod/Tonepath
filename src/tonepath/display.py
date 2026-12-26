@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from math import isfinite
 from pathlib import Path
 
-from tonepath.models import EnrichmentRecord, Track
+from tonepath.models import CandidateScore, EnrichmentRecord, SessionPlan, Track
 
 
 NULL_MARKER = "(null)"
@@ -17,6 +18,42 @@ METADATA_OVERRIDE_SOURCE = "manual-metadata-override"
 METADATA_OVERRIDE_TIER = "local"
 METADATA_TITLE_FIELD = "metadata:title"
 METADATA_ARTIST_FIELD = "metadata:artist"
+
+
+def _length(seconds: float) -> str:
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes}:{rest:02}" if rest else f"{minutes}m"
+
+
+def path_timing(plan: SessionPlan, queue: Sequence[CandidateScore]) -> str:
+    """Describe planned audio, never elapsed wall time or a promised mood change."""
+
+    request = plan.request
+    arrival = request.time_mode == "arrival"
+    parts = []
+    if request.time_mode != "default":
+        label = "Goal at" if arrival else "Target"
+        parts.append(f"{label} {_length(request.duration_sec)}")
+    elapsed = 0.0
+    boundary = None
+    for item in queue:
+        if arrival and boundary is None and item.phase.label == plan.phases[-1].label:
+            boundary = elapsed
+        duration = item.track.duration
+        if not duration or not isfinite(duration) or duration < 0:
+            parts.append("Queue unknown")
+            return " · ".join(parts)
+        elapsed += duration
+    if arrival:
+        parts.append(f"{plan.phases[-1].label} at {_length(boundary)}" if boundary is not None else "Goal missing")
+    parts.append(f"Queue {_length(elapsed)}")
+    actual = boundary if arrival else elapsed
+    if request.time_mode != "default" and actual is not None:
+        difference = round(actual) - request.duration_sec
+        if difference:
+            early, late = ("early", "late") if arrival else ("short", "over")
+            parts.append(f"{_length(abs(difference))} {early if difference < 0 else late}")
+    return " · ".join(parts)
 
 
 def clean_metadata_text(value: str | None) -> str | None:
@@ -88,7 +125,7 @@ def canonical_track_key(track: Track) -> tuple[str, str, int]:
     """Return a stable duplicate-detection key for one local track."""
 
     duration_bucket = -1
-    if track.duration is not None:
+    if track.duration is not None and isfinite(track.duration):
         duration_bucket = int(track.duration // 10.0)
     return (
         normalize_key_part(display_title(track)),

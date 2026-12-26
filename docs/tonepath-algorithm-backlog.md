@@ -13,3 +13,5 @@ This backlog captures recommendation-quality issues that should be evaluated sep
 ## Current Rule
 
 Keep algorithm and model changes out of Phase 2 memory/profile implementation unless a failing validation run clearly points to selector tuning or weak model evidence.
+
+Duration and arrival targets use whole songs. Verify the transition by ear, especially when too few tracks fit the time budget.

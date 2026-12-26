@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from math import isfinite
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
 from tonepath.analysis import (
@@ -18,6 +19,7 @@ from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot
 
 
 QUIET_GENRES = ("ambient", "classical", "instrumental", "lofi", "lo-fi", "downtempo")
+TIMING_SCORE_WINDOW = 1.0
 VOCAL_HEAVY_GENRES = ("pop", "rap", "hip-hop", "r&b")
 LOW_STIM_PHASES = {"focus", "decompress", "soften", "settle", "calm", "hold"}
 STRICT_LOW_STIM_PHASES = {"soften", "settle", "calm", "hold"}
@@ -54,40 +56,96 @@ SLEEP_CALM_RISK_LABELS = {
 def select_path(
     store: TonepathStore,
     plan: SessionPlan,
-    limit_per_phase: int = 2,
+    limit_per_phase: int | None = None,
     excluded_track_ids: set[int] | None = None,
     profile_enabled: bool = True,
     *,
     preferences: PreferenceSnapshot | None = None,
+    elapsed_sec: float = 0,
+    remaining_slots: Mapping[str, int] | None = None,
 ) -> list[CandidateScore]:
-    """Select tracks for every phase in a session plan."""
+    """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
     tracks = store.list_tracks(effective_metadata=True)
     preferences = preferences or store.preference_snapshot()
     selected: list[CandidateScore] = []
     used_ids: set[int] = set(excluded_track_ids or set())
     used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
+    tracks = [
+        track for track in tracks
+        if track.id is not None and track.id not in used_ids and preferences.reactions.get(track.id) != "disliked"
+        and canonical_track_key(track) not in used_keys
+    ]
+    timed = limit_per_phase is None and plan.request.time_mode != "default"
+    if timed:
+        measured = [track for track in tracks if track.duration and isfinite(track.duration) and track.duration > 0]
+        if measured:
+            tracks = measured
+        else:
+            timed = False
+    remaining = {canonical_track_key(track) for track in tracks}
     for phase in plan.phases:
+        last = phase.label == plan.phases[-1].label
+        capacity = len(remaining)
+        if remaining_slots is not None:
+            capacity = min(capacity, remaining_slots.get(phase.label, 0))
+        if not capacity:
+            continue
+        if timed and not last and (len(remaining) <= 1 or elapsed_sec >= phase.end_sec):
+            continue
         candidates = [
             score_track(store, track, phase, profile_enabled=profile_enabled, preferences=preferences)
             for track in tracks
-            if track.id is not None and track.id not in used_ids and preferences.reactions.get(track.id) != "disliked"
-            and canonical_track_key(track) not in used_keys
+            if canonical_track_key(track) in remaining
         ]
         candidates.sort(key=lambda candidate: candidate.score, reverse=True)
-        added = 0
+        ranked: dict[tuple[str, str, int], CandidateScore] = {}
         for candidate in candidates:
-            if added >= limit_per_phase:
-                break
-            key = canonical_track_key(candidate.track)
-            if key in used_keys:
-                continue
+            ranked.setdefault(canonical_track_key(candidate.track), candidate)
+        landing = timed and last and plan.request.time_mode == "arrival"
+        if not timed:
+            if limit_per_phase is not None:
+                capacity = min(capacity, limit_per_phase)
+            elif remaining_slots is None:
+                capacity = min(capacity, 2)
+        elif landing:
+            capacity = 1
+        else:
+            # Leave a song for the destination even in a very small library.
+            capacity = min(capacity, len(remaining) - int(not last))
+        options = list(ranked.values())
+        for index in range(capacity):
+            if timed and not landing:
+                gap = phase.end_sec - elapsed_sec
+                choice = _next_whole_track(options, gap, required=last and index == 0)
+                if choice is None:
+                    break
+            else:
+                choice = 0
+            candidate = options.pop(choice)
             selected.append(candidate)
-            used_keys.add(key)
-            added += 1
-            if candidate.track.id is not None:
-                used_ids.add(candidate.track.id)
+            remaining.remove(canonical_track_key(candidate.track))
+            elapsed_sec += candidate.track.duration or 0
     return selected
+
+
+def _next_whole_track(options: list[CandidateScore], gap: float, *, required: bool) -> int | None:
+    """Close a time gap without reaching down the ranking for a poor fit."""
+
+    best = options[0]
+    if (best.track.duration or 0) <= gap:
+        return 0
+    # Only use length to break close calls. A forced landing may overshoot.
+    choice = 0
+    error = abs((best.track.duration or 0) - gap)
+    for index in range(1, len(options)):
+        candidate = options[index]
+        if candidate.score < best.score - TIMING_SCORE_WINDOW:
+            break
+        difference = abs((candidate.track.duration or 0) - gap)
+        if difference < error:
+            choice, error = index, difference
+    return choice if required or error < gap else None
 
 
 def empty_path_guidance(store: TonepathStore) -> str:

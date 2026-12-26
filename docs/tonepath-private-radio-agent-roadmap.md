@@ -20,7 +20,7 @@ Tonepath currently has a working local-first CLI/TUI prototype:
 - local library scanning, pruning, dirty metadata reporting, and failed-analysis reporting;
 - local audio feature analysis for duration, format, loudness, energy, BPM, vocalness, and tagging where available;
 - deterministic bilingual intent parsing for Chinese and English prompts;
-- deterministic path planning and selector scoring with explainable reasons;
+- bilingual duration and arrival targets, whole-track path planning, and selector scoring with explainable reasons;
 - controlled `mpv` playback with local JSON IPC, real pause/resume, seek, volume, progress, and process cleanup;
 - saved-session queue snapshots, bookmarks, exact local replay, and JSON/M3U8 export;
 - five-category local privacy inventory, sanitized personal-data export, and preview-before-delete CLI controls;

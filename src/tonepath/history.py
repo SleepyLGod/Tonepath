@@ -8,6 +8,7 @@ from pathlib import Path
 
 from tonepath.db import TonepathStore
 from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track
+from tonepath.planner import parse_timing
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,7 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
         source_state=record.session.source_state,
         target_state=record.session.target_state,
         duration_sec=record.session.duration_sec,
+        time_mode=parse_timing(record.session.prompt)[1],
         no_vocals=any(phase.vocal_policy == "avoid" for phase in record.phases),
     )
     return ReplayPreparation(

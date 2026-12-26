@@ -58,14 +58,17 @@ def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPla
     fallback = plan_session(prompt)
     source_state = safe_state(payload.get("source_state"), {fallback.request.source_state, "unspecified", "tired", "irritated", "low"})
     target_state = safe_state(payload.get("target_state"), {"energized", "calm", "steady", "focus"})
-    duration_min = safe_int(payload.get("duration_min"), fallback.request.duration_sec // 60)
+    duration_sec = fallback.request.duration_sec
+    if fallback.request.time_mode == "default":
+        duration_sec = max(1, safe_int(payload.get("duration_min"), duration_sec // 60)) * 60
     constraints = payload.get("constraints")
     constraint_labels = {str(item).lower() for item in constraints} if isinstance(constraints, list) else set()
     request = SessionRequest(
         prompt=prompt,
         source_state=source_state or fallback.request.source_state,
         target_state=target_state or fallback.request.target_state,
-        duration_sec=max(1, duration_min) * 60,
+        duration_sec=duration_sec,
+        time_mode=fallback.request.time_mode,
         no_vocals=bool({"avoid_vocals", "no_vocals", "no vocals"} & constraint_labels),
         quiet=bool({"low_stimulation", "quiet", "low stimulation"} & constraint_labels),
     )

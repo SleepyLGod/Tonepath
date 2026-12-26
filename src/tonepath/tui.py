@@ -12,7 +12,7 @@ from rich.text import Text
 
 from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
-from tonepath.display import display_artist, fallback_track_label
+from tonepath.display import display_artist, fallback_track_label, path_timing
 from tonepath.experience import smart_plan_session
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
@@ -1766,22 +1766,16 @@ class TonepathApp(App[None]):
     def timeline_text(self) -> str:
         """Return a compact path timeline for the current plan."""
 
-        if self.runner is None:
-            return "Tonepath"
-        request = self.runner.active_plan().request
-        labels = [phase.label for phase in self.runner.active_plan().phases]
-        if labels and labels[-1] == request.target_state:
-            labels = labels[:-1]
-        path = "  ◇  ".join([request.source_state, *labels, request.target_state])
-        return f"{path} · {request.duration_sec // 60}m"
+        return self.timeline_renderable().plain
 
     def timeline_renderable(self) -> Text:
         """Return a styled path timeline with subtle phase color transitions."""
 
         if self.runner is None:
             return Text("Tonepath", style=f"bold {self.palette.primary}")
-        request = self.runner.active_plan().request
-        labels = [phase.label for phase in self.runner.active_plan().phases]
+        plan = self.runner.active_plan()
+        request = plan.request
+        labels = [phase.label for phase in plan.phases]
         if labels and labels[-1] == request.target_state:
             labels = labels[:-1]
         parts = [request.source_state, *labels, request.target_state]
@@ -1791,7 +1785,15 @@ class TonepathApp(App[None]):
             if index:
                 text.append("  ◇  ", style=self.palette.muted)
             text.append(part, style=f"bold {styles[min(index, len(styles) - 1)]}")
-        text.append(f" · {request.duration_sec // 60}m", style=f"bold {self.palette.primary}")
+        if self.runner.current() is not None:
+            timing = path_timing(plan, self.runner.queue)
+            if len(text) + len(timing) + 3 > self.size.width - 8:
+                text = Text(request.source_state, style=f"bold {self.palette.warning}")
+                text.append(" ◇ ", style=self.palette.muted)
+                text.append(request.target_state, style=f"bold {self.palette.success}")
+            if len(text) + len(timing) + 3 > self.size.width - 8:
+                return Text(timing, style=f"bold {self.palette.primary}", no_wrap=True, overflow="ellipsis")
+            text.append(f" · {timing}", style=f"bold {self.palette.primary}")
         return text
 
     def now_playing_text(self) -> str:

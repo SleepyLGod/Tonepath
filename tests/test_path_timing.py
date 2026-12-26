@@ -1,0 +1,161 @@
+"""Time targets, whole-track paths and their CLI/TUI presentation."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from tonepath import config
+from tonepath.cli import app
+from tonepath.db import TonepathStore
+from tonepath.experience import plan_from_llm_payload
+from tonepath.history import prepare_replay
+from tonepath.models import TrackFeatures
+from tonepath.planner import parse_request, plan_session
+from tonepath.selector import select_path
+from tonepath.session import SessionRunner
+from tonepath.tui import TonepathApp
+from tests.test_reactions import add_track
+
+
+class RequestTimeTest(unittest.TestCase):
+    def test_bilingual_time_intent(self) -> None:
+        for prompt, kind, minutes in (
+            ("我想听半小时", "duration", 30),
+            ("写论文，四十五分钟，低刺激", "duration", 45),
+            ("focus for half an hour", "duration", 30),
+            ("a 20-minute path", "duration", 20),
+            ("半小时后进入写代码状态", "arrival", 30),
+            ("我很焦虑，想二十分钟后平静下来", "arrival", 20),
+            ("在 15 分钟内进入专注", "arrival", 15),
+            ("focus in thirty minutes", "arrival", 30),
+            ("calm down within 15 min", "arrival", 15),
+            ("focus", "default", 30),
+            ("120 bpm, 20 tracks", "default", 30),
+        ):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertEqual(request.time_mode, kind)
+                self.assertEqual(request.duration_sec, minutes * 60)
+
+    def test_explicit_time_survives_smart_planning(self) -> None:
+        plan = plan_from_llm_payload("focus in 12 minutes", {"duration_min": 30})
+        self.assertEqual(plan.request.time_mode, "arrival")
+        self.assertEqual(plan.phases[-1].start_sec, 720)
+        self.assertEqual(plan.request.duration_sec, 720)
+        with patch("tonepath.cli.parse_prompt_with_llm", return_value={"duration_min": 30}):
+            result = CliRunner().invoke(app, ["parse", "--llm", "focus in 12 minutes"])
+        self.assertEqual(json.loads(result.output), {"time_mode": "arrival", "duration_min": 12})
+
+    def test_short_paths_have_ordered_boundaries(self) -> None:
+        phases = plan_session("focus for 1 minute").phases
+        self.assertTrue(all(p.start_sec < p.end_sec for p in phases))
+        self.assertEqual(phases[-1].end_sec, 60)
+
+
+class PathTimingTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True))
+        config.write_config(config.preset_config("private", music_dir=Path(tmp)))
+        self.store = TonepathStore()
+        self.addCleanup(self.store.close)
+        for i in range(18):
+            track_id = add_track(self.store, tmp, f"song-{i:02}.mp3")
+            self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16, confidence="high"))
+
+    def test_duration_selects_whole_songs_and_preserves_explicit_count_mode(self) -> None:
+        for minutes, count in ((1, 1), (6, 3), (20, 10), (30, 15), (60, 18)):
+            with self.subTest(minutes=minutes):
+                queue = select_path(self.store, plan_session(f"focus for {minutes} minutes"))
+                self.assertEqual(len(queue), count)
+                self.assertEqual(len({c.track.id for c in queue}), count)
+                self.assertEqual(queue[-1].phase.label, "focus")
+        self.assertEqual(len(select_path(self.store, plan_session("focus"))), 6)
+        self.assertEqual(len(select_path(self.store, plan_session("focus 30m"), limit_per_phase=1)), 3)
+
+    def test_arrival_has_a_landing_track_and_history_keeps_the_order(self) -> None:
+        runner = SessionRunner(self.store, "十分钟后平静下来")
+        self.assertEqual([c.phase.label for c in runner.queue].index("calm"), 5)
+        self.assertEqual(len(runner.queue), 6)
+        replay = prepare_replay(self.store, runner.session_id)
+        self.assertEqual(replay.plan.request.time_mode, "arrival")
+        self.assertEqual(list(replay.candidates), runner.queue)
+
+    def test_timing_does_not_promote_a_poor_fit_or_include_dislikes(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 360")
+            self.store.conn.execute("UPDATE tracks SET duration = 60, title = 'Military March' WHERE id = 1")
+            self.store.conn.execute("UPDATE tracks SET duration = 61 WHERE id = 2")
+            self.store.conn.execute("UPDATE tracks SET duration = NULL WHERE id = 3")
+        self.store.set_track_reaction(2, "disliked")
+        queue = select_path(self.store, plan_session("sleep for 1 minute"))
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(queue[0].track.duration, 360)
+        self.store.clear_track_reaction(2)
+        queue = select_path(self.store, plan_session("sleep for 1 minute"))
+        self.assertEqual(queue[0].track.id, 2)
+
+    def test_partial_arrival_reports_the_real_boundary(self) -> None:
+        result = CliRunner().invoke(app, ["start", "focus in 45 minutes", "--dry-run"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("focus at 34m", result.output)
+        self.assertIn("Queue 36m", result.output)
+        self.assertIn("11m early", result.output)
+
+    def test_rebuild_never_restarts_the_clock_or_adds_slots(self) -> None:
+        runner = SessionRunner(self.store, "focus 20m")
+        before = runner.queue[:6]
+        runner.current_index = 5
+        for action in ("too-loud", "skip", "no-vocals"):
+            runner.apply_feedback(action)
+            self.assertEqual(runner.queue[:6], before)
+            self.assertEqual(len(runner.queue), 10)
+            self.assertTrue(all(c.phase.label == "focus" for c in runner.queue[6:]))
+
+    def test_rebuild_accounts_for_longer_replacements(self) -> None:
+        runner = SessionRunner(self.store, "focus 20m")
+        runner.current_index = 4
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 300")
+        runner.apply_feedback("too-loud")
+        self.assertEqual(len(runner.queue), 7)
+        self.assertEqual(sum(item.track.duration for item in runner.queue), 1200)
+        self.assertEqual(len(self.store.session_queue_items(runner.session_id)), 7)
+
+    def test_cli_short_library_and_unknown_duration(self) -> None:
+        cli = CliRunner()
+        result = cli.invoke(app, ["start", "focus 45m", "--dry-run"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Target 45m", result.output)
+        self.assertIn("Queue 36m", result.output)
+        self.assertIn("short", result.output)
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = NULL")
+        result = cli.invoke(app, ["start", "focus 45m", "--dry-run"])
+        self.assertIn("Queue unknown", result.output)
+        self.assertEqual(len(select_path(self.store, plan_session("focus 45m"))), 6)
+        self.assertIsNone(self.store.current_session_id())
+
+    def test_parse_and_cli_duration_override(self) -> None:
+        cli = CliRunner()
+        parsed = cli.invoke(app, ["parse", "focus in 12 minutes"])
+        self.assertEqual(json.loads(parsed.output)["time_mode"], "arrival")
+        result = cli.invoke(app, ["listen", "focus 20m", "--limit-per-phase", "1", "--dry-run"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Queue 6m", result.output)
+
+    async def test_tui_reports_target_and_actual_queue(self) -> None:
+        player = TonepathApp("focus in 12 minutes")
+        async with player.run_test(size=(130, 40)) as pilot:
+            self.assertIn("Goal at 12m", player.timeline_text())
+            self.assertIn("Queue 14m", player.timeline_renderable().plain)
+            await pilot.press("n", *"focus 20m", "enter")
+            self.assertIn("Target 20m", player.timeline_text())
+            self.assertIn("Queue 20m", player.timeline_renderable().plain)
+            self.assertEqual(player.query_one("#queue").row_count, 10)
+            await pilot.press("ctrl+q")

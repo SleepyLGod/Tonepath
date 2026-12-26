@@ -11,6 +11,7 @@ from typing import Literal
 
 FeedbackType = Literal["like", "skip", "too-loud", "too-slow", "no-vocals"]
 TrackReaction = Literal["liked", "disliked"]
+TimeMode = Literal["default", "duration", "arrival"]
 PREFERENCE_REASON_PREFIXES = ("profile rule:", "you liked this track", "previous local feedback")
 EnrichmentTier = Literal["local", "features", "online"]
 
@@ -56,6 +57,7 @@ class SessionRequest:
     duration_sec: int
     no_vocals: bool = False
     quiet: bool = False
+    time_mode: TimeMode = "default"
 
 
 @dataclass(frozen=True)
