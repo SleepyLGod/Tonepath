@@ -978,10 +978,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 store.close()
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
-                with patch("tonepath.tui.memory_suggestions_from_llm", return_value=[suggestion]):
+                with patch("tonepath.tui.memory_suggestions_from_llm", return_value=[suggestion]) as generate:
                     async with app.run_test() as pilot:
                         before_queue = [candidate.track.id for candidate in app.runner.queue] if app.runner is not None else []
                         await pilot.press("ctrl+g")
+                        await pilot.pause()
+                        generate.assert_not_called()
+                        self.assertFalse(app.memory_busy)
+                        await pilot.press("g")
                         await self.wait_for_memory_idle(app, pilot)
                         self.assertEqual(app.right_panel, "memory_suggestions")
                         self.assertTrue(app.memory_suggestions)
@@ -1130,13 +1134,13 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 app = TonepathApp("from irritated to focus in 30 minutes")
                 with patch("tonepath.tui.memory_suggestions_from_llm", side_effect=slow_suggestions):
                     async with app.run_test() as pilot:
-                        await pilot.press("ctrl+g")
+                        await pilot.press("ctrl+g", "g")
                         for _ in range(40):
                             if started.is_set():
                                 break
                             await pilot.pause(0.05)
                         self.assertTrue(started.is_set())
-                        await pilot.press("ctrl+g")
+                        await pilot.press("g")
                         self.assertEqual(call_count, 1)
                         self.assertIn("already running", app.memory_status_message)
                         await pilot.press("m")

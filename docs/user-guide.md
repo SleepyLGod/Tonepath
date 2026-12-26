@@ -120,7 +120,8 @@ Ctrl+O     open or hide the memory notes panel (Control + letter o, not zero)
 Ctrl+S     save memory locally
 Ctrl+Enter save memory and update profile with AI Assist
 Ctrl+P     show the consolidated memory profile
-Ctrl+G     generate memory-derived suggestions
+Ctrl+G     view existing suggestions locally
+g          generate with AI while the Suggestions table is focused
 j / k      move through suggestions
 Enter      apply selected suggestion when suggestions are focused
 t          cycle visual theme
@@ -402,7 +403,7 @@ Update the Markdown profile from new logs with explicit LLM opt-in:
 uv run tonepath memory consolidate --llm --confirm
 ```
 
-Generate pending profile suggestions from the memory profile, new logs, and feedback evidence:
+Generate pending profile suggestions from the memory profile, new logs, and feedback evidence. Viewing the list stays local. Pressing `g` in the Suggestions table requests AI generation when enabled. Feedback includes state labels instead of previous Request text. Tonepath filters recognizable credentials and local paths, but avoid putting secrets in notes or metadata.
 
 ```bash
 uv run tonepath memory suggest --llm --confirm

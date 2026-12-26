@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import urllib.error
 import urllib.request
@@ -18,6 +19,7 @@ from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.display import display_artist, display_label, display_title
 from tonepath.llm import extract_chat_content, provider_config
+from tonepath.redaction import redact_memory_text, sanitize_evidence
 from tonepath.models import ProfileRule
 
 
@@ -45,7 +47,6 @@ def build_profile_evidence(store: TonepathStore, limit: int = 80) -> dict[str, o
           feedback.id AS feedback_id,
           feedback.type AS feedback_type,
           feedback.created_at AS feedback_at,
-          sessions.prompt,
           sessions.source_state,
           sessions.target_state,
           tracks.id AS track_id,
@@ -96,7 +97,6 @@ def build_profile_evidence(store: TonepathStore, limit: int = 80) -> dict[str, o
                 "feedback_id": int(row["feedback_id"]),
                 "feedback_type": str(row["feedback_type"]),
                 "created_at": str(row["feedback_at"]),
-                "prompt": row["prompt"],
                 "source_state": row["source_state"],
                 "target_state": row["target_state"],
                 "track": track,
@@ -104,7 +104,7 @@ def build_profile_evidence(store: TonepathStore, limit: int = 80) -> dict[str, o
         )
     run_id = uuid.uuid4().hex
     reactions = profile_reactions(store)
-    return {
+    return sanitize_evidence({
         "run_id": run_id,
         "kind": "tonepath-profile-evidence",
         "privacy": {
@@ -117,7 +117,7 @@ def build_profile_evidence(store: TonepathStore, limit: int = 80) -> dict[str, o
         "current_reactions_are_authoritative": True,
         "track_reactions": reactions,
         "feedback_events": list(reversed(events)),
-    }
+    })
 
 
 def profile_reactions(store: TonepathStore) -> list[dict[str, object]]:
@@ -160,7 +160,7 @@ def write_profile_evidence(evidence: dict[str, object]) -> Path:
     directory = profile_cache_dir(run_id)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "evidence.json"
-    path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(sanitize_evidence(evidence), ensure_ascii=False, indent=2), encoding="utf-8")
     return path
 
 
@@ -250,7 +250,7 @@ def write_profile_evidence_markdown(
     latest_path.parent.mkdir(parents=True, exist_ok=True)
     latest_path.write_text(text, encoding="utf-8")
     archive_path = profile_evidence_dir() / f"{run_id}.md"
-    archive_path.write_text(text, encoding="utf-8")
+    archive_path.write_text(redact_memory_text(text)[0], encoding="utf-8")
     return latest_path
 
 
@@ -581,7 +581,7 @@ def suggestion_groups(include_applied: bool) -> list[dict[str, object]]:
 def suggestion_cache_records(include_applied: bool) -> list[dict[str, object]]:
     """Return normalized suggestion cache records with run metadata."""
 
-    root = config.ensure_data_dir() / "cache" / "profile"
+    root = config.data_dir() / "cache" / "profile"
     if not root.exists():
         return []
     applied_keys = applied_profile_rule_keys()
@@ -656,11 +656,14 @@ def group_hint(rule_types: set[str], scope: str) -> str:
 def applied_profile_rule_keys() -> set[str]:
     """Return keys for active profile rules."""
 
-    store = TonepathStore()
+    database = config.db_path()
+    if not database.is_file():
+        return set()
+    connection = sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True)
     try:
-        return {rule.key for rule in store.list_profile_rules()}
+        return {row[0] for row in connection.execute("SELECT key FROM profile_rules")}
     finally:
-        store.close()
+        connection.close()
 
 
 def suggestion_rule_key(payload: dict[str, object]) -> str | None:
@@ -817,12 +820,13 @@ def suggestion(
 def llm_profile_payload(evidence: dict[str, object], memory_context: str | None) -> str:
     """Return the user message payload for LLM profile suggestion."""
 
+    evidence = sanitize_evidence(evidence)
     if memory_context is None:
         return json.dumps(evidence, ensure_ascii=False)
     return json.dumps(
         {
             "profile_evidence_json": evidence,
-            "profile_memory_markdown": memory_context,
+            "profile_memory_markdown": redact_memory_text(memory_context)[0],
         },
         ensure_ascii=False,
     )
@@ -832,7 +836,11 @@ def profile_codex_prompt(evidence_path: Path, web: bool, memory_paths: list[Path
     """Return the prompt passed to Codex for profile suggestion."""
 
     web_line = "Web search is allowed only for public music context." if web else "Do not use web search."
-    memory_lines = [f"Markdown context path: {path}" for path in memory_paths or []]
+    memory_lines = []
+    if memory_paths:
+        context = evidence_path.parent / "context.md"
+        context.write_text(memory_context_text(memory_paths), encoding="utf-8")
+        memory_lines.append(f"Markdown context path: {context}")
     return "\n".join(
         [
             "<task>",
@@ -875,7 +883,7 @@ def memory_context_text(paths: list[Path]) -> str:
     for path in paths:
         if path.exists():
             parts.append(f"<!-- source: {path.name} -->\n{path.read_text(encoding='utf-8')}")
-    return "\n\n".join(parts)
+    return redact_memory_text("\n\n".join(parts))[0]
 
 
 def markdown_document(title: str, generated: str, human_notes: str) -> str:
@@ -978,7 +986,7 @@ def markdown_feedback_table(evidence: dict[str, object]) -> str:
     events = [event for event in evidence.get("feedback_events", []) if isinstance(event, dict)]
     if not events:
         return "_Not enough feedback yet._"
-    rows = ["| Feedback | Prompt | Track | BPM | Loudness | Energy | Vocalness | Source |", "|---|---|---|---:|---:|---:|---:|---|"]
+    rows = ["| Feedback | Goal | Track | BPM | Loudness | Energy | Vocalness | Source |", "|---|---|---|---:|---:|---:|---:|---|"]
     for event in events[-20:]:
         track = event.get("track") if isinstance(event.get("track"), dict) else {}
         features = track.get("features") if isinstance(track, dict) and isinstance(track.get("features"), dict) else {}
@@ -987,7 +995,7 @@ def markdown_feedback_table(evidence: dict[str, object]) -> str:
             + " | ".join(
                 [
                     markdown_cell(event.get("feedback_type")),
-                    markdown_cell(event.get("prompt")),
+                    markdown_cell(event.get("target_state")),
                     markdown_cell(track.get("label") if isinstance(track, dict) else None),
                     markdown_number(features.get("bpm") if isinstance(features, dict) else None),
                     markdown_number(features.get("loudness") if isinstance(features, dict) else None),

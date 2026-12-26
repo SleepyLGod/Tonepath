@@ -9,6 +9,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from tonepath.redaction import redact_memory_text
+
 
 PROVIDER_ENV_KEYS = {
     "deepseek": "DEEPSEEK_API_KEY",
@@ -102,7 +104,7 @@ def parse_prompt_with_llm(prompt: str, provider: str | None = None) -> dict[str,
                     "Allowed keys: source_state, target_state, duration_min, constraints."
                 ),
             },
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": redact_memory_text(prompt)[0]},
         ],
         "response_format": {"type": "json_object"},
     }

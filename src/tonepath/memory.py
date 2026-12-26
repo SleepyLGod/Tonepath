@@ -19,6 +19,7 @@ from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.llm import extract_chat_content, provider_config
 from tonepath.profile import build_profile_evidence, sanitize_suggestions
+from tonepath.redaction import redact_memory_text, sanitize_evidence
 
 
 LAST_CONSOLIDATED_SEQUENCE_KEY = "memory:last_consolidated_sequence"
@@ -26,11 +27,6 @@ MEMORY_LOG_LOCK = threading.Lock()
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 LAST_CONSOLIDATED_SEQUENCE_RE = re.compile(r"(?im)^#{1,6}\s*Last Consolidated Sequence:\s*\d+\s*$")
-API_KEY_RE = re.compile(
-    r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{16,}|"
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|sk-proj-[A-Za-z0-9_-]{12,}|[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{16,})\b"
-)
-ABSOLUTE_PATH_RE = re.compile(r"(?<![\w.-])/(?:Users|private|var|tmp|Volumes|opt|usr|home)/[^\s\"'`<>]+")
 DEFAULT_MEMORY_PROFILE = "\n".join(
     [
         "# Tonepath Memory Profile",
@@ -201,46 +197,27 @@ def build_memory_evidence(store: TonepathStore) -> dict[str, object]:
     new_logs = [record for record in logs if int(record.get("sequence", 0)) > checkpoint]
     run_id = uuid.uuid4().hex
     profile = memory_profile_text()
-    redacted_profile, profile_privacy = redact_memory_text(profile)
-    redacted_new_logs, new_logs_privacy = redact_memory_records(new_logs)
-    redacted_recent_logs, recent_logs_privacy = redact_memory_records(logs[-20:])
-    privacy = combine_memory_privacy(profile_privacy, new_logs_privacy, recent_logs_privacy)
     feedback_evidence = build_profile_evidence(store, limit=40)
-    return {
+    return sanitize_evidence({
         "run_id": run_id,
         "kind": "tonepath-memory-evidence",
-        "privacy": {
-            "contains_audio": False,
-            "contains_absolute_paths": privacy["contains_absolute_paths"],
-            "contains_api_keys": privacy["contains_api_keys"],
-            "contains_full_library": False,
-        },
+        "privacy": feedback_evidence["privacy"],
         "summary": {
             "memory_logs": len(logs),
             "new_memory_logs": len(new_logs),
             "last_consolidated_sequence": checkpoint,
             "feedback_events": len(feedback_evidence.get("feedback_events", [])),
         },
-        "memory_profile_markdown": redacted_profile,
-        "new_memory_logs": public_memory_logs(redacted_new_logs),
-        "recent_memory_logs": public_memory_logs(redacted_recent_logs),
+        "memory_profile_markdown": profile,
+        "new_memory_logs": public_memory_logs(new_logs),
+        "recent_memory_logs": public_memory_logs(logs[-20:]),
         "profile_feedback_evidence": {
             "summary": feedback_evidence.get("summary", {}),
             "current_reactions_are_authoritative": True,
             "track_reactions": feedback_evidence.get("track_reactions", []),
             "feedback_events": feedback_evidence.get("feedback_events", []),
         },
-    }
-
-
-def redact_memory_text(text: str) -> tuple[str, dict[str, bool]]:
-    """Return redacted memory text and detected privacy flags."""
-
-    contains_api_keys = bool(API_KEY_RE.search(text))
-    contains_absolute_paths = bool(ABSOLUTE_PATH_RE.search(text))
-    redacted = API_KEY_RE.sub(lambda match: f"{match.group(1)}[redacted-api-key]" if match.group(1) else "[redacted-api-key]", text)
-    redacted = ABSOLUTE_PATH_RE.sub("[redacted-absolute-path]", redacted)
-    return redacted, {"contains_api_keys": contains_api_keys, "contains_absolute_paths": contains_absolute_paths}
+    })
 
 
 def redact_memory_records(records: list[dict[str, object]]) -> tuple[list[dict[str, object]], dict[str, bool]]:
@@ -257,15 +234,6 @@ def redact_memory_records(records: list[dict[str, object]]) -> tuple[list[dict[s
         redacted["body"] = body
         redacted_records.append(redacted)
     return redacted_records, {"contains_api_keys": contains_api_keys, "contains_absolute_paths": contains_absolute_paths}
-
-
-def combine_memory_privacy(*items: dict[str, bool]) -> dict[str, bool]:
-    """Merge memory privacy flags from profile and log scans."""
-
-    return {
-        "contains_api_keys": any(item.get("contains_api_keys", False) for item in items),
-        "contains_absolute_paths": any(item.get("contains_absolute_paths", False) for item in items),
-    }
 
 
 def public_memory_logs(records: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -292,7 +260,7 @@ def write_memory_evidence(evidence: dict[str, object]) -> Path:
     directory = memory_cache_dir(run_id)
     ensure_private_dir(directory)
     path = directory / "evidence.json"
-    write_private_text(path, json.dumps(evidence, ensure_ascii=False, indent=2))
+    write_private_text(path, json.dumps(sanitize_evidence(evidence), ensure_ascii=False, indent=2))
     return path
 
 
@@ -317,7 +285,7 @@ def consolidate_memory_with_llm(evidence: dict[str, object], provider: str | Non
                     "Return JSON only with key profile_markdown."
                 ),
             },
-            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(sanitize_evidence(evidence), ensure_ascii=False)},
         ],
         "response_format": {"type": "json_object"},
     }

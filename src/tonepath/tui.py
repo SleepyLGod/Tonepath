@@ -260,6 +260,7 @@ class TonepathApp(App[None]):
         Binding("ctrl+enter", "save_and_learn_memory", "Save + learn", show=False, priority=True),
         Binding("ctrl+p", "memory_profile", "Memory profile", show=False, priority=True),
         Binding("ctrl+g", "memory_suggestions", "Memory suggestions", show=False, priority=True),
+        Binding("g", "generate_suggestions", "Generate with AI", show=False),
         Binding("shift+p", "memory_profile", "Profile", key_display="P", show=False),
         Binding("shift+g", "memory_suggestions", "Suggestions", key_display="G", show=False),
         Binding("j", "next_memory_suggestion", "Next suggestion", show=False),
@@ -957,8 +958,24 @@ class TonepathApp(App[None]):
         self.refresh_session_view()
 
     def action_memory_suggestions(self) -> None:
+        """Open local suggestions without sending any text."""
+
+        if self.tool_screen_is_open():
+            return
+        self.sync_memory_draft()
+        if not self.memory_busy:
+            self.memory_status_message = "No pending suggestions. Press g to generate with AI."
+        self.right_panel = "memory_suggestions"
+        self.refresh_session_view()
+        self.query_one("#memory-suggestions", DataTable).focus()
+
+    def action_generate_suggestions(self) -> None:
         """Generate memory-derived profile suggestions without applying them."""
 
+        if self.tool_screen_is_open() or self.right_panel != "memory_suggestions":
+            return
+        if self.focused is not self.query_one("#memory-suggestions", DataTable):
+            return
         if self.memory_busy:
             self.show_memory_task_busy("memory_suggestions")
             return
@@ -1092,7 +1109,10 @@ class TonepathApp(App[None]):
             self.memory_status_message = "Memory task was cancelled. Current queue is unchanged."
             self.log_event(self.memory_status_message)
         self.refresh_session_view()
-        if focus_suggestions:
+        if (
+            focus_suggestions and self.right_panel == "memory_suggestions"
+            and not self.tool_screen_is_open() and not isinstance(self.focused, Input)
+        ):
             self.query_one("#memory-suggestions", DataTable).focus()
 
     def finish_setup_preparation_worker(self, worker: Worker[Any], state: WorkerState) -> None:
@@ -1934,7 +1954,8 @@ class TonepathApp(App[None]):
                 "Ctrl+S     save memory locally",
                 "Ctrl+Enter save memory and update profile",
                 "Ctrl+P     show memory profile",
-                "Ctrl+G     generate memory suggestions",
+                "Ctrl+G     view local suggestions",
+                "g          generate with AI in Suggestions",
                 "j / k      move suggestion selection",
                 "Enter      apply selected suggestion",
                 "i          AI Assist status",
@@ -2287,7 +2308,7 @@ class TonepathApp(App[None]):
         memory_input.border_title = "Memory"
         memory_input.border_subtitle = self.memory_status_message if self.right_panel == "memory" else ""
         self.query_one("#memory-profile", Static).border_title = "Memory Profile"
-        self.query_one("#memory-suggestions", DataTable).border_title = "Suggestions"
+        self.query_one("#memory-suggestions", DataTable).border_title = "Suggestions · g Generate with AI"
         self.query_one("#event-log", RichLog).border_title = "Events expanded" if self.events_expanded else "Events"
         self.query_one("#prompt-input", Input).border_title = "Request"
         self.query_one("#timeline", Static).border_title = "Path"
