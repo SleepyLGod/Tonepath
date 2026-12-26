@@ -166,7 +166,9 @@ uv run tonepath stop
 
 ## Saved Sessions and Exact Replay
 
-Tonepath stores the final queue for every non-dry-run CLI or TUI session. The snapshot keeps the original order, phase, score, confidence, explanation reasons, title, artist, and local path. If feedback rebuilds the future queue, Tonepath updates the snapshot so history reflects what the session actually became.
+With playback history on, Tonepath stores the final queue for every non-dry-run CLI or TUI session. The snapshot keeps the original order, phase, score, confidence, explanation reasons, title, artist, and local path. If feedback rebuilds the future queue, Tonepath updates the snapshot so history reflects what the session actually became.
+
+With history off, new Requests, queue snapshots, plays and temporary feedback are not saved, including on replay. Skip and other adjustments still work in the TUI. Explicit Memory saves, Likes, Dislikes and applied preferences persist. Switching history off does not erase existing data or change AI consent.
 
 List sessions that were actually played or explicitly saved:
 

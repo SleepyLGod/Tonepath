@@ -584,7 +584,8 @@ def run_planned_session(
     controller = PlaybackController(store, adapter=adapter)
     first_track_id = candidates[0].track.id
     process = controller.start(paths, session_id=session_id, track_id=first_track_id)
-    console.print(f"Session {session_id} started with mpv PID {process.pid}.")
+    label = f"Session {session_id}" if session_id is not None else "Playback (history off)"
+    console.print(f"{label} started with mpv PID {process.pid}.")
     if background:
         console.print("Run `tonepath stop` to stop background playback.")
         return
@@ -784,8 +785,9 @@ def history_replay_command(
             session_id=replay_session_id,
             track_id=first_track_id,
         )
+        label = f"Replay session {replay_session_id}" if replay_session_id is not None else "Replay (history off)"
         console.print(
-            f"Replay session {replay_session_id} started from session {session_id} "
+            f"{label} started from session {session_id} "
             f"with mpv PID {process.pid}."
         )
         if background:
@@ -1852,7 +1854,9 @@ def record_feedback(feedback_type: str) -> None:
 
     store = TonepathStore()
     try:
-        store.record_feedback(feedback_type, session_id=store.current_session_id())
+        if not store.record_feedback(feedback_type, session_id=store.current_session_id()):
+            console.print("History is off. Feedback was not saved. Use the TUI to adjust the current queue.")
+            return
     finally:
         store.close()
     console.print(f"Recorded feedback: {feedback_type}")
@@ -1880,7 +1884,19 @@ def resolve_reaction_track_id(store: TonepathStore, track_id: int | None) -> int
         if store.get_track(track_id) is None:
             raise typer.BadParameter(f"Unknown track id: {track_id}")
         return track_id
-    raw_play_id = store.get_app_state("current_play_id")
+    # The live playlist can advance past its first track, even without a play row.
+    controller = PlaybackController(store)
+    ipc = controller.active_ipc_path()
+    if ipc is not None:
+        try:
+            path = controller.adapter.send_command(ipc, ["get_property", "path"])
+        except RuntimeError as exc:
+            raise typer.BadParameter("No active track. Pass a track id.") from exc
+        for track in store.list_tracks():
+            if track.id is not None and str(track.path) == path:
+                return track.id
+        raise typer.BadParameter("Current track is not in the library. Pass a track id.")
+    raw_play_id = store.get_app_state("current_play_id") if store.history_enabled else None
     if raw_play_id is None:
         raise typer.BadParameter("No active track. Pass a track id from `tonepath feedback reactions`.")
     try:

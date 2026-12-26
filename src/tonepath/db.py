@@ -326,8 +326,18 @@ class TonepathStore:
         )
         self.conn.commit()
 
-    def save_session(self, plan: SessionPlan) -> int:
-        """Persist a session and its phases."""
+    @property
+    def history_enabled(self) -> bool:
+        """Read the current policy, including changes made while playing."""
+
+        return config.load_config().privacy.store_play_history
+
+    def save_session(self, plan: SessionPlan) -> int | None:
+        """Return no durable id for a session with history disabled."""
+
+        if not self.history_enabled:
+            self.delete_app_state("current_session_id")
+            return None
 
         cursor = self.conn.execute(
             """
@@ -376,9 +386,11 @@ class TonepathStore:
             ],
         )
 
-    def replace_session_queue(self, session_id: int, candidates: Iterable[CandidateScore]) -> None:
+    def replace_session_queue(self, session_id: int | None, candidates: Iterable[CandidateScore]) -> None:
         """Replace the persisted final queue snapshot for one session."""
 
+        if session_id is None or not self.history_enabled:
+            return
         rows = [
             (
                 session_id,
@@ -542,6 +554,8 @@ class TonepathStore:
     def current_session_id(self) -> int | None:
         """Return the current session id if one is known."""
 
+        if not self.history_enabled:
+            return None
         value = self.get_app_state("current_session_id")
         return int(value) if value else None
 
@@ -569,14 +583,17 @@ class TonepathStore:
         value: str | None = None,
         session_id: int | None = None,
         track_id: int | None = None,
-    ) -> None:
-        """Record local user feedback."""
+    ) -> bool:
+        """Return whether contextual feedback was saved."""
 
+        if not self.history_enabled:
+            return False
         self.conn.execute(
             "INSERT INTO feedback (session_id, track_id, type, value) VALUES (?, ?, ?, ?)",
             (session_id, track_id, feedback_type, value),
         )
         self.conn.commit()
+        return True
 
     def set_track_reaction(self, track_id: int, reaction: TrackReaction) -> None:
         """Set one stable reaction for a persisted track."""
@@ -650,9 +667,11 @@ class TonepathStore:
             )
         return result
 
-    def start_play(self, session_id: int | None, track_id: int) -> int:
+    def start_play(self, session_id: int | None, track_id: int) -> int | None:
         """Record the start of one local playback event."""
 
+        if not self.history_enabled:
+            return None
         cursor = self.conn.execute(
             "INSERT INTO plays (session_id, track_id) VALUES (?, ?)",
             (session_id, track_id),

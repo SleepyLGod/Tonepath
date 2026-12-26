@@ -92,7 +92,10 @@ class SessionRunner:
 
         candidate = self.current()
         track_id = candidate.track.id if candidate and candidate.track.id is not None else None
-        self.store.record_feedback(feedback_type, session_id=self.session_id, track_id=track_id)
+        if not self.store.history_enabled:
+            self.session_id = None
+        if self.session_id is not None:
+            self.store.record_feedback(feedback_type, session_id=self.session_id, track_id=track_id)
 
         if feedback_type == "skip":
             if self.current_index < len(self.queue):

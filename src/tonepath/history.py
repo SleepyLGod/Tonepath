@@ -139,7 +139,7 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
     )
 
 
-def create_replay_session(store: TonepathStore, replay: ReplayPreparation) -> int:
+def create_replay_session(store: TonepathStore, replay: ReplayPreparation) -> int | None:
     """Persist a new session for a prepared exact replay."""
 
     session_id = store.save_session(replay.plan)

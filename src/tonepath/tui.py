@@ -770,6 +770,10 @@ class TonepathApp(App[None]):
             self.log_event(f"Could not save setup: {exc}")
             self.refresh_session_view()
             return
+        if not outcome.settings.privacy.store_play_history and self.store is not None:
+            self.store.delete_app_state("current_session_id")
+            if self.runner is not None:
+                self.runner.session_id = None
         self.log_event(f"Setup saved: {outcome.settings.experience.mode.title()} experience.")
         self.refresh_readiness()
         if not outcome.prepare_requested:
@@ -1268,7 +1272,8 @@ class TonepathApp(App[None]):
             return
         message = self.runner.apply_feedback(feedback_type)
         self.log_event(message)
-        self.log_event(profile_learning_hint())
+        if self.runner.session_id is not None and self.runner.store.history_enabled:
+            self.log_event(profile_learning_hint())
         self.refresh_session_view()
 
     def toggle_track_reaction(self, reaction: TrackReaction) -> None:
@@ -1572,7 +1577,7 @@ class TonepathApp(App[None]):
             self.playback.replace(
                 [candidate.track.path],
                 session_id=self.runner.session_id,
-                track_id=candidate.track.id,
+                track_id=candidate.track.id if self.runner.session_id is not None else None,
                 mark_current_skipped=mark_previous_skipped,
             )
         except RuntimeError as exc:

@@ -60,9 +60,11 @@ class PlaybackController:
         self.ipc_path = ipc_path
         self.store.set_app_state(CURRENT_MPV_PID_KEY, str(process.pid))
         self.store.set_app_state(CURRENT_MPV_IPC_PATH_KEY, str(ipc_path))
-        if track_id is not None:
-            play_id = self.store.start_play(session_id=session_id, track_id=track_id)
+        play_id = self.store.start_play(session_id=session_id, track_id=track_id) if track_id is not None else None
+        if play_id is not None:
             self.store.set_app_state(CURRENT_PLAY_ID_KEY, str(play_id))
+        else:
+            self.store.delete_app_state(CURRENT_PLAY_ID_KEY)
         return process
 
     def state(self) -> PlaybackState:
