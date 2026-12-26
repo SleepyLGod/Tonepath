@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.display import METADATA_TITLE_FIELD
 from tonepath.models import EnrichmentRecord, TrackFeatures
@@ -13,6 +14,31 @@ from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepar
 
 
 class PreparationServiceTest(unittest.TestCase):
+    def test_prepare_skips_retired_directory_even_when_it_needs_analysis(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(tmp / "home")}))
+        music = tmp / "Music"
+        old = tmp / "Music-old"
+        for root in (music, old):
+            root.mkdir()
+            (root / "song.mp3").write_bytes(b"audio")
+        config.write_config(config.preset_config("private", music_dir=music))
+        with closing(TonepathStore()) as store:
+            scan_library(store, (old,))
+            old_id = store.list_tracks()[0].id
+            store.upsert_enrichment(EnrichmentRecord(old_id, "tag:voice", "0.9", "features", "model", "high"))
+        with patch("tonepath.analysis.import_essentia_standard"), patch(
+            "tonepath.preparation.model_runtime_status", return_value=SimpleNamespace(ready=False)
+        ), patch("tonepath.analysis.extract_mir_with_essentia", return_value={"bpm": 90, "loudness": -20}) as extract:
+            status = run_preparation(PreparationOptions(paths=(music,), mode="fast", limit=1)).status
+        extract.assert_called_once_with((music / "song.mp3").resolve())
+        self.assertEqual((status.tracks, status.mir, status.features, status.tags), (1, 1, 1, 0))
+        self.assertEqual(status.tracks_outside_music_dirs, 1)
+        self.assertEqual(status.missing_analysis_tracks, ())
+        with closing(TonepathStore()) as store:
+            self.assertIsNone(store.get_features(old_id))
+            self.assertEqual(len(store.list_tracks()), 2)
+
     def test_prepare_reanalyzes_only_replaced_content_even_with_identical_size_and_mtime(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
             root = Path(tmp) / "music"

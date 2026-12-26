@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from pathlib import Path
 
+from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.display import (
     METADATA_ARTIST_FIELD,
     METADATA_TITLE_FIELD,
+    apply_metadata_overrides,
     canonical_track_key,
     clean_metadata_text,
     dirty_metadata_issues,
@@ -19,12 +21,37 @@ from tonepath.display import (
 from tonepath.models import Track
 
 
+def library_scope(
+    store: TonepathStore, *, effective_metadata: bool = False, roots: tuple[Path, ...] | None = None,
+) -> tuple[list[Track], list[Track]]:
+    """Split the index into current music and retained records outside the library."""
+
+    tracks = store.list_tracks(effective_metadata=effective_metadata)
+    if roots is None:
+        # Standalone indexes and explicit scans before setup have no saved scope.
+        if not config.config_path().is_file() or store.path != config.db_path():
+            return tracks, []
+        roots = config.load_config().expanded_music_dirs()
+    resolved = tuple(root.expanduser().resolve() for root in roots)
+    active: list[Track] = []
+    outside: list[Track] = []
+    for track in tracks:
+        path = track.path.expanduser().resolve()
+        if any(path.is_relative_to(root) for root in resolved):
+            active.append(track)
+        else:
+            outside.append(track)
+    return active, outside
+
+
 def library_issues(store: TonepathStore) -> dict[str, object]:
     """Return dirty metadata and duplicate candidate groups for a library."""
 
-    raw_tracks = store.list_tracks()
-    effective_tracks = {track.id: track for track in store.list_tracks(effective_metadata=True)}
+    raw_tracks, _ = library_scope(store)
     overrides = store.metadata_overrides_by_track()
+    effective_tracks = {
+        track.id: apply_metadata_overrides(track, overrides.get(track.id, {})) for track in raw_tracks
+    }
     dirty_rows = [
         track_issue_row(raw_track, effective_tracks.get(raw_track.id, raw_track), overrides.get(raw_track.id or -1, {}))
         for raw_track in raw_tracks

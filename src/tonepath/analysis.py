@@ -20,6 +20,7 @@ from tonepath.affect import affect_enrichment_records, derive_affect_profile, ta
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.embedding import clap_audio_embedding_missing, create_clap_audio_embedding
+from tonepath.library import library_scope
 from tonepath.model_runtime import (
     ensure_clap_runtime,
     ensure_essentia_tf_affect_runtime,
@@ -76,6 +77,7 @@ def analyze_library(
     force: bool = False,
     limit: int | None = None,
     progress: Callable[[AnalysisProgress], None] | None = None,
+    roots: tuple[Path, ...] | None = None,
 ) -> tuple[int, int]:
     """Analyze scanned local tracks and return analyzed/skipped counts."""
 
@@ -122,6 +124,7 @@ def analyze_library(
         changed_only=changed_only,
         force=force,
         limit=limit,
+        roots=roots,
     )
     skipped += missing
     total = len(selected)
@@ -170,12 +173,14 @@ def select_tracks_for_analysis(
     changed_only: bool,
     force: bool,
     limit: int | None,
+    roots: tuple[Path, ...] | None = None,
 ) -> tuple[list[Track], int]:
     """Return tracks eligible for the requested local analysis pass."""
 
     selected: list[Track] = []
     skipped = 0
-    for track in store.list_tracks():
+    tracks, _ = library_scope(store, roots=roots)
+    for track in tracks:
         if track.id is None or not track.path.exists():
             skipped += 1
             continue

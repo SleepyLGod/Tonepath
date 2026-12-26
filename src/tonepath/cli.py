@@ -1977,7 +1977,7 @@ def explain_current() -> None:
     plan = plan_session("steady focus 30m")
     candidates = select_path(store, plan, limit_per_phase=1)
     if not candidates:
-        console.print("No candidate to explain. Run `tonepath scan ~/Music` first.")
+        console.print("No candidate to explain. Check `tonepath status`.")
         raise typer.Exit(code=1)
     console.print(explain_candidate(store, candidates[0]))
 
@@ -2165,7 +2165,7 @@ def render_eval_table(rows: list[dict[str, object]]) -> None:
     """Render selection evaluation rows for manual product review."""
 
     if not rows:
-        console.print("No candidates found. Run `tonepath scan ~/Music` first.")
+        console.print("No candidates found. Check `tonepath status` and your Disliked tracks.")
         return
     table = Table("Phase", "Track", "Score", "Conf", "Features", "Reasons", box=box.SIMPLE, expand=True)
     for row in rows:
@@ -2203,7 +2203,7 @@ def render_eval_profile(payload: dict[str, object]) -> None:
     if not isinstance(movements, list):
         raise TypeError("Profile comparison payload must include movements.")
     if not movements:
-        console.print("No candidates found. Run `tonepath scan ~/Music` first.")
+        console.print("No candidates found. Check `tonepath status` and your Disliked tracks.")
         return
     table = Table("With", "No", "ΔRank", "ΔScore", "Track", "Profile Reasons", box=box.SIMPLE, expand=True)
     for row in movements:

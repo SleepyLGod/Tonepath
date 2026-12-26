@@ -148,6 +148,7 @@ def run_preparation(
             changed_only=True,
             limit=options.limit,
             progress=collect("MIR"),
+            roots=options.paths,
         )
         emit("mir", f"Prepare: MIR analyzed {mir_analyzed} track(s); skipped {mir_skipped} track(s).")
 
@@ -170,6 +171,7 @@ def run_preparation(
                 changed_only=True,
                 limit=options.limit,
                 progress=collect("tags"),
+                roots=options.paths,
             )
             emit("tags", f"Prepare: tags analyzed {tag_analyzed} track(s); skipped {tag_skipped} track(s).")
             if affect_ready:
@@ -180,6 +182,7 @@ def run_preparation(
                     changed_only=True,
                     limit=options.limit,
                     progress=collect("affect"),
+                    roots=options.paths,
                 )
                 emit(
                     "affect",
@@ -202,7 +205,7 @@ def run_preparation(
                 "Prepare: tags skipped. Run `uv run tonepath models setup essentia-tf` for vocalness tagging.",
             )
 
-        status = library_status(store)
+        status = library_status(store, roots=options.paths)
         return PreparationResult(
             scan=scan_summary,
             failures=tuple(failures),

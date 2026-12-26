@@ -24,12 +24,14 @@ class HistoryPolicyTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        self.settings = replace(config.default_config(), music_dirs=(tmp,))
+        config.write_config(self.settings)
         self.store = TonepathStore()
         self.addCleanup(self.store.close)
         for i in range(8):
             add_track(self.store, tmp, f"song-{i}.mp3")
         self.original = SessionRunner(self.store, "original focus").session_id
-        config.write_config(replace(config.default_config(), privacy=config.PrivacyConfig(store_play_history=False)))
+        config.write_config(replace(self.settings, privacy=config.PrivacyConfig(store_play_history=False)))
 
     def test_ephemeral_queue_and_replay_keep_only_explicit_choices(self) -> None:
         runner = SessionRunner(self.store, "private focus")
@@ -44,7 +46,7 @@ class HistoryPolicyTest(unittest.TestCase):
         replay = prepare_replay(self.store, self.original)
         self.assertIsNone(create_replay_session(self.store, replay))
         add_memory_log("only my note")
-        config.write_config(config.default_config())
+        config.write_config(self.settings)
         reopened = TonepathStore()
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.get_track_reaction(current), "liked")
@@ -56,13 +58,13 @@ class HistoryPolicyTest(unittest.TestCase):
 
     def test_history_toggle_does_not_backfill_an_active_queue(self) -> None:
         private = config.load_config()
-        config.write_config(config.default_config())
+        config.write_config(self.settings)
         runner = SessionRunner(self.store, "focus")
         session_id = runner.session_id
         snapshot = self.store.session_queue_items(session_id)
         config.write_config(private)
         runner.apply_feedback("skip")
-        config.write_config(config.default_config())
+        config.write_config(self.settings)
         runner.apply_feedback("too-loud")
         self.assertEqual(self.store.session_queue_items(session_id), snapshot)
         self.assertFalse(self.store.session_feedback_rows(session_id))

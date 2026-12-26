@@ -2,6 +2,7 @@ import os
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,9 +12,12 @@ from textual.widgets import Input, TextArea
 from textual.worker import WorkerState
 
 from tonepath import config
+from tonepath.db import TonepathStore
+from tonepath.models import TrackFeatures
 from tonepath.preparation import PreparationResult, ScanSummary
 from tonepath.planner import plan_session
 from tonepath.readiness import LibraryStatus
+from tonepath.scanner import read_track
 from tonepath.setup import SetupDraft
 from tonepath.tui import TonepathApp
 from tonepath.tui_privacy import deletion_task_blocker
@@ -118,6 +122,32 @@ class TuiSetupTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(updated.experience, original.experience)
                     self.assertEqual(updated.models, original.models)
                     self.assertFalse(updated.privacy.store_play_history)
+
+    async def test_removing_directory_updates_count_and_next_request_not_loaded_queue(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(tmp / "home")}, clear=True))
+        old, kept = tmp / "old", tmp / "kept"
+        config.write_config(replace(config.default_config(), music_dirs=(str(old), str(kept))))
+        with closing(TonepathStore()) as store:
+            for root in (old, kept):
+                root.mkdir()
+                path = root / f"{root.name}.mp3"
+                path.write_bytes(b"audio")
+                track_id = store.upsert_track(read_track(path))
+                store.upsert_features(TrackFeatures(track_id, bpm=90, loudness=-20, energy=.4))
+        with patch("tonepath.tui.model_runtime_status", return_value=SimpleNamespace(ready=False)):
+            app = TonepathApp("focus")
+            async with app.run_test() as pilot:
+                original = list(app.runner.queue)
+                self.assertEqual(len(original), 2)
+                await pilot.press("c", "enter", "down", "down", "enter", "enter")
+                await pilot.press(*(["down"] * 5), "enter", "enter", "enter")
+                await self.wait_until(pilot, lambda: not isinstance(app.screen, SetupScreen))
+                self.assertEqual(config.load_config().music_dirs, (str(kept),))
+                self.assertEqual(app.library_count(), 1)
+                self.assertEqual(app.runner.queue, original)
+                await pilot.press("n", *"focus", "enter")
+                self.assertEqual([c.track.title for c in app.runner.queue], ["kept"])
 
     async def test_add_music_directory_starts_with_an_empty_input(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

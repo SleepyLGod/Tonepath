@@ -23,6 +23,7 @@ from tonepath.display import (
     normalize_key_part,
 )
 from tonepath.embedding import cosine_similarity, read_clap_audio_embedding, read_or_create_clap_text_embedding, read_or_create_clap_text_embeddings
+from tonepath.library import library_scope
 from tonepath.models import CandidateScore, ProfileRule, SessionPlan, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
 from tonepath.selector import score_track, select_path
@@ -772,7 +773,7 @@ def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list
     """Return a CLAP text-audio reranked path from cached audio embeddings."""
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
-    tracks = store.list_tracks(effective_metadata=True)
+    tracks, _ = library_scope(store, effective_metadata=True)
     selected: list[CandidateScore] = []
     preferences = store.preference_snapshot()
     used_keys: set[tuple[str, str, int]] = set()
@@ -806,7 +807,7 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
     pool_size = max(per_phase * 4, 12)
-    tracks = store.list_tracks(effective_metadata=True)
+    tracks, _ = library_scope(store, effective_metadata=True)
     preferences = store.preference_snapshot()
     selected: list[CandidateScore] = []
     used_keys: set[tuple[str, str, int]] = set()

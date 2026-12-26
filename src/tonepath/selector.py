@@ -16,6 +16,7 @@ from tonepath.analysis import (
 )
 from tonepath.db import TonepathStore
 from tonepath.display import canonical_track_key
+from tonepath.library import library_scope
 from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot, ProfileRule, SessionPlan, SessionPhase, Track, TrackFeatures
 
 
@@ -67,7 +68,7 @@ def select_path(
 ) -> list[CandidateScore]:
     """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
-    tracks = store.list_tracks(effective_metadata=True)
+    tracks, _ = library_scope(store, effective_metadata=True)
     preferences = preferences or store.preference_snapshot()
     selected: list[CandidateScore] = []
     used_ids: set[int] = set(excluded_track_ids or set())
@@ -166,14 +167,14 @@ def _next_whole_track(
 def empty_path_guidance(store: TonepathStore) -> str:
     """Explain how to recover when selection produced no candidates."""
 
-    tracks = [track for track in store.list_tracks() if track.id is not None]
+    tracks, _ = library_scope(store)
     disliked_ids = {int(row["track_id"]) for row in store.list_track_reactions("disliked")}
     if tracks and all(track.id in disliked_ids for track in tracks):
         return (
             "All scanned tracks are Disliked. Review them with `tonepath feedback reactions "
             "--state disliked`, then restore one with `tonepath feedback clear TRACK_ID`."
         )
-    return "No tracks found. Run `tonepath scan ~/Music` first."
+    return "No tracks in the current library. Check `tonepath setup`, then run `tonepath prepare`."
 
 
 def score_track(

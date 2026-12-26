@@ -24,7 +24,7 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True))
-        config.write_config(config.preset_config("private"))
+        config.write_config(config.preset_config("private", music_dir=Path(tmp)))
         self.store = TonepathStore()
         self.addCleanup(self.store.close)
         self.ids = []

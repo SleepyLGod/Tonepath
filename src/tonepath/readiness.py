@@ -11,6 +11,7 @@ from rich.markup import escape
 from tonepath import config as tonepath_config
 from tonepath.db import TonepathStore
 from tonepath.display import dirty_metadata_issues, display_label, duplicate_track_count
+from tonepath.library import library_scope
 from tonepath.models import Track
 
 
@@ -32,83 +33,41 @@ class LibraryStatus:
     missing_analysis_tracks: tuple[str, ...] = ()
 
 
-def library_status(store: TonepathStore) -> LibraryStatus:
-    """Return local library readiness counts."""
+def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = None) -> LibraryStatus:
+    """Report readiness for the same tracks that preparation and selection use."""
 
-    tracks = store.list_tracks(effective_metadata=True)
-    outside_tracks = tracks_outside_configured_dirs(tracks)
-    row = store.conn.execute(
-        """
-        SELECT
-          COUNT(t.id) AS tracks,
-          COUNT(f.track_id) AS features,
-          SUM(CASE WHEN f.track_id IS NULL THEN 1 ELSE 0 END) AS missing_features,
-          SUM(CASE WHEN f.vocalness IS NOT NULL THEN 1 ELSE 0 END) AS vocalness,
-          SUM(CASE WHEN f.energy IS NOT NULL AND f.loudness IS NOT NULL AND f.bpm IS NOT NULL THEN 1 ELSE 0 END) AS mir,
-          SUM(CASE WHEN f.arousal_estimate IS NOT NULL AND f.valence_estimate IS NOT NULL THEN 1 ELSE 0 END) AS affect,
-          (
-            SELECT COUNT(DISTINCT track_id)
-            FROM track_enrichment
-            WHERE field LIKE 'tag:%'
-          ) AS tags
-        FROM tracks t
-        LEFT JOIN track_features f ON f.track_id = t.id
-        """
-    ).fetchone()
-    if row is None:
-        return LibraryStatus(0, 0, 0, 0, 0, 0, 0)
-    return LibraryStatus(
-        tracks=int(row["tracks"] or 0),
-        features=int(row["features"] or 0),
-        missing_features=int(row["missing_features"] or 0),
-        vocalness=int(row["vocalness"] or 0),
-        mir=int(row["mir"] or 0),
-        tags=int(row["tags"] or 0),
-        affect=int(row["affect"] or 0),
-        dirty_metadata=sum(1 for track in tracks if dirty_metadata_issues(track)),
-        duplicate_tracks=duplicate_track_count(tracks),
-        tracks_outside_music_dirs=len(outside_tracks),
-        suggested_music_dir=suggested_music_dir(outside_tracks),
-        missing_analysis_tracks=missing_analysis_track_labels(store, limit=5),
-    )
-
-
-def missing_analysis_track_labels(store: TonepathStore, limit: int) -> tuple[str, ...]:
-    """Return display labels for tracks missing feature rows or core MIR fields."""
-
+    tracks, outside = library_scope(store, effective_metadata=True, roots=roots)
+    active_ids = {track.id for track in tracks}
     rows = store.conn.execute(
         """
-        SELECT t.*
+        SELECT t.id, f.track_id IS NOT NULL AS features, f.vocalness IS NOT NULL AS vocalness,
+               f.energy IS NOT NULL AND f.loudness IS NOT NULL AND f.bpm IS NOT NULL AS mir,
+               f.arousal_estimate IS NOT NULL AND f.valence_estimate IS NOT NULL AS affect,
+               EXISTS (SELECT 1 FROM track_enrichment e WHERE e.track_id = t.id AND e.field LIKE 'tag:%') AS tags
         FROM tracks t
         LEFT JOIN track_features f ON f.track_id = t.id
-        WHERE f.track_id IS NULL
-           OR f.energy IS NULL
-           OR f.loudness IS NULL
-           OR f.bpm IS NULL
-        ORDER BY t.path
-        LIMIT ?
-        """,
-        (limit,),
-    ).fetchall()
-    labels: list[str] = []
-    for row in rows:
-        track = store.get_track(int(row["id"]), effective_metadata=True)
-        if track is None:
-            continue
-        labels.append(f"{escape(display_label(track))} ({escape(display_relative_path(track.path))})")
-    return tuple(labels)
-
-
-def tracks_outside_configured_dirs(tracks: list[Track]) -> list[Track]:
-    """Return tracks not covered by configured music directories."""
-
-    roots = [path.expanduser().resolve() for path in tonepath_config.load_config().expanded_music_dirs()]
-    outside: list[Track] = []
-    for track in tracks:
-        resolved_path = track.path.expanduser().resolve()
-        if not any(resolved_path.is_relative_to(root) for root in roots):
-            outside.append(track)
-    return outside
+        """
+    )
+    coverage = {row["id"]: row for row in rows if row["id"] in active_ids}
+    missing = [track for track in tracks if not coverage[track.id]["mir"]]
+    features = sum(row["features"] for row in coverage.values())
+    return LibraryStatus(
+        tracks=len(tracks),
+        features=features,
+        missing_features=len(tracks) - features,
+        vocalness=sum(row["vocalness"] for row in coverage.values()),
+        mir=len(tracks) - len(missing),
+        tags=sum(row["tags"] for row in coverage.values()),
+        affect=sum(row["affect"] for row in coverage.values()),
+        dirty_metadata=sum(1 for track in tracks if dirty_metadata_issues(track)),
+        duplicate_tracks=duplicate_track_count(tracks),
+        tracks_outside_music_dirs=len(outside),
+        suggested_music_dir=suggested_music_dir(outside) if not tracks else None,
+        missing_analysis_tracks=tuple(
+            f"{escape(display_label(track))} ({escape(display_relative_path(track.path))})"
+            for track in sorted(missing, key=lambda track: track.path)[:5]
+        ),
+    )
 
 
 def suggested_music_dir(tracks: list[Track]) -> str | None:
@@ -143,11 +102,9 @@ def status_next_action(status: LibraryStatus, runtime_ready: bool, settings: ton
     """Return one concise next action for normal users."""
 
     if status.tracks == 0:
-        return "Add a music directory, then run `uv run tonepath prepare`."
-    if status.tracks_outside_music_dirs:
         if status.suggested_music_dir:
-            return f"Run `uv run tonepath config add-music-dir {status.suggested_music_dir}`, then `uv run tonepath prepare`."
-        return "Add the active library directory to config, then run `uv run tonepath prepare`."
+            return "Run `uv run tonepath prepare` for the configured folders, or use `tonepath config add-music-dir` to include another folder."
+        return "Add a music directory, then run `uv run tonepath prepare`."
     if status.missing_features or status.mir < status.tracks:
         if status.features > 0 or status.mir > 0:
             return "Review or replace files with missing analysis, then run `uv run tonepath prepare`."
@@ -168,7 +125,7 @@ def status_next_action(status: LibraryStatus, runtime_ready: bool, settings: ton
 def readiness_label(status: LibraryStatus, runtime_ready: bool, settings: tonepath_config.TonepathConfig) -> str:
     """Return a compact readiness state for normal users."""
 
-    if status.tracks == 0 or status.tracks_outside_music_dirs:
+    if status.tracks == 0:
         return "Needs setup"
     if status.missing_features or status.mir < status.tracks:
         if status.features > 0 or status.mir > 0:

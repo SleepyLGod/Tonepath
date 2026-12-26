@@ -444,7 +444,7 @@ class TonepathApp(App[None]):
             self.show_empty_library()
             self.push_setup_screen(first_run=True)
             return
-        if not self.store.list_tracks():
+        if self.library_count() == 0:
             self.show_empty_library()
             return
 
@@ -2260,9 +2260,7 @@ class TonepathApp(App[None]):
     def library_count(self) -> int:
         """Return the number of scanned tracks available to the TUI."""
 
-        if self.store is None:
-            return 0
-        return len(self.store.list_tracks())
+        return self.library_status.tracks if self.library_status is not None else 0
 
     def missing_feature_count(self) -> int:
         """Return the number of tracks without analyzed features."""
@@ -2455,11 +2453,11 @@ class TonepathApp(App[None]):
         self.query_one("#status-bar", Static).update(self.status_bar_text(extra="setup required"))
         self.query_one("#prompt-input", Input).value = ""
         self.query_one("#now-playing", Static).update(
-            "No scanned tracks.\n\nPress c for Setup, or run:\nuv run tonepath setup"
+            "No tracks in the current library.\n\nPress c to check music folders in Setup, then choose Prepare Library."
         )
         self.refresh_right_panel()
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())
-        self.log_event("No local tracks found.")
+        self.log_event("No scanned tracks in the current library.")
 
     def log_event(self, message: str) -> None:
         """Append an event to the bottom log panel."""

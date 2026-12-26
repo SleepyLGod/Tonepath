@@ -6,6 +6,7 @@ from typing import Literal
 
 from tonepath import config
 from tonepath.db import TonepathStore
+from tonepath.library import library_scope
 from tonepath.models import EnrichmentRecord, Track
 
 
@@ -34,7 +35,8 @@ def enrich_local_metadata(store: TonepathStore) -> int:
     """Store existing local metadata as explicit local enrichment records."""
 
     count = 0
-    for track in store.list_tracks():
+    tracks, _ = library_scope(store)
+    for track in tracks:
         if track.id is None:
             continue
         for field, value in local_fields(track).items():

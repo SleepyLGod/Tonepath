@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from tonepath import config
 from tonepath.benchmark import load_benchmark_scenarios
 from tonepath.cli import app
 from tonepath.db import TonepathStore
+from tonepath.evaluation import clap_candidates, hybrid_candidates
 from tonepath.models import ProfileRule, TrackFeatures
 from tonepath.planner import plan_session
 from tonepath.selector import select_path
@@ -38,6 +40,31 @@ class PathEvaluationTest(unittest.TestCase):
         result = self.cli.invoke(app, ["eval", "path", prompt, *args, "--json"])
         self.assertEqual(result.exit_code, 0, result.output)
         return json.loads(result.output)
+
+    def test_removed_root_is_excluded_from_playback_and_all_evaluation_engines(self) -> None:
+        kept = config.app_home().parent / "kept"
+        kept.mkdir()
+        active_id = add_track(self.store, str(kept), "only.mp3")
+        self.store.set_track_reaction(1, "liked")
+        original = config.load_config()
+        config.write_config(replace(original, music_dirs=(str(kept),)))
+        self.assertEqual([row["track"]["id"] for row in self.report("focus")["queue"]], [active_id])
+        self.assertNotEqual(self.cli.invoke(app, ["listen", "focus", "--dry-run"]).exit_code, 0)
+        self.store.upsert_features(TrackFeatures(active_id, bpm=90, loudness=-20, energy=.4))
+        result = self.cli.invoke(app, ["listen", "focus", "--dry-run"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("only.mp3", result.output)
+        self.assertNotIn("song-00", result.output)
+        with patch("tonepath.evaluation.read_or_create_clap_text_embedding", return_value=[1.0]), patch(
+            "tonepath.evaluation.read_clap_audio_embedding", return_value=[1.0]
+        ):
+            for engine in (clap_candidates, hybrid_candidates):
+                self.assertEqual([c.track.id for c in engine(self.store, plan_session("focus"), 8)], [active_id])
+        config.write_config(replace(original, music_dirs=()))
+        self.assertFalse(self.report("focus")["queue"])
+        config.write_config(original)
+        self.assertEqual(self.store.get_track_reaction(1), "liked")
+        self.assertIn(1, [row["track"]["id"] for row in self.report("focus")["queue"]])
 
     def test_full_queue_matches_player_with_preferences_without_writes(self) -> None:
         self.store.set_track_reaction(18, "liked")

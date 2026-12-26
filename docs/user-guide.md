@@ -73,7 +73,9 @@ uv run tonepath prepare --full --setup-models
 uv run tonepath status
 ```
 
-Scan one explicit directory instead of configured directories:
+Removing a folder in Setup excludes its tracks from preparation, new Requests and evaluation. It doesn't delete files, analysis, Likes or history. The current queue stays loaded, and you can still replay saved paths. `status` counts excluded tracks separately under `Tracks outside music dirs`.
+
+To index a folder once without changing Setup, use `scan`. Once configured, Tonepath only recommends tracks from your selected folders. To include another folder, add it in Setup and run `prepare`.
 
 ```bash
 uv run tonepath scan /path/to/music
