@@ -165,7 +165,9 @@ uv run tonepath start "from irritated to focused in 30 minutes, no vocals" --dry
 - `focus in 30 minutes` or `半小时后进入专注`: aim to start the first focus song around minute 30 (`Goal at 30m`), then play that whole song. The queue will normally be longer than 30 minutes.
 - With no explicit time, the default is still up to two songs per phase. Use `--limit-per-phase N` with `listen` or `start` to request fixed counts instead of timing.
 
-This is a plan for continuous listening, not a timer. Tonepath uses whole tracks, favors musical fit over filling a gap, and never repeats music to pad a short library. It uses tracks with known lengths for timed paths. If none are measured, it falls back to track counts and shows `Queue unknown`. Skips, pauses and repeat modes change your actual listening time. Feedback adjusts only the remaining part of the path; exact History replay keeps the saved order.
+Tonepath uses whole songs. If a better fit runs a little past an internal transition, Tonepath can keep it rather than pick a weaker match to save a few seconds. Your requested end or arrival time takes priority over those internal transitions.
+
+This is a plan for continuous listening, not a timer. Tonepath never repeats music to pad a short library. It uses tracks with known lengths for timed paths. If none are measured, it falls back to track counts and shows `Queue unknown`. Skips, pauses and repeat modes change your actual listening time. Feedback adjusts only the remaining part of the path; exact History replay keeps the saved order.
 
 Run playback in the background and stop only Tonepath-managed `mpv` later:
 

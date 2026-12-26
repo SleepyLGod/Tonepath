@@ -86,6 +86,37 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay.plan.request.time_mode, "arrival")
         self.assertEqual(list(replay.candidates), runner.queue)
 
+    def test_internal_boundary_does_not_trade_a_better_fit_for_one_second(self) -> None:
+        # The same two-minute gap is an internal handoff, an end, or an arrival.
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 121 WHERE id = 1")
+            self.store.conn.execute("UPDATE track_features SET energy = 0.15 WHERE track_id != 1")
+        internal = select_path(self.store, plan_session("focus for 8 minutes"))
+        self.assertEqual(internal[0].phase.label, "decompress")
+        self.assertEqual(internal[0].track.id, 1)
+
+        end = select_path(self.store, plan_session("focus for 2 minutes"))
+        self.assertEqual([c.track.duration for c in end], [120])
+        arrival = select_path(self.store, plan_session("focus in 2 minutes"))
+        self.assertEqual([c.phase.label for c in arrival], ["stabilize", "focus"])
+        self.assertEqual(arrival[0].track.duration, 120)
+
+    def test_internal_boundary_can_still_use_a_shorter_close_fit(self) -> None:
+        plan = plan_session("focus for 8 minutes")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 121 WHERE id = 1")
+        self.assertEqual(select_path(self.store, plan)[0].track.duration, 120)
+
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy = 0.15 WHERE track_id != 1")
+        for duration in (165, 300):
+            with self.subTest(duration=duration):
+                with self.store.conn:
+                    self.store.conn.execute("UPDATE tracks SET duration = ? WHERE id = 1", (duration,))
+                queue = select_path(self.store, plan)
+                self.assertEqual(queue[0].phase.label, "decompress")
+                self.assertEqual(queue[0].track.duration, 120)
+
     def test_timing_does_not_promote_a_poor_fit_or_include_dislikes(self) -> None:
         with self.store.conn:
             self.store.conn.execute("UPDATE tracks SET duration = 360")

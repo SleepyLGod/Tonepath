@@ -117,7 +117,10 @@ def select_path(
         for index in range(capacity):
             if timed and not landing:
                 gap = phase.end_sec - elapsed_sec
-                choice = _next_whole_track(options, gap, required=last and index == 0)
+                choice = _next_whole_track(
+                    options, gap, required=last and index == 0,
+                    internal=phase.end_sec < plan.request.duration_sec,
+                )
                 if choice is None:
                     break
             else:
@@ -129,18 +132,24 @@ def select_path(
     return selected
 
 
-def _next_whole_track(options: list[CandidateScore], gap: float, *, required: bool) -> int | None:
+def _next_whole_track(
+    options: list[CandidateScore], gap: float, *, required: bool, internal: bool,
+) -> int | None:
     """Close a time gap without reaching down the ranking for a poor fit."""
 
     best = options[0]
-    if (best.track.duration or 0) <= gap:
+    error = (best.track.duration or 0) - gap
+    if error <= 0:
         return 0
-    # Only use length to break close calls. A forced landing may overshoot.
     choice = 0
-    error = abs((best.track.duration or 0) - gap)
+    # A small overrun at an internal handoff only justifies breaking a near tie.
+    # Keep the full window for the user's duration or arrival deadline.
+    window = TIMING_SCORE_WINDOW
+    if internal and gap > 0:
+        window *= min(1.0, error / gap)
     for index in range(1, len(options)):
         candidate = options[index]
-        if candidate.score < best.score - TIMING_SCORE_WINDOW:
+        if candidate.score < best.score - window:
             break
         difference = abs((candidate.track.duration or 0) - gap)
         if difference < error:
