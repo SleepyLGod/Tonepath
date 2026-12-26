@@ -109,9 +109,9 @@ s          skip for now and adjust the remaining path
 l          like / clear Like; affects future Requests only
 u          dislike / clear Dislike; hides the track from future Requests
 h          browse and preview Disliked tracks outside text input
-v          prefer less vocals
-+          too loud; lower upcoming energy
--          too slow; raise upcoming energy
+v          avoid vocals for the rest of this path
++          too loud; lower energy for upcoming tracks
+-          too slow; raise energy for upcoming tracks
 m          cycle playback mode
 c          open Setup outside Request or Memory input
 Ctrl+L     open listening history
@@ -368,8 +368,11 @@ uv run tonepath feedback no-vocals
 In the player, choose the action that matches what you mean:
 
 - `>` **Next**: move forward without giving feedback.
-- `s` **Skip**: not right now. Rebuild only the remaining phase slots, without adding extra tracks or penalizing this song in future Requests. With history on, a saved skip can support a suggestion, but you decide whether to apply it.
+- `s` **Skip**: move on and rebuild the remaining phase slots without adding extra tracks.
+- `+`, `-`, `v` **Adjust this path**: choose calmer, more energetic, or less vocal tracks next. The current song keeps playing at the same volume.
 - `u` **Dislike**: hide this song from future Requests without interrupting it now. Use `h` to review or restore hidden songs.
+
+For example, pressing `+` at bedtime won't lower that song's ranking on tomorrow's run. With history on, temporary feedback can inform suggestions, but only applying a suggestion creates a lasting preference. Older feedback is kept as evidence and no longer directly lowers scores. Saved paths and their original explanations are unchanged.
 
 The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time. `checked` means a safety check ran; `caution` means the track has conflicting evidence. Neither label guarantees that a song will feel calm.
 

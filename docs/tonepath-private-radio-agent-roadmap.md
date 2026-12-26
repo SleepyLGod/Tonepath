@@ -283,7 +283,7 @@ Keep modules simple and bounded:
 - `scanner.py`: discover local tracks and read metadata.
 - `analysis.py`: extract audio facts and model-derived features.
 - `planner.py`: parse intent and build state-transition phases.
-- `selector.py`: score candidates from evidence, feedback, and applied profile rules.
+- `selector.py`: score candidates from audio and metadata evidence, explicit track reactions, and applied profile rules.
 - `profile.py`: build profile evidence, generate suggestions, and apply profile rules.
 - `memory.py`: append private memory logs, consolidate them into Markdown, and generate profile suggestions.
 - `llm.py`: provider configuration and strict request/response handling.
@@ -308,6 +308,6 @@ The visible reaction layer is now implemented: Like and Dislike are reversible c
 
 Single-rule removal and pending-suggestion dismissal now provide a small preference-control surface without a larger Taste/Profile dashboard. These controls preserve Memory, reactions, feedback, history, and the loaded path; changes are used by the next Request.
 
-Skip adjusts only the loaded path. With history enabled, the feedback remains available for explicit profile learning. Rebuilding keeps the remaining phase slots instead of repeating the full plan. Other feedback scopes remain a separate backlog question. CLAP/hybrid respect Dislike exclusions, but still require measured quality improvement before promotion.
+Skip, too-loud, too-slow, and no-vocals adjust only the loaded path. With history enabled, saved feedback can inform pending suggestions but does not directly penalize tracks in future Requests. Rebuilding keeps the remaining phase slots instead of repeating the full plan. CLAP/hybrid respect Dislike exclusions, but still require measured quality improvement before promotion.
 
 Real listening validation remains open: confirm that fixed Like bonuses help without dominating phase fit, that Dislike recovery is understandable, and that Skip remains meaningfully different from Dislike. A larger dashboard or new retrieval database should follow a demonstrated gap, not just feature availability.

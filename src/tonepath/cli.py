@@ -1476,7 +1476,7 @@ def feedback_too_slow() -> None:
 
 @feedback_app.command("no-vocals")
 def feedback_no_vocals() -> None:
-    """Record a no-vocals preference."""
+    """Record a request for less voice in this session, not a lasting preference."""
 
     record_feedback("no-vocals")
 
@@ -2512,8 +2512,10 @@ def summarize_eval_reasons(reasons: Iterable[str]) -> list[str]:
             labels.append("affect fit")
         elif "sad/dark/tension" in reason:
             labels.append("affect risk")
-        elif "feedback" in reason:
-            labels.append("feedback adjusted")
+        elif reason.startswith("profile rule:"):
+            labels.append("applied preference")
+        elif reason == "you liked this track":
+            labels.append("liked")
         elif "genre" in reason:
             labels.append("genre signal")
         elif "duration is known" in reason:

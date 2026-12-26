@@ -717,7 +717,7 @@ class TonepathStore:
         return int(self.get_app_state(PREFERENCE_GENERATION_KEY) or 0)
 
     def preference_snapshot(self) -> PreferenceSnapshot:
-        """Read rules, reactions and per-track counts at one SQLite read point."""
+        """Read active rules and explicit reactions at one SQLite read point."""
 
         self.conn.execute("SAVEPOINT read_preferences")
         try:
@@ -727,27 +727,9 @@ class TonepathStore:
                 int(row["track_id"]): cast(TrackReaction, row["reaction"])
                 for row in self.conn.execute("SELECT track_id, reaction FROM track_reactions")
             }
-            feedback: dict[int, dict[str, int]] = {}
-            for row in self.conn.execute(
-                "SELECT track_id, type, COUNT(*) AS count FROM feedback "
-                "WHERE track_id IS NOT NULL GROUP BY track_id, type"
-            ):
-                feedback.setdefault(row["track_id"], {})[row["type"]] = row["count"]
         finally:
             self.conn.execute("RELEASE read_preferences")
-        return PreferenceSnapshot(
-            generation, rules, MappingProxyType(reactions),
-            MappingProxyType({key: MappingProxyType(value) for key, value in feedback.items()}),
-        )
-
-    def feedback_counts_for_track(self, track_id: int) -> dict[str, int]:
-        """Return feedback counts for one track."""
-
-        rows = self.conn.execute(
-            "SELECT type, COUNT(*) AS count FROM feedback WHERE track_id = ? GROUP BY type",
-            (track_id,),
-        ).fetchall()
-        return {str(row["type"]): int(row["count"]) for row in rows}
+        return PreferenceSnapshot(generation, rules, MappingProxyType(reactions))
 
     def profile_summary(self) -> dict[str, int]:
         """Return counts of locally stored user data."""

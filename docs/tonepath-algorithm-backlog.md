@@ -4,7 +4,6 @@ This backlog captures recommendation-quality issues that should be evaluated sep
 
 ## Open Questions
 
-- **Contextual feedback scope:** Skip now changes only the loaded path. With history on, saved skips can inform pending suggestions. Other feedback types still have per-track scoring effects. Review those separately before extending session-only semantics.
 - **Intro vs full-track feel:** some tracks start brightly but settle into a calmer overall mood. Current features are mostly whole-track summaries and do not model intro/body changes.
 - **Rhythm vs emotional color:** some songs have usable rhythm but feel gloomy or tense. Selector evidence needs better separation between movement, valence, tension, and darkness.
 - **Sad to gently uplifting:** the path should lift gradually without jumping to loud, vocal-heavy, or dramatic tracks.
@@ -13,6 +12,7 @@ This backlog captures recommendation-quality issues that should be evaluated sep
 
 ## Evaluation Gates
 
+- **Feedback scope:** Skip, too-loud, too-slow, and no-vocals may adjust the loaded path, never the next Request's scores. Keep saved events available for suggestions. Only explicit reactions and applied rules carry over as preferences.
 - **Constraint parity:** selector, CLAP, and hybrid now all exclude current Disliked tracks. Keep exclusions and duplicate handling comparable before interpreting engine deltas.
 - **Safety is not listening quality:** existing checks primarily test stored feature thresholds, metadata, and affect estimates. A passing suite does not independently prove that music feels warm, reassuring, or gently uplifting.
 - **Semantic promotion:** compare the engines on the same eligible tracks and fixed prompts; report safety regressions separately from semantic relevance and phase transitions. Use listening labels to establish improvement before enabling an experimental mode.

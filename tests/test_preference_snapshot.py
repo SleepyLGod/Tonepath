@@ -12,7 +12,8 @@ from tonepath.db import TonepathStore
 from tonepath.history import prepare_replay
 from tonepath.models import SessionPlan, TrackFeatures
 from tonepath.planner import plan_session
-from tonepath.profile import rule_from_suggestion
+from tonepath.profile import build_profile_evidence, deterministic_suggestions, rule_from_suggestion
+from tonepath.selector import score_track
 from tonepath.session import SessionRunner
 from tonepath.tui import TonepathApp
 from tonepath.tui_history import ReplaySessionRunner
@@ -74,7 +75,7 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.ids[10], [c.track.id for c in fresh.queue])
         self.assertIn(self.ids[0], [c.track.id for c in fresh.queue])
 
-    def test_historical_feedback_is_frozen_even_for_explanations(self) -> None:
+    def test_saved_feedback_does_not_change_explanations_or_new_requests(self) -> None:
         runner = SessionRunner(self.store, "focus")
         original = runner.current_explanation()
         for track_id in self.ids[:3]:
@@ -82,7 +83,34 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runner.current_explanation(), original)
         runner.rebuild_future()
         self.assertEqual(runner.queue[1].track.id, self.ids[1])
-        self.assertEqual(SessionRunner(self.store, "focus").current().track.id, self.ids[3])
+        self.assertEqual(SessionRunner(self.store, "focus").queue, runner.queue)
+
+    def test_temporary_adjustments_remain_evidence_not_track_penalties(self) -> None:
+        runner = SessionRunner(self.store, "focus")
+        original = list(runner.queue)
+        first = original[0]
+        other_phase = plan_session("energize").phases[-1]
+        baseline = score_track(self.store, first.track, other_phase)
+        for action in ("too-loud", "too-slow", "no-vocals"):
+            for count in (1, 2):
+                with self.subTest(action=action, count=count):
+                    before = runner.queue[1].phase.target_energy
+                    runner.apply_feedback(action)
+                    self.assertEqual(runner.current(), first)
+                    if action == "too-loud":
+                        self.assertLess(runner.queue[1].phase.target_energy, before)
+                    elif action == "too-slow":
+                        self.assertGreater(runner.queue[1].phase.target_energy, before)
+                    else:
+                        self.assertTrue(all(item.phase.vocal_policy == "avoid" for item in runner.upcoming()))
+                    self.assertEqual(score_track(self.store, first.track, other_phase), baseline)
+                    self.assertEqual(SessionRunner(self.store, "focus").queue, original)
+
+        evidence = build_profile_evidence(self.store)
+        suggestions = deterministic_suggestions(evidence)
+        self.assertEqual({item["rule_type"] for item in suggestions}, {"prefer_lower_loudness", "prefer_lower_vocalness"})
+        self.assertEqual(self.store.list_profile_rules(), [])
+        self.assertEqual(SessionRunner(self.store, "focus").queue, original)
 
     def test_replay_uses_original_queue_then_load_time_preferences(self) -> None:
         original = SessionRunner(self.store, "focus")

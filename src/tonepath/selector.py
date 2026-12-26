@@ -176,12 +176,7 @@ def score_track(
         raise ValueError("Track must be persisted before scoring.")
 
     features = store.get_features(track.id)
-    if preferences is None:
-        feedback = store.feedback_counts_for_track(track.id)
-        reaction = store.get_track_reaction(track.id)
-    else:
-        feedback = preferences.feedback.get(track.id, {})
-        reaction = preferences.reactions.get(track.id)
+    reaction = store.get_track_reaction(track.id) if preferences is None else preferences.reactions.get(track.id)
     score = 0.0
     reasons: list[str] = []
     confidence = "low"
@@ -278,11 +273,6 @@ def score_track(
     if reaction == "liked":
         score += 1.5
         reasons.append("you liked this track")
-    # A skip is session evidence, not a persistent per-track penalty.
-    penalty = feedback.get("too-loud", 0) + 0.5 * feedback.get("too-slow", 0) + feedback.get("no-vocals", 0)
-    if penalty:
-        score -= penalty
-        reasons.append("previous local feedback adjusted the score")
 
     if profile_enabled:
         active_rules = preferences.rules if preferences is not None else profile_rules

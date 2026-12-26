@@ -12,6 +12,7 @@ from typing import Literal
 FeedbackType = Literal["like", "skip", "too-loud", "too-slow", "no-vocals"]
 TrackReaction = Literal["liked", "disliked"]
 TimeMode = Literal["default", "duration", "arrival"]
+# Older History snapshots can still contain the former per-track feedback reason.
 PREFERENCE_REASON_PREFIXES = ("profile rule:", "you liked this track", "previous local feedback")
 EnrichmentTier = Literal["local", "features", "online"]
 
@@ -123,11 +124,10 @@ class PreferenceSnapshot:
     generation: int
     rules: tuple[ProfileRule, ...]
     reactions: Mapping[int, TrackReaction]
-    feedback: Mapping[int, Mapping[str, int]]
 
     def after_reset(self, generation: int) -> PreferenceSnapshot:
         """Discard erased choices without importing newer ones into this path."""
 
         if self.generation == generation:
             return self
-        return PreferenceSnapshot(generation, (), MappingProxyType({}), MappingProxyType({}))
+        return PreferenceSnapshot(generation, (), MappingProxyType({}))
