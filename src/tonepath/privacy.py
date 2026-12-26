@@ -240,6 +240,9 @@ def build_privacy_inventory(store: TonepathStore | None = None) -> PrivacyInvent
         file_count = 0
         file_size = 0
         for root in roots:
+            if home.is_symlink() or root.parent.is_symlink():
+                scan_warnings.append(f"Skipped linked storage: {root}")
+                continue
             count, size, warnings = _safe_tree_stats(root)
             file_count += count
             file_size += size
@@ -458,6 +461,7 @@ def plan_privacy_delete(
     """Build a zero-write deletion preview for the requested personal categories."""
 
     normalized = _normalize_delete_categories(categories)
+    _check_delete_targets(normalized, store)
     inventory = build_privacy_inventory(store)
     report_by_id = {report.id: report for report in inventory.categories}
     will_delete: list[str] = []
@@ -643,6 +647,34 @@ def _safe_tree_stats(root: Path) -> tuple[int, int, list[str]]:
     return file_count, total_size, warnings
 
 
+_OWNED_FILES = {
+    "memory": ("profile.md", "logs/memory-log.jsonl", "logs/memory-log.jsonl.lock"),
+    "profile": ("memory.md", "evidence/*.md"),
+    "cache/memory": ("*/evidence.json",),
+    "cache/profile": ("*/evidence.json", "*/suggestions.json", "*/context.md", "*/codex-result.json"),
+    "cache/audit": ("*/evidence.json", "*/codex-result.json"),
+}
+
+
+def _check_delete_targets(categories: tuple[str, ...], store: TonepathStore | None) -> None:
+    """Reject unsafe targets before opening a writable database or removing any records."""
+
+    home = config.data_dir()
+    database = config.db_path()
+    if home.is_symlink() or database.is_symlink() or (database.exists() and not database.is_file()):
+        raise ValueError("Cannot delete from linked or invalid Tonepath storage.")
+    if store is not None and store.path.resolve() != database.resolve():
+        raise ValueError("The open database does not belong to this Tonepath home.")
+    music_dirs = tuple(path.resolve() for path in config.load_config().expanded_music_dirs())
+    for category in categories:
+        for root in _deletion_roots(home, category):
+            if root.parent.is_symlink() or root.is_symlink():
+                raise ValueError(f"Refusing to delete through a symlink: {root}")
+            target = root.resolve()
+            if any(target.is_relative_to(music) or music.is_relative_to(target) for music in music_dirs):
+                raise ValueError(f"Deletion target overlaps a music directory: {root}")
+
+
 def _inventory_fingerprint(inventory: PrivacyInventory, categories: tuple[str, ...]) -> str:
     reports = {report.id: report for report in inventory.categories}
     payload: dict[str, object] = {
@@ -660,34 +692,39 @@ def _inventory_fingerprint(inventory: PrivacyInventory, categories: tuple[str, .
 
 
 def _tree_fingerprint(root: Path) -> list[dict[str, object]]:
-    if root.is_symlink():
-        stat_result = root.lstat()
-        return [{"root": str(root), "kind": "symlink", "mtime_ns": stat_result.st_mtime_ns}]
+    """Fingerprint only recognized Tonepath files; fail closed on unknown contents."""
+
+    if root.parent.is_symlink() or root.is_symlink():
+        raise ValueError(f"Refusing to delete through a symlink: {root}")
     if not root.exists():
         return [{"root": str(root), "kind": "absent"}]
-    records: list[dict[str, object]] = []
-    if root.is_file():
-        return [_path_fingerprint(root)]
+    if not root.is_dir():
+        raise ValueError(f"Expected a Tonepath directory: {root}")
+    patterns = _OWNED_FILES[root.relative_to(config.data_dir()).as_posix()]
+    records = []
     pending = [root]
     while pending:
         directory = pending.pop()
         records.append(_path_fingerprint(directory))
-        try:
-            with os.scandir(directory) as iterator:
-                entries = sorted(iterator, key=lambda item: item.name)
-        except OSError as exc:
-            records.append({"path": str(directory), "error": str(exc)})
-            continue
-        for entry in entries:
-            path = Path(entry.path)
-            if entry.is_symlink():
-                stat_result = entry.stat(follow_symlinks=False)
-                records.append({"path": str(path), "kind": "symlink", "mtime_ns": stat_result.st_mtime_ns})
-            elif entry.is_dir(follow_symlinks=False):
-                pending.append(path)
-            elif entry.is_file(follow_symlinks=False):
-                records.append(_path_fingerprint(path))
-    return sorted(records, key=lambda record: str(record.get("path") or record.get("root")))
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                relative = path.relative_to(root)
+                if entry.is_symlink():
+                    raise ValueError(f"Refusing to delete a symlink: {path}")
+                if entry.is_dir(follow_symlinks=False):
+                    if len(relative.parts) == 1 and any(
+                        "/" in pattern and relative.match(pattern.split("/")[0]) for pattern in patterns
+                    ):
+                        pending.append(path)
+                        continue
+                elif entry.is_file(follow_symlinks=False) and any(
+                    len(relative.parts) == pattern.count("/") + 1 and relative.match(pattern) for pattern in patterns
+                ):
+                    records.append(_path_fingerprint(path))
+                    continue
+                raise ValueError(f"Unrecognized item in Tonepath storage; move it before deleting: {path}")
+    return sorted(records, key=lambda record: str(record["path"]))
 
 
 def _path_fingerprint(path: Path) -> dict[str, object]:
@@ -751,11 +788,9 @@ def _delete_path_component(category: str, path: Path) -> PrivacyDeleteItemResult
     if not path.exists() and not path.is_symlink():
         return PrivacyDeleteItemResult(category, component, "already_absent", "Path is not present.")
     try:
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        else:
-            shutil.rmtree(path)
-    except OSError as exc:
+        _tree_fingerprint(path)
+        shutil.rmtree(path)
+    except (OSError, ValueError) as exc:
         return PrivacyDeleteItemResult(category, component, "failed", str(exc))
     return PrivacyDeleteItemResult(category, component, "deleted", "Removed from Tonepath active storage.")
 

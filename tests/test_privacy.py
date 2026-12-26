@@ -182,6 +182,48 @@ class PrivacyExportTest(unittest.TestCase):
 
 
 class PrivacyDeleteTest(unittest.TestCase):
+    def test_linked_cache_parent_blocks_profile_delete_before_opening_database(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            home = Path(tmp)
+            outside = home / "unrelated"
+            outside.mkdir()
+            (home / "cache").symlink_to(outside, target_is_directory=True)
+            with patch("tonepath.privacy.shutil.rmtree") as remove:
+                result = CliRunner().invoke(app, ["profile", "delete", "--all"])
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("symlink", result.output)
+                remove.assert_not_called()
+                self.assertFalse((home / "tonepath.db").exists())
+
+    def test_music_overlap_and_nested_links_block_preview(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            home = Path(tmp)
+            make_personal_files(home)
+            (home / "config.toml").write_text(f'music_dirs = ["{home}/memory/music"]\n', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "music directory"):
+                plan_privacy_delete(("memory",))
+            (home / "cache/audit/run/link").symlink_to(home / "missing")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                plan_privacy_delete(("history",))
+
+    def test_unknown_file_in_last_category_aborts_every_delete_before_first_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            home = Path(tmp)
+            store = populated_store(home)
+            try:
+                make_personal_files(home)
+                plan = plan_privacy_delete(ALL_PERSONAL_CATEGORIES, store)
+                (home / "cache/audit/run/song.flac").write_bytes(b"test")
+                with patch("tonepath.privacy._delete_database_category") as delete, patch(
+                    "tonepath.privacy.shutil.rmtree"
+                ) as remove:
+                    with self.assertRaisesRegex(ValueError, "Unrecognized"):
+                        execute_privacy_delete(plan, store)
+                    delete.assert_not_called()
+                    remove.assert_not_called()
+            finally:
+                store.close()
+
     def test_preview_is_zero_write_and_warns_when_memory_rules_remain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

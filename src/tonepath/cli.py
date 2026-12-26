@@ -1656,12 +1656,11 @@ def profile_delete(all_data: Annotated[bool, typer.Option("--all", help="Delete 
     if not all_data:
         console.print("Pass --all to confirm profile deletion.")
         raise typer.Exit(code=1)
-    store = TonepathStore()
     try:
-        plan = plan_privacy_delete(("personalization", "history"), store=store)
-        result = execute_privacy_delete(plan, store=store)
-    finally:
-        store.close()
+        plan = plan_privacy_delete(("personalization", "history"))
+        result = execute_privacy_delete(plan)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     if result.failed:
         console.print(render_delete_result(result))
         raise typer.Exit(code=1)
@@ -1821,7 +1820,7 @@ def privacy_delete_command(
     requested = ALL_PERSONAL_CATEGORIES if all_personal else tuple(categories or ())
     try:
         plan = plan_privacy_delete(requested)
-    except ValueError as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     console.print(render_delete_plan(plan))
     if not confirm:
@@ -1829,7 +1828,7 @@ def privacy_delete_command(
         return
     try:
         result = execute_privacy_delete(plan)
-    except RuntimeError as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     console.print(render_delete_result(result))
     if result.failed:
