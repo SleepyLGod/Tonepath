@@ -43,6 +43,92 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         return json.loads(result.output)
 
+    def repetition(self, *prompts: str) -> dict:
+        result = self.cli.invoke(app, ["eval", "repetition", *prompts, "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output)
+
+    def test_repetition_isolates_likes_and_rules_without_writing(self) -> None:
+        self.store.set_track_reaction(1, "disliked")
+        self.store.set_track_reaction(18, "liked")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET artist = 'Favorite' WHERE id = 17")
+        rule = json.dumps({"rule_type": "prefer_artist", "target": "Favorite", "scope": "soften", "weight": 2})
+        self.store.upsert_profile_rule(ProfileRule(None, "artist", rule, "manual", "high"))
+        before = self.store.path.read_bytes()
+        with patch("tonepath.cli.parse_prompt_with_llm") as parse:
+            report = self.repetition("calm", "focus")
+        parse.assert_not_called()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        for mode, expected in (("baseline", [2, 2]), ("likes_only", [18, 18]),
+                               ("rules_only", [17, 2]), ("personalized", [17, 18])):
+            group = report[mode]
+            self.assertEqual(group["distinct_openers"], len(set(expected)))
+            self.assertEqual([r["queue"][0] for r in group["paths"]], expected)
+            self.assertTrue(all(1 not in r["queue"] for r in group["paths"]))
+        group = report["personalized"]
+        self.assertEqual(group["cross_goal"]["pairs"], 1)
+        self.assertEqual(group["cross_goal"]["same_opener"], 0)
+        self.assertEqual(report["baseline"]["cross_goal"]["same_opener"], 1)
+        self.assertEqual(report["likes_only"]["paths"][0]["close_alternatives"], 0)
+        self.assertEqual(group["paths"][0]["queue"],
+                         [r["track"]["id"] for r in self.report("calm")["queue"]])
+
+    def test_repetition_counts_songs_not_files_and_excludes_conflicts(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET title = 'song-01.mp3' WHERE id = 1")
+            self.store.conn.execute("UPDATE track_features SET vocalness = .95 WHERE track_id = 3")
+            self.store.conn.execute("UPDATE tracks SET duration = NULL WHERE id = 4")
+            # This track wins on mood fit only when an unknown duration is allowed.
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .45 WHERE track_id = 4")
+        group = self.repetition("focus, no vocals", "focus for 12 minutes, no vocals")["personalized"]
+        self.assertEqual(group["all_pairs"]["same_opener"], 0)
+        self.assertAlmostEqual(group["all_pairs"]["mean_overlap"], 5 / 7)
+        self.assertEqual(group["distinct_tracks"], 7)
+        self.assertIsNone(group["cross_goal"]["mean_overlap"])
+        self.assertEqual([r["close_alternatives"] for r in group["paths"]], [15, 14])
+        self.assertEqual([r["outside_queue"] for r in group["paths"]], [10, 9])
+
+    def test_repetition_groups_two_copies_of_one_opener_across_paths(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET title = 'song-01.mp3' WHERE id = 1")
+            # Conflicts with no-vocals, but below the general vocal-heavy threshold.
+            self.store.conn.execute("UPDATE track_features SET vocalness = .7 WHERE track_id = 1")
+        self.store.set_track_reaction(1, "liked")
+        group = self.repetition("energize", "focus, no vocals")["personalized"]
+        self.assertEqual([p["queue"][0] for p in group["paths"]], [1, 2])
+        self.assertEqual(group["distinct_openers"], 1)
+        self.assertEqual(group["cross_goal"]["same_opener"], 1)
+        self.assertEqual(group["all_pairs"]["mean_overlap"], 1.0)
+
+    def test_repetition_uses_actual_first_phase_and_handles_no_paths(self) -> None:
+        group = self.repetition("focus for 1 minute", "focus")["baseline"]
+        self.assertEqual(group["paths"][0]["phase"], "focus")
+        self.assertAlmostEqual(group["all_pairs"]["mean_overlap"], 1 / 6)
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = .95")
+        fallback = self.repetition("focus, no vocals", "sleep")["baseline"]["paths"][0]
+        self.assertTrue(fallback["conflict"])
+        self.assertEqual(fallback["close_alternatives"], 0)
+        for track in self.store.list_tracks():
+            self.store.set_track_reaction(track.id, "disliked")
+        empty = self.repetition()["personalized"]
+        self.assertEqual(len(empty["paths"]), len(load_benchmark_scenarios()))
+        self.assertEqual(empty["distinct_openers"], 0)
+        self.assertIsNone(empty["all_pairs"]["mean_overlap"])
+        self.assertEqual(empty["all_pairs"]["pairs"], 0)
+        self.assertIn("No playable paths", self.cli.invoke(app, ["eval", "repetition"]).output)
+
+    def test_repetition_rejects_incomplete_custom_comparisons(self) -> None:
+        for args in (["calm"], ["focus", "   "]):
+            self.assertEqual(self.cli.invoke(app, ["eval", "repetition", *args]).exit_code, 2)
+        missing = self.store.path.parent / "not-initialized"
+        with patch.dict(os.environ, {"TONEPATH_HOME": str(missing)}):
+            result = self.cli.invoke(app, ["eval", "repetition"])
+            self.assertEqual(result.exit_code, 2)
+            self.assertIn("Cannot read the library", result.output)
+            self.assertFalse(missing.exists())
+
     def test_removed_root_is_excluded_from_playback_and_all_evaluation_engines(self) -> None:
         kept = config.app_home().parent / "kept"
         kept.mkdir()

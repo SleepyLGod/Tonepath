@@ -371,6 +371,21 @@ Look for three things: did Tonepath recognize the extra constraint, did it chang
 
 For each phase the comparison scores the same eligible tracks before earlier picks and duplicate removal. The queue itself uses normal playback selection. Averages count each selected track once, skip missing measurements and show coverage. The range describes available candidates, not a pass threshold. Use `--json` for both full reports and individual changes. This comparison is local only; use it separately from `--suite`, `--compare-preferences` and `--llm`.
 
+**Does every path start the same way?** Compare the built-in requests or supply two or more of your own:
+
+```bash
+uv run tonepath eval repetition
+uv run tonepath eval repetition "sleep, quiet" "calm down" "focus, no vocals" --json
+```
+
+This read-only check builds new paths locally. It doesn't read listening history or measure how often you actually heard a song. Compare Baseline (no Likes or rules), Likes Only, Rules Only and Personalized (both). Disliked tracks stay out in every run.
+
+- **Openers** counts distinct first songs over nonempty paths. **Tracks** counts distinct songs across those paths. **Same start** counts request pairs with the same opener.
+- **Overlap** averages the fraction of shared songs over all distinct songs in each pair of queues, ignoring order. **Across goals** only compares different destinations, so two translations of the same goal won't count against each other there. Empty paths are skipped; no pairs means `n/a`.
+- **Pool** counts distinct songs without known conflicts for the actual opening phase. **Close** excludes the opener and counts others within one point of the best conflict-free score. **New** counts those not already in the queue. This is a score comparison, not a guarantee that a swap would fit the timing or sound right.
+
+Song identity uses the player's title, artist and duration grouping. Each supplied request counts once per occurrence. Use `--json` for the ordered track IDs, opening phase and alternative counts under each preference setting.
+
 `eval suite` runs a small built-in set of product prompts on fixed-size candidate samples and flags likely quality problems such as high vocalness in no-vocals results, high stimulation in focus/decompress phases, or low-evidence top candidates. It is read-only: it does not create sessions, playback rows, feedback, or profile rules.
 
 `eval bakeoff` compares the normal selector against optional experimental engines. CLAP uses deterministic English text probes derived from parsed intent so Chinese prompts are evaluated through the same structured intent layer. The `hybrid` engine keeps the selector as the safety layer and only uses CLAP as a small semantic reranker. Bake-off output is advisory only.

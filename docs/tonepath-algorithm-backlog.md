@@ -7,7 +7,9 @@ Use these questions to investigate a listening problem before tuning the selecto
 1. **E1 complete. Warning noise.** Ordinary scoring adjustments no longer trigger `!`. The same 15 local scenarios retained all 104 queue positions, scores and timings. The 59 intensity warnings became ordinary trade-off notes. This checks the explanation, not how the tracks sound.
 2. **E2 complete. Constraint comparison.** On the same 99-track library, adding “不要压抑” to the calm request changed the parsed label but none of 297 track/phase scores or conflict flags. Adding “不要人声” to the coding request lowered mean estimated vocalness from 0.213 to 0.169. Adding “不要太吵” to the chores request lowered mean loudness from -16.03 to -17.06 dBFS. These observations are not targets.
 3. **E3 complete. Constraint handling.** “不要压抑” now adds `avoid_gloom`, not a goal to become upbeat. On this library, darkness and sadness both reflected the same valence estimate. Use the strongest signal once, not three separate penalties. The calm comparison changed 174 of 297 scores, but the same six songs still won. For 45 minutes of coding without vocals, adding the constraint lowered mean estimated darkness from 0.274 to 0.264, while tension rose from 0.175 to 0.195. Check this trade-off by ear. All 15 built-in full paths kept their order and timing (10 PASS, 5 WARN with preferences); the fixed candidate samples in `eval diagnose --limit 8` passed all 15.
-4. **E4. Repeated openings.** Count distinct openers and overlap across requests. Check how many suitable alternatives exist. Compare with and without preferences, then isolate Likes from rules if the difference matters. Repetition in a small library is not by itself evidence of listener fatigue.
+4. **E4 complete. Repeated openings.** On 15 built-in requests, baseline and rules-only paths had five distinct openers. Likes alone and full preferences reduced this to two, yet mean queue overlap barely changed (28.9% baseline, 28.5% personalized). Even without Likes, one opener won ten times. Across the 85 pairs with different destinations, 39 shared an opener with preferences on, but mean song overlap was only 20.2%.
+
+   The library had 99 files (97 distinct songs). For quiet sleep, 19 songs had no known conflict and the only close alternative already played second. For both wake-up prompts, the pool held 45 songs; a single Like reduced nearby alternatives from 44 to zero. Check narrow low-stimulation pools separately from preference strength. Neither counts nor score gaps prove listener fatigue.
 
 ```bash
 uv run tonepath eval path "我很焦虑，想二十分钟后平静下来" --compare-request "我很焦虑，想二十分钟后平静下来，不要压抑"
@@ -16,6 +18,7 @@ uv run tonepath eval path "我想专注写代码四十五分钟，不要人声" 
 uv run tonepath eval path "我想整理房间，来点有节奏的" --compare-request "我想整理房间，来点有节奏的，不要太吵"
 uv run tonepath eval path "我心情低落" --compare-request "我心情低落，想温暖一点"
 uv run tonepath eval path --suite --compare-preferences --json
+uv run tonepath eval repetition
 ```
 
 ## Open Questions

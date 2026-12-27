@@ -72,7 +72,8 @@ from tonepath.model_runtime import (
 )
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, TrackReaction
 from tonepath.path_evaluation import (
-    compare_requests, comparison_text, evaluate_paths, path_report_text, request_comparison_text,
+    compare_requests, comparison_text, evaluate_paths, evaluate_repetition, path_report_text, repetition_text,
+    request_comparison_text,
 )
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter, PlaybackControlError
@@ -1204,6 +1205,27 @@ def eval_path(
             results = [(report[key] if key else report)["result"] for report in reports]
             label = f"{key.title()}: " if key else ""
             console.print(label + " · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
+
+
+@eval_app.command("repetition")
+def eval_repetition(
+    prompts: Annotated[list[str] | None, typer.Argument(help="Two or more requests. Defaults to the built-in suite.")] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Include per-request queues and opening options.")] = False,
+) -> None:
+    """Compare repeated openers and song overlap with and without Likes and rules."""
+
+    if prompts and (len(prompts) < 2 or any(not p.strip() for p in prompts)):
+        raise typer.BadParameter("Provide at least two non-empty requests or omit them for the built-in suite.")
+    try:
+        with closing(TonepathStore(read_only=True)) as store:
+            store.conn.execute("BEGIN")
+            report = evaluate_repetition(store, prompts or [])
+    except sqlite3.Error as exc:
+        raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
+    if json_output:
+        print_json_payload(report)
+    else:
+        console.print(repetition_text(report), markup=False)
 
 
 @eval_app.command("selection")

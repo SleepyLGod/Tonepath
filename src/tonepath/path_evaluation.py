@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, replace
+from itertools import combinations
 from math import isfinite
 from statistics import fmean
 from typing import Any
@@ -14,14 +15,14 @@ from tonepath.benchmark import (
     no_duplicate_candidates,
 )
 from tonepath.db import TonepathStore
-from tonepath.display import format_length, measure_path, queue_seconds
+from tonepath.display import canonical_track_key, display_label, format_length, measure_path, queue_seconds
 from tonepath.evaluation import (
     annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, profile_reasons, request_intent_payload,
 )
 from tonepath.library import library_scope
-from tonepath.models import PreferenceSnapshot, SessionPlan, Track
+from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track
 from tonepath.planner import plan_session
-from tonepath.selector import empty_path_guidance, score_track, select_path
+from tonepath.selector import TIMING_SCORE_WINDOW, empty_path_guidance, score_track, select_path
 
 
 def _queue_checks(rows: list[dict[str, Any]]) -> list[dict[str, object]]:
@@ -40,6 +41,12 @@ def _queue_checks(rows: list[dict[str, Any]]) -> list[dict[str, object]]:
     return [check_result("queue", status, message, ranks) for (status, message), ranks in findings.items()]
 
 
+def _without_likes(preferences: PreferenceSnapshot) -> PreferenceSnapshot:
+    return replace(preferences, reactions={
+        key: state for key, state in preferences.reactions.items() if state == "disliked"
+    })
+
+
 def evaluate_paths(
     store: TonepathStore, preferences: PreferenceSnapshot, plan: SessionPlan | None, *, parser: str = "local",
     compare_preferences: bool = False,
@@ -48,9 +55,7 @@ def evaluate_paths(
 
     scenarios = load_benchmark_scenarios()
     if compare_preferences:
-        baseline = replace(preferences, rules=(), reactions={
-            key: state for key, state in preferences.reactions.items() if state == "disliked"
-        })
+        baseline = replace(_without_likes(preferences), rules=())
 
     def evaluate(request: SessionPlan, scenario: Scenario | None) -> dict[str, Any]:
         personal = _evaluate_path(store, request, preferences, parser=parser, scenario=scenario)
@@ -149,6 +154,17 @@ def _constraint_evidence(
     return evidence
 
 
+def _eligible_tracks(store: TonepathStore, preferences: PreferenceSnapshot, plan: SessionPlan) -> list[Track]:
+    """Mirror the initial playback pool before phase picks and duplicate removal."""
+
+    tracks, _ = library_scope(store, effective_metadata=True)
+    tracks = [t for t in tracks if t.id is not None and preferences.reactions.get(t.id) != "disliked"]
+    if plan.request.time_mode != "default":
+        measured = [t for t in tracks if t.duration and isfinite(t.duration) and t.duration > 0]
+        return measured or tracks
+    return tracks
+
+
 def compare_requests(
     store: TonepathStore, preferences: PreferenceSnapshot, baseline: SessionPlan, comparison: SessionPlan,
 ) -> dict[str, Any]:
@@ -172,11 +188,7 @@ def compare_requests(
         return {**pair, "effect": "not_isolated"}
 
     # Probe the same pool for every phase, before earlier picks consume tracks.
-    tracks, _ = library_scope(store, effective_metadata=True)
-    tracks = [t for t in tracks if t.id is not None and preferences.reactions.get(t.id) != "disliked"]
-    if baseline.request.time_mode != "default":
-        measured = [t for t in tracks if t.duration and isfinite(t.duration) and t.duration > 0]
-        tracks = measured or tracks
+    tracks = _eligible_tracks(store, preferences, baseline)
     if not tracks:
         return {**pair, "effect": "no_candidates"}
 
@@ -200,6 +212,124 @@ def compare_requests(
         **pair, "scoring": scoring, "evidence": _constraint_evidence(store, tracks, next(iter(changed)), pair),
         "effect": "scoring_changed" if changed_scores else "no_scoring_change",
     }
+
+
+def _opening_choices(
+    store: TonepathStore, preferences: PreferenceSnapshot, plan: SessionPlan, first: CandidateScore,
+    picked: set[tuple[str, str, int]],
+) -> dict[str, Any]:
+    """Count nearby scores for the actual opening phase, not guaranteed time-compatible swaps."""
+
+    scores = {}
+    for track in _eligible_tracks(store, preferences, plan):
+        item = score_track(store, track, first.phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom)
+        if not item.request_conflict:
+            key = canonical_track_key(track)
+            if key not in scores or item.score > scores[key]:
+                scores[key] = item.score
+    cutoff = max(scores.values(), default=0) - TIMING_SCORE_WINDOW
+    close = {key for key, score in scores.items() if score >= cutoff}
+    close.discard(canonical_track_key(first.track))
+    return {
+        "phase": first.phase.label, "opener": display_label(first.track), "conflict": first.request_conflict,
+        "conflict_free": len(scores), "close_alternatives": len(close), "outside_queue": len(close - picked),
+    }
+
+
+def _repetition_group(
+    store: TonepathStore, preferences: PreferenceSnapshot, plans: list[SessionPlan],
+) -> dict[str, Any]:
+    paths = []
+    openings = defaultdict(list)
+    songs = set()
+    selections = []
+    for plan in plans:
+        queue = select_path(store, plan, preferences=preferences)
+        row = {
+            "prompt": plan.request.prompt, "goal": plan.request.target_state,
+            "queue": [item.track.id for item in queue],
+        }
+        paths.append(row)
+        if not queue:
+            continue
+        opener = canonical_track_key(queue[0].track)
+        keys = {canonical_track_key(item.track) for item in queue}
+        row.update(_opening_choices(store, preferences, plan, queue[0], keys))
+        songs.update(keys)
+        openings[opener].append(len(paths) - 1)
+        selections.append((plan.request.target_state, opener, keys))
+
+    def overlap(*, cross_goal: bool) -> dict[str, Any]:
+        pairs = same = 0
+        total = 0.0
+        for (goal, first, left), (other, second, right) in combinations(selections, 2):
+            if cross_goal and goal == other:
+                continue
+            pairs += 1
+            same += first == second
+            total += len(left & right) / len(left | right)
+        return {"pairs": pairs, "same_opener": same, "mean_overlap": total / pairs if pairs else None}
+
+    return {
+        "paths": paths, "nonempty": len(selections), "distinct_tracks": len(songs),
+        "distinct_openers": len(openings),
+        "openers": [
+            {"label": paths[indices[0]]["opener"], "count": len(indices), "path_indices": indices}
+            for indices in sorted(openings.values(), key=len, reverse=True)
+        ],
+        "all_pairs": overlap(cross_goal=False), "cross_goal": overlap(cross_goal=True),
+    }
+
+
+def evaluate_repetition(store: TonepathStore, prompts: list[str]) -> dict[str, Any]:
+    """Measure full local paths with Likes and rules switched independently, retaining Dislikes."""
+
+    if not prompts:
+        prompts = [str(s["prompt"]) for s in load_benchmark_scenarios()]
+    plans = [plan_session(prompt) for prompt in prompts]
+    preferences = store.preference_snapshot()
+    rules_only = _without_likes(preferences)
+    modes = {
+        "baseline": replace(rules_only, rules=()), "likes_only": replace(preferences, rules=()),
+        "rules_only": rules_only, "personalized": preferences,
+    }
+    return {name: _repetition_group(store, prefs, plans) for name, prefs in modes.items()}
+
+
+def repetition_text(report: dict[str, Any]) -> str:
+    """Separate repeated openings, shared songs and the availability of other choices."""
+
+    current = report["personalized"]
+    lines = [f"Repetition · {len(current['paths'])} local requests · Dislikes always excluded"]
+    if not current["nonempty"]:
+        return "\n".join([*lines, "No playable paths. Check the library and Disliked tracks."])
+    lines.append("Mode           Openers   Tracks   Same start   Overlap   Across goals")
+    for mode, group in report.items():
+        label = mode.replace("_", " ").title()
+        ratios = []
+        for key in ("all_pairs", "cross_goal"):
+            value = group[key]["mean_overlap"]
+            ratios.append(f"{value:.1%}" if value is not None else "n/a")
+        pairs = group["all_pairs"]
+        same = f"{pairs['same_opener']}/{pairs['pairs']}" if pairs["pairs"] else "n/a"
+        lines.append(
+            f"{label:14} {group['distinct_openers']:>3}/{group['nonempty']:<5}"
+            f"{group['distinct_tracks']:>6} {same:>12} {ratios[0]:>9} {ratios[1]:>14}"
+        )
+    lines.extend([
+        "\nCurrent openers · pool excludes known conflicts",
+        f"Close = other songs within {TIMING_SCORE_WINDOW:g} point of the best score, before timing.",
+        "New = close songs not already in the queue.",
+    ])
+    for opening in current["openers"]:
+        lines.append(f"\n{opening['count']}x  {opening['label']}")
+        lines.append("Pool  Close  New   Request")
+        for index in opening["path_indices"]:
+            row = current["paths"][index]
+            lines.append(
+                f"{row['conflict_free']:>4} {row['close_alternatives']:>6} {row['outside_queue']:>4}   {row['prompt']}"
+            )
+    return "\n".join(lines)
 
 
 def _evaluate_path(
