@@ -12,7 +12,7 @@ from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.memory import memory_log_path, memory_profile_path
 from tonepath.models import CandidateScore, SessionPhase, Track, TrackFeatures
-from tonepath.playback import MpvAdapter
+from tonepath.playback import MpvAdapter, MpvCommandError
 from tonepath.playback_controller import PlaybackState
 from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
@@ -314,6 +314,8 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.mpv_properties[str(command[1])] = command[2]
                 return None
             if command[0] == "seek":
+                if self.mpv_properties["time-pos"] is None:
+                    raise MpvCommandError("error running command")
                 self.mpv_properties["time-pos"] = float(self.mpv_properties["time-pos"]) + float(command[1])
                 return None
             raise AssertionError(f"Unexpected mpv command: {command}")
@@ -750,6 +752,82 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(store.conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0], 0)
                 store.close()
 
+    async def test_early_seeks_combine_once_when_the_track_is_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            self.mpv_properties["time-pos"] = None
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()) as start:
+                async with app.run_test() as pilot:
+                    # A terminal can deliver play and several arrows in one read.
+                    for key in ("space", "right", "right", "left"):
+                        app.post_message(events.Key(key, " " if key == "space" else None))
+                    await pilot.pause()
+                    app.playback_timer.pause()
+                    queue = list(app.runner.queue)
+                    play_id = app.playback.current_play_id()
+                    self.assertIn("+10s", app.query_one("#event-summary", Static).render().plain)
+                    await pilot.press("space")
+                    self.assertEqual(app.playback_status, "Paused")
+                    self.assertFalse(any(cmd[0] == "seek" for cmd in self.mpv_commands))
+                    self.mpv_properties["time-pos"] = 0.0
+                    for _ in range(2):
+                        app.poll_playback_finished()
+                        await app.workers.wait_for_complete()
+                        await pilot.pause()
+                    seeks = [cmd for cmd in self.mpv_commands if cmd[0] == "seek"]
+                    self.assertEqual(seeks, [["seek", 10.0, "relative+exact"]])
+                    self.assertEqual(app.live_playback_state.position_sec, 10.0)
+                    self.assertEqual(app.playback_status, "Paused")
+                    self.assertEqual(app.playback.current_play_id(), play_id)
+                    self.assertEqual(app.runner.queue, queue)
+                    start.assert_called_once()
+
+    async def test_loading_seek_does_not_follow_a_track_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            self.mpv_properties["time-pos"] = None
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess()]):
+                async with app.run_test() as pilot:
+                    await pilot.press("space", "right")
+                    app.playback_timer.pause()
+                    self.mpv_properties["time-pos"] = 0.0
+                    await pilot.press(">")
+                    app.poll_playback_finished()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+                    self.assertEqual(app.runner.current_index, 1)
+                    self.assertEqual(app.playback_status, "Playing")
+                    self.assertFalse(any(cmd[0] == "seek" for cmd in self.mpv_commands))
+
+    async def test_rejected_seek_is_not_a_broken_playback_connection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()):
+                async with app.run_test() as pilot:
+                    await pilot.press("space")
+                    play_id = app.playback.current_play_id()
+                    with patch.object(app.playback, "seek_relative", side_effect=MpvCommandError("error running command")):
+                        await pilot.press("right")
+                    self.assertIn("Could not seek", app.query_one("#event-summary", Static).render().plain)
+                    self.assertEqual(app.playback_status, "Playing")
+                    self.assertEqual(app.playback.current_play_id(), play_id)
+                    await pilot.press("left")
+                    self.assertEqual(app.live_playback_state.position_sec, 2.0)
+                    with patch.object(app.playback, "seek_relative", side_effect=RuntimeError("IPC disconnected")):
+                        await pilot.press("right")
+                    self.assertEqual(app.playback_status, "Stopped")
+                    self.assertIsNone(app.playback.current_play_id())
+
     async def test_tui_arrow_keys_do_not_control_player_while_prompt_is_focused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
@@ -777,6 +855,11 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         ]
                         self.assertEqual(after_controls, before_controls)
                         self.assertEqual(prompt_input.value, "focus")
+                        await pilot.press("space", "p")
+                        self.assertEqual(prompt_input.value, "foc pus")
+                        await pilot.press("escape", "ctrl+o", "p", "space", "p")
+                        self.assertEqual(app.query_one("#memory-input", TextArea).text, "p p")
+                        self.assertEqual(app.playback_status, "Playing")
                         await pilot.press("ctrl+q")
 
     async def test_denied_background_stop_does_not_lose_control_or_start_another_player(self) -> None:

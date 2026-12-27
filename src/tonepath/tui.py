@@ -30,7 +30,7 @@ from tonepath.memory import (
 )
 from tonepath.model_runtime import model_runtime_status
 from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, TrackReaction
-from tonepath.playback import PlaybackControlError
+from tonepath.playback import MpvCommandError, PlaybackControlError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
 from tonepath.profile import (
@@ -359,8 +359,9 @@ class TonepathApp(App[None]):
     BINDINGS = [
         Binding("/", "focus_prompt", "Prompt", show=False, priority=True),
         Binding("n", "new_prompt", "New", show=False, priority=True),
-        Binding("space", "play", "Play", key_display="Space"),
-        Binding("p", "play", "Play", show=False),
+        # Play and seek must be dispatched in order even in one terminal read.
+        Binding("space", "play", "Play", key_display="Space", priority=True),
+        Binding("p", "play", "Play", show=False, priority=True),
         Binding("left", "seek_backward", "Back 10s", show=False, priority=True),
         Binding("right", "seek_forward", "Forward 10s", show=False, priority=True),
         Binding("up", "volume_up", "Volume up", show=False, priority=True),
@@ -412,6 +413,7 @@ class TonepathApp(App[None]):
         self.playback_timer: Any | None = None
         self.live_playback_state = PlaybackState(False, False, None, None, None)
         self.playback_generation = 0
+        self.pending_seek_sec = 0.0
         self.playback_state_busy = False
         self.playback_poll_failures = 0
         self.reaction_preview_track_id: int | None = None
@@ -556,6 +558,8 @@ class TonepathApp(App[None]):
 
         if self.tool_screen_is_open():
             return action in {"quit", "focus_next", "focus_previous"}
+        if action == "play" and isinstance(self.focused, (Input, TextArea, Button)):
+            return False
         if action in {"focus_prompt", "new_prompt"} and isinstance(self.focused, (Input, TextArea)):
             return False
         if action in {"save_memory", "save_and_learn_memory"}:
@@ -708,8 +712,23 @@ class TonepathApp(App[None]):
         if self.playback is None or self.playback_status not in {"Playing", "Paused"}:
             self.log_event("Start playback before seeking.")
             return
+        # mpv accepts IPC before it has a media timeline. Keep only the net offset.
+        if self.live_playback_state.position_sec is None:
+            self.pending_seek_sec += seconds
+            if self.pending_seek_sec:
+                self.log_event(f"Loading track · seek {self.pending_seek_sec:+g}s when ready.")
+            else:
+                self.log_event("Pending seek cancelled.")
+            return
         try:
             self.playback.seek_relative(seconds)
+        except MpvCommandError as exc:
+            self.log_event(f"Could not seek: {exc.error}.")
+            return
+        except RuntimeError as exc:
+            self.handle_playback_control_error(exc)
+            return
+        try:
             self.live_playback_state = self.playback.state()
         except RuntimeError as exc:
             self.handle_playback_control_error(exc)
@@ -788,6 +807,7 @@ class TonepathApp(App[None]):
     def action_stop_playback(self) -> None:
         """Stop active playback without exiting the TUI."""
 
+        self.pending_seek_sec = 0.0
         if self.playback is None:
             self.log_event("No playback controller.")
             return
@@ -1609,6 +1629,7 @@ class TonepathApp(App[None]):
                 screen.set_preview_status(None, f"Preview failed: {exc}")
             return
         self.reaction_preview_track_id = message.track_id
+        self.pending_seek_sec = 0.0
         self.playback_generation += 1
         self.playback_poll_failures = 0
         self.playback_status = "Playing"
@@ -1872,6 +1893,7 @@ class TonepathApp(App[None]):
     def start_current_playback(self, mark_previous_skipped: bool = False) -> None:
         """Start playback for the current candidate if one exists."""
 
+        self.pending_seek_sec = 0.0
         if self.runner is None or self.playback is None:
             return
         candidate = self.runner.current()
@@ -1983,6 +2005,9 @@ class TonepathApp(App[None]):
             self.playback_poll_failures = 0
             self.live_playback_state = result.state
             self.playback_status = "Paused" if result.state.paused else "Playing"
+            if self.pending_seek_sec and result.state.position_sec is not None:
+                seconds, self.pending_seek_sec = self.pending_seek_sec, 0.0
+                self.seek_playback(seconds)
             if self.playback_status == "Playing":
                 self.pulse_tick += 1
             self.refresh_playback_surfaces()
