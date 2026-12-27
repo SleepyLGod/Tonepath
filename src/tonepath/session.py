@@ -33,6 +33,7 @@ class SessionRunner:
         *,
         preferences: PreferenceSnapshot | None = None,
         initial_queue: tuple[CandidateScore, ...] | None = None,
+        save_history: bool = True,
     ) -> None:
         self.store = store
         self.prompt = prompt
@@ -42,7 +43,7 @@ class SessionRunner:
             store.preference_snapshot() if preferences is None
             else preferences.after_reset(store.preference_generation())
         )
-        self.session_id = store.save_session(self.base_plan)
+        self.session_id = store.save_session(self.base_plan) if save_history else None
         self.current_index = 0
         self.energy_delta = 0.0
         self.force_no_vocals = self.base_plan.request.no_vocals

@@ -249,4 +249,9 @@ Engineering rules:
 1. **F1 complete: Calibrate Likes.** A Like can tip a close score without overriding a full point of stage fit. Existing saved paths keep their original order and explanations.
 2. **F2 complete: Preserve short transitions.** Keep the opening and total duration. Use an already selected song for a missed middle stage only when it fits and leaves time for the destination.
 
+**Phase G: Feedback effectiveness**
+
+1. **G1 complete: Measure adjustments.** `eval feedback` compares the next song, next three and remaining queue after one player adjustment. Check direction, new conflicts and timing independently.
+2. **Next: Investigate reversed adjustments and timing drift separately.** Preserve the original listening constraints and distinguish duration from arrival. Only describe improvements in the player when supported by the result.
+
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

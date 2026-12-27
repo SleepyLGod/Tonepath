@@ -48,6 +48,107 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         return json.loads(result.output)
 
+    def feedback(self, *args: str) -> list[dict]:
+        result = self.cli.invoke(app, ["eval", "feedback", *args, "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        return json.loads(result.output)
+
+    def test_feedback_replays_independent_player_actions_without_writes(self) -> None:
+        prompt = "focus for 15 minutes"
+        self.store.set_track_reaction(1, "disliked")
+        self.store.set_track_reaction(3, "liked")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy=.25, vocalness=.6 WHERE track_id > 8")
+        before = self.store.path.read_bytes()
+        with patch("tonepath.cli.parse_prompt_with_llm") as parse:
+            reports = self.feedback(prompt)
+        parse.assert_not_called()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        actions = {"quieter": "too-loud", "more-energy": "too-slow", "no-vocals": "no-vocals"}
+        self.assertEqual([r["action"] for r in reports], list(actions))
+        for report in reports:
+            runner = SessionRunner(self.store, prompt)
+            self.assertEqual(report["before"]["queue"], [c.track.id for c in runner.queue])
+            runner.apply_feedback(actions[report["action"]])
+            self.assertEqual(report["after"]["queue"], [c.track.id for c in runner.queue])
+            self.assertNotIn(1, report["after"]["queue"])
+            self.assertEqual(report["after"]["timing"]["queue_sec"], sum(c.track.duration for c in runner.queue))
+        self.assertEqual(reports[0]["remaining"]["direction"], "intended")
+
+    def test_feedback_does_not_claim_change_without_evidence(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy=NULL")
+        report, = self.feedback("focus", "--action", "quieter")
+        self.assertEqual(report["next"]["direction"], "unknown")
+        self.assertEqual(report["remaining"]["direction"], "unknown")
+        self.assertIsNone(report["error_change_sec"])
+        self.assertEqual(self.feedback("focus, no vocals", "--action", "no-vocals")[0]["status"], "already_requested")
+        self.assertEqual(self.feedback("focus for 1 minute")[0]["status"], "no_upcoming")
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM tracks")
+        self.assertEqual(self.feedback("focus")[0]["status"], "empty_path")
+
+    def test_feedback_reports_a_shorter_but_less_energetic_next_track(self) -> None:
+        # Inject a regression without requiring future selectors to make that mistake.
+        prompt = "focus for 12 minutes"
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration=83 WHERE id=18")
+            self.store.conn.execute("UPDATE track_features SET energy=.1 WHERE track_id=18")
+        queue = select_path(self.store, plan_session(prompt), excluded_track_ids={18})
+        quieter = score_track(self.store, self.store.get_track(18), queue[1].phase)
+        with patch("tonepath.feedback_evaluation.select_path", return_value=queue), patch(
+            "tonepath.session.select_path", return_value=[quieter, *queue[2:]]
+        ):
+            report, = self.feedback(prompt, "--action", "more-energy")
+        self.assertTrue(report["next_changed"])
+        self.assertEqual(report["next"], {"before": .4, "after": .1, "direction": "opposite"})
+        self.assertEqual(report["remaining"]["direction"], "opposite")
+        self.assertEqual(report["error_change_sec"], 37)
+
+    def test_feedback_compares_arrival_not_total_and_excludes_current(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness=.8")
+        report, = self.feedback("focus in 10 minutes", "--action", "no-vocals")
+        before = report["before"]["timing"]
+        self.assertEqual(before["difference_sec"], before["arrival_sec"] - 600)
+        self.assertNotEqual(before["arrival_sec"], before["queue_sec"])
+        self.assertEqual(report["error_change_sec"], 0)
+        self.assertEqual(report["remaining"]["direction"], "unchanged")
+        self.assertNotIn(report["before"]["queue"][0], report["after"]["conflicts"])
+        self.assertTrue(report["new_conflicts"])
+        self.assertFalse(report["new_original_conflicts"])
+
+    def test_feedback_rechecks_the_original_low_stimulation_guard(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET title='March' WHERE id=18")
+            self.store.conn.execute("UPDATE track_features SET energy=.52 WHERE track_id=18")
+        prompt = "focus, low stimulation"
+        queue = select_path(self.store, plan_session(prompt), excluded_track_ids={18})
+        lifted = replace(queue[-1].phase, target_energy=.52)
+        risky = score_track(self.store, self.store.get_track(18), lifted)
+        with patch("tonepath.feedback_evaluation.select_path", return_value=queue), patch(
+            "tonepath.session.select_path", return_value=[*queue[1:-1], risky]
+        ):
+            report, = self.feedback(prompt, "--action", "more-energy")
+        self.assertIn(18, report["after"]["queue"])
+        self.assertNotIn(18, report["after"]["conflicts"])
+        self.assertIn(18, report["new_original_conflicts"])
+
+    def test_feedback_suite_and_arguments(self) -> None:
+        results = self.feedback("--suite", "--action", "more-energy")
+        self.assertEqual(len(results), len(load_benchmark_scenarios()))
+        for args in ([], [" "], ["focus", "--suite"], ["focus", "--action", "like"]):
+            self.assertEqual(self.cli.invoke(app, ["eval", "feedback", *args]).exit_code, 2)
+        text = self.cli.invoke(app, ["eval", "feedback", "focus", "--action", "quieter"])
+        self.assertEqual(text.exit_code, 0, text.output)
+        self.assertIn("Next 3", text.output)
+        self.assertIn("Remaining", text.output)
+        missing = self.store.path.parent / "missing"
+        with patch.dict(os.environ, {"TONEPATH_HOME": str(missing)}):
+            error = self.cli.invoke(app, ["eval", "feedback", "focus"])
+            self.assertEqual(error.exit_code, 2)
+            self.assertFalse(missing.exists())
+
     def test_repetition_isolates_likes_and_rules_without_writing(self) -> None:
         self.store.set_track_reaction(1, "disliked")
         self.store.set_track_reaction(18, "liked")

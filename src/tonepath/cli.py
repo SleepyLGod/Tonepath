@@ -42,6 +42,7 @@ from tonepath.evaluation import (
     run_codex_audit,
 )
 from tonepath.explanation import explain_candidate
+from tonepath.feedback_evaluation import FEEDBACK_ACTIONS, evaluate_feedback, feedback_text
 from tonepath.history import (
     create_replay_session,
     export_history_bundle,
@@ -1205,6 +1206,33 @@ def eval_path(
             results = [(report[key] if key else report)["result"] for report in reports]
             label = f"{key.title()}: " if key else ""
             console.print(label + " · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
+
+
+@eval_app.command("feedback")
+def eval_feedback(
+    prompt: Annotated[str | None, typer.Argument(help="Listening request to evaluate locally.")] = None,
+    suite: Annotated[bool, typer.Option("--suite", help="Evaluate all built-in requests.")] = False,
+    action: Annotated[str | None, typer.Option(
+        "--action", help="quieter, more-energy or no-vocals. Default: try each independently.",
+    )] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="Include queue IDs, timing and evidence.")] = False,
+) -> None:
+    """Compare upcoming tracks after one adjustment on track 1, without saving or playing."""
+
+    if (prompt is not None and not prompt.strip()) or suite == (prompt is not None):
+        raise typer.BadParameter("Provide one non-empty prompt or --suite, not both.")
+    if action is not None and action not in FEEDBACK_ACTIONS:
+        raise typer.BadParameter("Choose --action " + ", ".join(FEEDBACK_ACTIONS))
+    try:
+        with closing(TonepathStore(read_only=True)) as store:
+            store.conn.execute("BEGIN")
+            reports = evaluate_feedback(store, prompt, action)
+    except sqlite3.Error as exc:
+        raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
+    if json_output:
+        print_json_payload(reports)
+    else:
+        console.print(feedback_text(reports, compact=suite), markup=False)
 
 
 @eval_app.command("repetition")

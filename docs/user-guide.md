@@ -373,6 +373,20 @@ Look for three things: did Tonepath recognize the extra constraint, did it chang
 
 For each phase the comparison scores the same eligible tracks before earlier picks and duplicate removal. The queue itself uses normal playback selection. Averages count each selected track once, skip missing measurements and show coverage. The range describes available candidates, not a pass threshold. Use `--json` for both full reports and individual changes. This comparison is local only; use it separately from `--suite`, `--compare-preferences` and `--llm`.
 
+**What happens when I adjust a path?** Compare one player action on the first song or try all three independently:
+
+```bash
+uv run tonepath eval feedback "focus for 45 minutes, no vocals" --action quieter
+uv run tonepath eval feedback --suite
+uv run tonepath eval feedback --suite --json
+```
+
+Each action starts from the same queue and preferences. This local check does not play music, contact AI or save anything. `quieter` (+) looks for lower estimated energy, `more-energy` (-) for higher energy and `no-vocals` (v) for lower estimated vocalness. Requests already avoiding vocals are marked separately for v.
+
+Compare the next song, up to three upcoming songs and all remaining songs. Each song counts once, excluding the current one. Missing measurements make that comparison unknown. Direction compares means rounded to four decimals, not perceived loudness or a listening verdict.
+
+Timing includes the current song. Target error compares the absolute distance from the requested total duration or arrival time. New conflicts identify tracks newly flagged under the adjusted or original phase targets. Use `--json` for a list of comparisons with track IDs, upcoming features and timing.
+
 **Does every path start the same way?** Compare the built-in requests or supply two or more of your own:
 
 ```bash
