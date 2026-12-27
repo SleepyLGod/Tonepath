@@ -240,7 +240,8 @@ Engineering rules:
 **Check recommendation trust (Phase E)** before adding models or new interfaces:
 
 1. **E1 complete: Explain trade-offs accurately.** Up Next, Why and `explain current` distinguish ordinary adjustments, uncertain vocals and request conflicts without changing scores or order.
-2. **E2: Check explicit constraints.** Compare otherwise identical requests with and without “不要压抑” (avoid a gloomy mood). Staying calm is not the same goal as becoming upbeat.
-3. **E3: Measure repetition.** Compare opening tracks, queue overlap and viable alternatives before changing ranking or introducing randomness.
+2. **E2 complete: Check explicit constraints.** `eval path --compare-request` separates parsed constraints, scoring changes and queue changes on the same local library.
+3. **E3: Honor explicit constraints.** Investigate “不要压抑” (avoid a gloomy mood) without changing a calm destination into an upbeat one.
+4. **E4: Measure repetition.** Compare opening tracks, queue overlap and viable alternatives before changing ranking or introducing randomness.
 
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

@@ -358,6 +358,16 @@ uv run tonepath eval rerank "我现在很烦，想半小时后进入写代码状
 
 Even in Smart mode, evaluation parses locally by default. To evaluate a single request with your configured Smart provider, use `uv run tonepath eval path "focus in 20 minutes" --llm --confirm`. This requires AI Assist consent and a provider key. Only the request goes to the intent parser; provider errors stop the evaluation. `eval path --suite` always runs locally and applies the built-in checks to complete paths.
 
+**Did an extra request make a difference?** Compare two full prompts with the same library and preferences:
+
+```bash
+uv run tonepath eval path "focus for 45 minutes" --compare-request "focus for 45 minutes, no vocals"
+```
+
+Look for three things: did Tonepath recognize the extra constraint, did it change scores or conflict flags, and did the actual queue change? The same songs can still win. A uniform score shift alone doesn't change the order. If the starting state, destination or timing changes, or the parser finds no single constraint difference, the report says `Not isolated` instead of attributing the changes to one phrase.
+
+For each phase the comparison scores the same eligible tracks before earlier picks and duplicate removal. The queue itself uses normal playback selection. Averages count each selected track once, skip missing measurements and show coverage. The range describes available candidates, not a pass threshold. Use `--json` for both full reports and individual changes. This comparison is local only; use it separately from `--suite`, `--compare-preferences` and `--llm`.
+
 `eval suite` runs a small built-in set of product prompts on fixed-size candidate samples and flags likely quality problems such as high vocalness in no-vocals results, high stimulation in focus/decompress phases, or low-evidence top candidates. It is read-only: it does not create sessions, playback rows, feedback, or profile rules.
 
 `eval bakeoff` compares the normal selector against optional experimental engines. CLAP uses deterministic English text probes derived from parsed intent so Chinese prompts are evaluated through the same structured intent layer. The `hybrid` engine keeps the selector as the safety layer and only uses CLAP as a small semantic reranker. Bake-off output is advisory only.

@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from tests.test_reactions import add_track
 from tonepath import config
+from tonepath.affect import affect_enrichment_records
 from tonepath.benchmark import load_benchmark_scenarios
 from tonepath.cli import app
 from tonepath.db import TonepathStore
@@ -172,6 +173,108 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertIn("max_stimulation_top_k", [c["type"] for c in reports[0]["checks"]])
         self.assertEqual(self.report(scenarios[0]["prompt"]), reports[0])
         self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_compare_request_distinguishes_recognition_from_scoring(self) -> None:
+        for track_id, darkness in ((1, .1), (2, .35)):
+            for record in affect_enrichment_records(track_id, {"darkness": darkness}):
+                self.store.upsert_enrichment(record)
+        original = "我很焦虑，想二十分钟后平静下来"
+        modified = original + "，不要压抑"
+        before = self.store.path.read_bytes()
+        pair = self.report(original, "--compare-request", modified)
+        self.assertEqual(pair["baseline"], self.report(original))
+        self.assertEqual(pair["comparison"], self.report(modified))
+        self.assertEqual(pair["added"], ["gentle_uplift"])
+        self.assertEqual(pair["effect"], "no_scoring_change")
+        self.assertFalse(pair["phases_changed"])
+        self.assertEqual(pair["changes"], [])
+        self.assertEqual(pair["evidence"]["darkness"]["range"], [.1, .35])
+        self.assertEqual(pair["evidence"]["tension"]["baseline"], {"count": 0, "mean": None})
+        text = self.cli.invoke(app, ["eval", "path", original, "--compare-request", modified])
+        self.assertEqual(text.exit_code, 0, text.output)
+        self.assertIn("No scoring change", text.output)
+        self.assertIn("Same tracks", text.output)
+        self.assertIn("unknown", text.output)
+        self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_compare_request_scores_alternatives_even_if_queue_is_unchanged(self) -> None:
+        self.store.set_track_reaction(1, "disliked")
+        self.store.set_track_reaction(2, "liked")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = NULL")
+            self.store.conn.execute("UPDATE track_features SET vocalness = .7 WHERE track_id = 18")
+        pair = self.report("focus", "--compare-request", "focus, no vocals")
+        self.assertEqual(pair["effect"], "scoring_changed")
+        self.assertEqual(pair["changes"], [])
+        self.assertTrue(pair["phases_changed"])
+        for phase in pair["scoring"]:
+            self.assertEqual(phase["compared"], 17)
+            self.assertEqual(phase["scores_changed"], 1)
+            self.assertEqual(phase["conflicts_changed"], 1)
+        for side in ("baseline", "comparison"):
+            ids = [row["track"]["id"] for row in pair[side]["queue"]]
+            self.assertNotIn(1, ids)
+            self.assertNotIn(18, ids)
+            self.assertIn(2, ids)
+        self.assertIsNone(pair["evidence"]["vocalness"]["comparison"]["mean"])
+
+    def test_compare_request_shows_direction_and_queue_changes(self) -> None:
+        self.store.set_track_reaction(1, "liked")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = .9 WHERE track_id = 1")
+        pair = self.report("focus", "--compare-request", "focus, no vocals")
+        self.assertTrue(any(c["track_id"] == 1 and c["after"] is None for c in pair["changes"]))
+        # The high-vocal track already conflicted with the first two low-energy phases.
+        self.assertEqual([p["conflicts_changed"] for p in pair["scoring"]], [0, 0, 1])
+        vocals = pair["evidence"]["vocalness"]
+        self.assertLess(vocals["comparison"]["mean"], vocals["baseline"]["mean"])
+        reverse = self.report("focus, no vocals", "--compare-request", "focus")
+        self.assertEqual(reverse["removed"], ["avoid_vocals"])
+        self.assertEqual(reverse["evidence"]["vocalness"]["comparison"], vocals["baseline"])
+
+    def test_compare_request_uniform_bonus_is_not_a_queue_change(self) -> None:
+        pair = self.report("focus", "--compare-request", "focus, no vocals")
+        self.assertTrue(all(row["uniform_shift"] for row in pair["scoring"]))
+        self.assertEqual(pair["changes"], [])
+        self.assertEqual(pair["evidence"]["vocalness"]["range"], [.1, .1])
+
+    def test_compare_request_uses_timed_pool_and_reports_partial_evidence(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = NULL WHERE id = 18")
+            self.store.conn.execute("UPDATE track_features SET energy = .99 WHERE track_id = 18")
+            self.store.conn.execute("UPDATE track_features SET bpm = NULL WHERE track_id = 1")
+        pair = self.report("focus for 10 minutes", "--compare-request", "quiet focus for 10 minutes")
+        self.assertEqual(pair["added"], ["low_stimulation"])
+        self.assertEqual(pair["scoring"][0]["compared"], 17)
+        self.assertEqual(pair["evidence"]["energy"]["range"], [.4, .4])
+        self.assertEqual(pair["evidence"]["bpm"]["known_candidates"], 16)
+        self.assertEqual(pair["evidence"]["bpm"]["baseline"]["mean"], 90)
+
+    def test_compare_request_does_not_attribute_uncontrolled_or_empty_pairs(self) -> None:
+        for original, modified in (
+            ("我心情低落", "我心情低落，想温暖一点"),
+            ("focus in 20 minutes", "focus for 20 minutes, no vocals"),
+            ("focus", "focus, no vocals, quiet"),
+            ("focus", "focus please"),
+        ):
+            with self.subTest(modified=modified):
+                pair = self.report(original, "--compare-request", modified)
+                self.assertEqual(pair["effect"], "not_isolated")
+                self.assertFalse(pair["scoring"])
+        for track in self.store.list_tracks():
+            self.store.set_track_reaction(track.id, "disliked")
+        empty = self.report("focus", "--compare-request", "focus, quiet")
+        self.assertEqual(empty["effect"], "no_candidates")
+        self.assertEqual(empty["comparison"]["result"], "FAIL")
+
+    def test_compare_request_requires_two_local_prompts(self) -> None:
+        with patch("tonepath.cli.parse_prompt_with_llm") as parse:
+            for args in (["--suite"], ["focus", "--llm", "--confirm"], ["focus", "--compare-preferences"]):
+                result = self.cli.invoke(app, ["eval", "path", *args, "--compare-request", "quiet focus"])
+                self.assertEqual(result.exit_code, 2, result.output)
+            result = self.cli.invoke(app, ["eval", "path", "focus", "--compare-request", " "])
+            self.assertEqual(result.exit_code, 2)
+            parse.assert_not_called()
 
     def test_compare_preferences_is_read_only_and_preserves_dislikes(self) -> None:
         self.store.set_track_reaction(1, "disliked")

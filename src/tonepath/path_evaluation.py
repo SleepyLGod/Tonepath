@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import asdict, replace
+from math import isfinite
+from statistics import fmean
 from typing import Any
 
+from tonepath.affect import AFFECT_FIELDS, affect_profile_from_enrichment
 from tonepath.benchmark import (
     Scenario, aggregate_result, check_result, evaluate_benchmark_scenario, load_benchmark_scenarios,
     no_duplicate_candidates,
@@ -15,9 +18,10 @@ from tonepath.display import format_length, measure_path, queue_seconds
 from tonepath.evaluation import (
     annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, profile_reasons, request_intent_payload,
 )
-from tonepath.models import PreferenceSnapshot, SessionPlan
+from tonepath.library import library_scope
+from tonepath.models import PreferenceSnapshot, SessionPlan, Track
 from tonepath.planner import plan_session
-from tonepath.selector import empty_path_guidance, select_path
+from tonepath.selector import empty_path_guidance, score_track, select_path
 
 
 def _queue_checks(rows: list[dict[str, Any]]) -> list[dict[str, object]]:
@@ -77,24 +81,123 @@ def _risks(report: dict[str, Any]) -> dict[tuple, dict[str, Any]]:
     return risks
 
 
-def _compare_paths(baseline: dict[str, Any], personalized: dict[str, Any]) -> dict[str, Any]:
+def _queue_changes(baseline: dict[str, Any], comparison: dict[str, Any]) -> list[dict[str, Any]]:
     def positions(report: dict[str, Any]) -> dict[int, dict[str, Any]]:
         return {row["track"]["id"]: {"rank": rank, "phase": row["phase"]}
                 for rank, row in enumerate(report["queue"], 1)}
 
-    before, after = positions(baseline), positions(personalized)
+    before, after = positions(baseline), positions(comparison)
     labels = {row["track"]["id"]: row["track"]["display_label"]
-              for report in (baseline, personalized) for row in report["queue"]}
+              for report in (baseline, comparison) for row in report["queue"]}
+    return [
+        {"track_id": tid, "display_label": label, "before": before.get(tid), "after": after.get(tid)}
+        for tid, label in labels.items() if before.get(tid) != after.get(tid)
+    ]
+
+
+def _compare_paths(baseline: dict[str, Any], personalized: dict[str, Any]) -> dict[str, Any]:
     old, new = _risks(baseline), _risks(personalized)
     return {
         "baseline": baseline,
         "personalized": personalized,
-        "changes": [
-            {"track_id": tid, "display_label": label, "before": before.get(tid), "after": after.get(tid)}
-            for tid, label in labels.items() if before.get(tid) != after.get(tid)
-        ],
+        "changes": _queue_changes(baseline, personalized),
         "new_risks": [risk for key, risk in new.items() if key not in old],
         "removed_risks": [risk for key, risk in old.items() if key not in new],
+    }
+
+
+_CONSTRAINT_AXES = {
+    "avoid_vocals": ("vocalness",),
+    "low_stimulation": ("energy", "loudness", "bpm"),
+    "gentle_uplift": ("darkness", "tension", "warmth", "valence"),
+}
+
+
+def _constraint_evidence(
+    store: TonepathStore, tracks: list[Track], constraint: str, pair: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare track means with the available range, never filling missing estimates with zero."""
+
+    axes = _CONSTRAINT_AXES.get(constraint, ())
+    if not axes:
+        return {}
+    values: dict[str, dict[int, float]] = {axis: {} for axis in axes}
+    needs_affect = any(axis in AFFECT_FIELDS for axis in axes)
+    for track in tracks:
+        if track.id is None:
+            continue
+        features = store.get_features(track.id)
+        affect = affect_profile_from_enrichment(store.list_enrichment(track.id)) if needs_affect else {}
+        for axis in axes:
+            field = "valence_estimate" if axis == "valence" else axis
+            value = affect.get(axis) if axis in AFFECT_FIELDS else getattr(features, field, None)
+            if value is not None and isfinite(value):
+                values[axis][track.id] = value
+
+    evidence = {}
+    for axis, known in values.items():
+        stats: dict[str, Any] = {
+            "range": [min(known.values()), max(known.values())] if known else None,
+            "known_candidates": len(known),
+        }
+        for key in ("baseline", "comparison"):
+            ids = [row["track"]["id"] for row in pair[key]["queue"]]
+            sample = [known[i] for i in ids if i in known]
+            stats[key] = {"count": len(sample), "mean": fmean(sample) if sample else None}
+        evidence[axis] = stats
+    return evidence
+
+
+def compare_requests(
+    store: TonepathStore, preferences: PreferenceSnapshot, baseline: SessionPlan, comparison: SessionPlan,
+) -> dict[str, Any]:
+    """Compare two local paths, isolating a single parsed constraint when possible."""
+
+    preferences = preferences.after_reset(store.preference_generation())
+    left, right = (evaluate_paths(store, preferences, plan)[0] for plan in (baseline, comparison))
+    before, after = (set(report["intent"]["constraints"]) for report in (left, right))
+    changed = before ^ after
+    context = [
+        field for field in ("source_state", "target_state", "duration_sec", "time_mode")
+        if getattr(baseline.request, field) != getattr(comparison.request, field)
+    ]
+    pair = {
+        "baseline": left, "comparison": right, "changes": _queue_changes(left, right),
+        "added": sorted(after - before), "removed": sorted(before - after),
+        "context_changed": context, "phases_changed": baseline.phases != comparison.phases,
+        "scoring": [], "evidence": {},
+    }
+    if context or len(changed) != 1:
+        return {**pair, "effect": "not_isolated"}
+
+    # Probe the same pool for every phase, before earlier picks consume tracks.
+    tracks, _ = library_scope(store, effective_metadata=True)
+    tracks = [t for t in tracks if t.id is not None and preferences.reactions.get(t.id) != "disliked"]
+    if baseline.request.time_mode != "default":
+        measured = [t for t in tracks if t.duration and isfinite(t.duration) and t.duration > 0]
+        tracks = measured or tracks
+    if not tracks:
+        return {**pair, "effect": "no_candidates"}
+
+    scoring = []
+    for a, b in zip(baseline.phases, comparison.phases, strict=True):
+        deltas = []
+        conflicts_changed = 0
+        for track in tracks:
+            old = score_track(store, track, a, preferences=preferences)
+            new = score_track(store, track, b, preferences=preferences)
+            deltas.append(round(new.score - old.score, 10))
+            conflicts_changed += old.request_conflict != new.request_conflict
+        scoring.append({
+            "phase": a.label, "compared": len(tracks),
+            "scores_changed": sum(d != 0 for d in deltas), "conflicts_changed": conflicts_changed,
+            "uniform_shift": deltas[0] != 0 and all(delta == deltas[0] for delta in deltas),
+        })
+
+    changed_scores = any(row["scores_changed"] or row["conflicts_changed"] for row in scoring)
+    return {
+        **pair, "scoring": scoring, "evidence": _constraint_evidence(store, tracks, next(iter(changed)), pair),
+        "effect": "scoring_changed" if changed_scores else "no_scoring_change",
     }
 
 
@@ -199,6 +302,52 @@ def path_report_text(report: dict[str, Any], *, compact: bool = False) -> str:
             ranks = ", ".join(map(str, check["affected_ranks"]))
             suffix = f" (tracks {ranks})" if ranks else ""
             lines.append(f"  {check['status'].upper()}: {check['message']}{suffix}")
+    return "\n".join(lines)
+
+
+def request_comparison_text(pair: dict[str, Any]) -> str:
+    """Show recognition, candidate scoring and playback outcomes separately."""
+
+    lines = ["Request comparison · local · same preferences"]
+    for key in ("baseline", "comparison"):
+        report = pair[key]
+        lines.append(f"{key.title()}: {report['prompt']}")
+        lines.append(f"  {report['intent']['target_state']} · {len(report['queue'])} tracks · {report['timing_summary']}")
+    delta = [f"+{name}" for name in pair["added"]] + [f"-{name}" for name in pair["removed"]]
+    lines.append("Parsed constraints: " + (", ".join(delta) or "no change"))
+    if pair["context_changed"]:
+        lines.append("Also changed: " + ", ".join(pair["context_changed"]))
+    lines.append("Phase plan: " + ("changed" if pair["phases_changed"] else "unchanged"))
+    if pair["effect"] == "not_isolated":
+        lines.append("Not isolated: change one constraint and keep the same goal, starting state and timing.")
+    elif pair["effect"] == "no_scoring_change":
+        lines.append(f"No scoring change across {pair['scoring'][0]['compared']} tracks and {len(pair['scoring'])} phases.")
+    else:
+        for row in pair["scoring"]:
+            uniform = " (same shift)" if row["uniform_shift"] else ""
+            lines.append(f"{row['phase']}: {row['scores_changed']}/{row['compared']} scores changed{uniform}, "
+                         f"{row['conflicts_changed']} conflicts changed.")
+    if not pair["baseline"]["queue"] and not pair["comparison"]["queue"]:
+        lines.append("No candidates to compare.")
+        lines.append(pair["baseline"]["checks"][0]["message"])
+    elif pair["changes"]:
+        added = sum(c["before"] is None for c in pair["changes"])
+        removed = sum(c["after"] is None for c in pair["changes"])
+        moved = len(pair["changes"]) - added - removed
+        lines.append(f"Queue: {added} added, {removed} removed, {moved} moved. See --json for details.")
+    else:
+        lines.append("Same tracks, order and phases.")
+    if pair["evidence"]:
+        lines.append("Queue averages (known/total) · candidate range")
+        for axis, stats in pair["evidence"].items():
+            means = []
+            for key in ("baseline", "comparison"):
+                mean = stats[key]["mean"]
+                coverage = f"{stats[key]['count']}/{len(pair[key]['queue'])}"
+                means.append(f"{mean:.3f} ({coverage})" if mean is not None else "unknown")
+            span = stats["range"]
+            bounds = f"{span[0]:.3f} to {span[1]:.3f}" if span else "unknown"
+            lines.append(f"  {axis}: {means[0]} -> {means[1]} · {bounds}")
     return "\n".join(lines)
 
 

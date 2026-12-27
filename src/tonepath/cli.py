@@ -71,7 +71,9 @@ from tonepath.model_runtime import (
     setup_essentia_tf_runtime,
 )
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, TrackReaction
-from tonepath.path_evaluation import comparison_text, evaluate_paths, path_report_text
+from tonepath.path_evaluation import (
+    compare_requests, comparison_text, evaluate_paths, path_report_text, request_comparison_text,
+)
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter, PlaybackControlError
 from tonepath.playback_controller import PlaybackController
@@ -1140,6 +1142,9 @@ def eval_path(
     compare_preferences: Annotated[bool, typer.Option(
         "--compare-preferences", help="Compare with and without Likes and active rules. Both exclude Dislikes.",
     )] = False,
+    compare_request: Annotated[str | None, typer.Option(
+        "--compare-request", help="Compare against a second local request. Change one constraint to isolate its effect.",
+    )] = None,
     llm: Annotated[bool, typer.Option("--llm", help="Use Smart intent parsing for a single prompt.")] = False,
     confirm: Annotated[bool, typer.Option("--confirm", help="Allow sending this prompt to the configured provider.")] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Include the full queue and evidence.")] = False,
@@ -1148,6 +1153,8 @@ def eval_path(
 
     if (prompt is not None and not prompt.strip()) or suite == (prompt is not None):
         raise typer.BadParameter("Provide one non-empty prompt or --suite, not both.")
+    if compare_request is not None and (not compare_request.strip() or suite or compare_preferences or llm or confirm):
+        raise typer.BadParameter("--compare-request requires two non-empty local prompts and no other comparison mode.")
     if llm != confirm or (suite and llm):
         raise typer.BadParameter("Use --llm --confirm together with a single prompt. --suite is local only.")
     try:
@@ -1166,8 +1173,15 @@ def eval_path(
             elif prompt:
                 plan = plan_session(prompt)
             # Pin both passes to one library snapshot, after any external parsing.
-            if compare_preferences:
+            if compare_preferences or compare_request is not None:
                 store.conn.execute("BEGIN")
+            if compare_request is not None and plan is not None:
+                pair = compare_requests(store, store.preference_snapshot(), plan, plan_session(compare_request))
+                if json_output:
+                    print_json_payload(pair)
+                else:
+                    console.print(request_comparison_text(pair), markup=False)
+                return
             reports = evaluate_paths(
                 store, store.preference_snapshot(), plan, parser=parser, compare_preferences=compare_preferences,
             )

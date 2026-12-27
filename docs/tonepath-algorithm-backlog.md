@@ -5,12 +5,15 @@ Use these questions to investigate a listening problem before tuning the selecto
 ## Next Checks
 
 1. **E1 complete. Warning noise.** Ordinary scoring adjustments no longer trigger `!`. The same 15 local scenarios retained all 104 queue positions, scores and timings. The 59 intensity warnings became ordinary trade-off notes. This checks the explanation, not how the tracks sound.
-2. **E2. Recognized but ineffective constraints.** Compare the two requests below. The second adds `gentle_uplift`, but the local planner builds the same calm phases and the gentle-lift adjustment only applies to a low-energy `lift` phase. Check whether available mood evidence can distinguish calmer choices without changing the destination to uplift. A different queue is not required if the same tracks still fit best.
-3. **E3. Repeated openings.** Count distinct openers and overlap across requests. Check how many suitable alternatives exist. Compare with and without preferences, then isolate Likes from rules if the difference matters. Repetition in a small library is not by itself evidence of listener fatigue.
+2. **E2 complete. Constraint comparison.** On the same 99-track library, adding “不要压抑” to the calm request changed the parsed label but none of 297 track/phase scores or conflict flags. Adding “不要人声” to the coding request lowered mean estimated vocalness from 0.213 to 0.169. Adding “不要太吵” to the chores request lowered mean loudness from -16.03 to -17.06 dBFS. These observations are not targets.
+3. **E3. Constraint handling.** Distinguish “avoid gloomy” from “become upbeat” and affirmative “gloomy” from its negation. Check whether available mood evidence can guide a calm path without changing its destination. A different queue is not required if the same tracks still fit best.
+4. **E4. Repeated openings.** Count distinct openers and overlap across requests. Check how many suitable alternatives exist. Compare with and without preferences, then isolate Likes from rules if the difference matters. Repetition in a small library is not by itself evidence of listener fatigue.
 
 ```bash
-uv run tonepath eval path "我很焦虑，想二十分钟后平静下来" --json
-uv run tonepath eval path "我很焦虑，想二十分钟后平静下来，不要压抑" --json
+uv run tonepath eval path "我很焦虑，想二十分钟后平静下来" --compare-request "我很焦虑，想二十分钟后平静下来，不要压抑"
+uv run tonepath eval path "我想专注写代码四十五分钟" --compare-request "我想专注写代码四十五分钟，不要人声"
+uv run tonepath eval path "我想整理房间，来点有节奏的" --compare-request "我想整理房间，来点有节奏的，不要太吵"
+uv run tonepath eval path "我心情低落" --compare-request "我心情低落，想温暖一点"
 uv run tonepath eval path --suite --compare-preferences --json
 ```
 
