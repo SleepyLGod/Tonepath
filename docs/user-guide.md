@@ -506,7 +506,11 @@ LLM parsing uses DeepSeek or Qwen API keys from environment variables or `.env`.
 
 Tonepath reads `config.toml` from `TONEPATH_HOME` when set. Otherwise a source checkout named `tonepath` uses `.tonepath/` next to the checkout; other installations default to `~/.tonepath/`. Run `uv run tonepath status` to see the data directory in use.
 
-Example configuration (use an absolute music folder path or `~/Music` so it works from different directories):
+Setup and `config add-music-dir` save new folders as absolute paths. For example, entering `songs` while in `/work/radio` saves `/work/radio/songs`. Running `scan songs` still scans a folder relative to the current directory just once, without changing Setup.
+
+Older settings such as `music_dirs = ["songs"]` don't record where you entered them. Tonepath interprets them relative to the project root in a source checkout, or the folder containing `config.toml` in an installed package. Check **Music directories** in `tonepath status`. If a folder points to the wrong place, replace it in Setup. Reading the config does not rewrite it.
+
+Example configuration:
 
 ```toml
 music_dirs = ["~/Music"]

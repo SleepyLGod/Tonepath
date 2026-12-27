@@ -25,7 +25,7 @@ class SetupDraft:
         """Build a setup draft from current persisted settings."""
 
         return cls(
-            music_dirs=tuple(str(Path(path).expanduser()) for path in settings.music_dirs),
+            music_dirs=tuple(str(path) for path in settings.expanded_music_dirs()),
             experience_mode=settings.experience.mode,
             model_mode=settings.models.mode,
             allow_model_setup=settings.models.allow_setup,
@@ -39,13 +39,13 @@ class SetupDraft:
 
         if any(not path.strip() for path in paths):
             raise ValueError("Music directory cannot be empty.")
-        normalized = tuple(dict.fromkeys(str(Path(path).expanduser()) for path in paths))
+        normalized = tuple(dict.fromkeys(str(config.absolute_music_dir(Path(path))) for path in paths))
         return replace(self, music_dirs=normalized)
 
     def add_music_dir(self, path: Path) -> SetupDraft:
         """Return a draft with one directory added without removing others."""
 
-        value = str(path.expanduser())
+        value = str(config.absolute_music_dir(path))
         if value in self.music_dirs:
             return self
         return replace(self, music_dirs=(*self.music_dirs, value))
@@ -53,7 +53,7 @@ class SetupDraft:
     def remove_music_dir(self, path: Path) -> SetupDraft:
         """Return a draft without one directory."""
 
-        value = str(path.expanduser())
+        value = str(config.absolute_music_dir(path))
         return replace(self, music_dirs=tuple(item for item in self.music_dirs if item != value))
 
     def with_experience(self, mode: str, *, send_to_llm: bool, provider: str) -> SetupDraft:

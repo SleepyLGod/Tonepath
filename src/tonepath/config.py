@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib import resources
 from pathlib import Path
 
@@ -128,9 +128,14 @@ class TonepathConfig:
     llm: LlmConfig = field(default_factory=LlmConfig)
 
     def expanded_music_dirs(self) -> tuple[Path, ...]:
-        """Return configured music directories with `~` expanded."""
+        """Anchor legacy relative entries to the checkout, or the config folder when installed."""
 
-        return tuple(Path(path).expanduser() for path in self.music_dirs)
+        paths = tuple(Path(path).expanduser() for path in self.music_dirs)
+        if any(not path.is_absolute() for path in paths):
+            root = repo_root()
+            base = root if (root / "pyproject.toml").is_file() else config_path().parent.absolute()
+            paths = tuple(base / path for path in paths)
+        return tuple(dict.fromkeys(paths))
 
     def expanded_data_dir(self) -> Path:
         """Return the configured data directory with `~` expanded."""
@@ -230,27 +235,21 @@ def init_config(overwrite: bool = False) -> Path:
     return write_config(default_config(), overwrite=overwrite)
 
 
+def absolute_music_dir(path: Path) -> Path:
+    """Capture a newly entered path at the point of input without following symlinks."""
+
+    return path.expanduser().absolute()
+
+
 def add_music_dir(path: Path) -> TonepathConfig:
     """Persist a new music directory if it is not already configured."""
 
     current = load_config()
-    value = str(path.expanduser())
-    music_dirs = list(current.music_dirs)
-    if value not in music_dirs:
-        music_dirs.append(value)
-    updated = TonepathConfig(
-        music_dirs=tuple(music_dirs),
-        data_dir=current.data_dir,
-        player=current.player,
-        network_mode=current.network_mode,
-        privacy=current.privacy,
-        models=current.models,
-        experience=current.experience,
-        ui=current.ui,
-        llm=current.llm,
-    )
-    write_config(updated)
-    return updated
+    directory = absolute_music_dir(path)
+    if directory not in current.expanded_music_dirs():
+        current = replace(current, music_dirs=(*current.music_dirs, str(directory)))
+    write_config(current)
+    return current
 
 
 def preset_config(
@@ -269,9 +268,11 @@ def preset_config(
     selected_provider = current.llm.provider if llm_provider is None else normalize_llm_provider(llm_provider)
     music_dirs = current.music_dirs
     if music_dir is not None:
-        value = str(music_dir.expanduser())
-        existing = current.music_dirs if config_path().exists() else ()
-        music_dirs = tuple(dict.fromkeys((*existing, value)))
+        directory = absolute_music_dir(music_dir)
+        if not config_path().exists():
+            music_dirs = (str(directory),)
+        elif directory not in current.expanded_music_dirs():
+            music_dirs = (*music_dirs, str(directory))
     if mode == "private":
         privacy = PrivacyConfig(send_to_llm=False, store_play_history=current.privacy.store_play_history)
         models = ModelConfig(

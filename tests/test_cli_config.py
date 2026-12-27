@@ -1,17 +1,44 @@
 import os
 import tempfile
 import unittest
+from contextlib import chdir, closing
 from pathlib import Path
 from unittest.mock import patch
 
 from typer.testing import CliRunner
 
+from tonepath import config
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.scanner import read_track
 
 
 class CliConfigTest(unittest.TestCase):
+    def test_saved_music_dirs_stay_put_but_explicit_scan_uses_the_launch_directory(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(root / "home")}))
+        for folder in ("songs", "extra", "other/songs"):
+            music = root / folder
+            music.mkdir(parents=True)
+            (music / "track.mp3").write_bytes(b"fixture")
+        runner = CliRunner()
+        with chdir(root):
+            for args in (["setup", "--preset", "private", "--music-dir", "songs"], ["config", "add-music-dir", "extra"]):
+                result = runner.invoke(app, args)
+                self.assertEqual(result.exit_code, 0, result.output)
+
+        with chdir(root / "other"):
+            result = runner.invoke(app, ["scan"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            expected = {root / "songs", root / "extra"}
+            with closing(TonepathStore()) as store:
+                self.assertEqual({track.path.parent for track in store.list_tracks()}, expected)
+            result = runner.invoke(app, ["scan", "songs"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            with closing(TonepathStore()) as store:
+                self.assertEqual({track.path.parent for track in store.list_tracks()}, expected | {root / "other/songs"})
+            self.assertEqual(config.load_config().expanded_music_dirs(), (root / "songs", root / "extra"))
+
     def test_config_show_reads_initialized_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +11,23 @@ from tonepath.setup import SetupDraft, setup_review, validate_music_directories
 
 
 class SetupDomainTest(unittest.TestCase):
+    def test_setup_shows_one_entry_for_legacy_and_absolute_forms_of_the_same_folder(self) -> None:
+        music = config.repo_root() / "songs"
+        settings = replace(config.default_config(), music_dirs=("songs", str(music)))
+        draft = SetupDraft.from_config(settings)
+        self.assertEqual(draft.music_dirs, (str(music),))
+        self.assertEqual(draft.remove_music_dir(music).music_dirs, ())
+
+    def test_relative_setup_choices_keep_their_location_and_symlink(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "music").mkdir()
+        (root / "alias").symlink_to(root / "music", target_is_directory=True)
+        with chdir(root):
+            draft = SetupDraft.from_config(config.default_config()).replace_music_dirs(("music",))
+            draft = draft.add_music_dir(Path("alias")).add_music_dir(root / "music")
+            self.assertEqual(draft.music_dirs, (str(root / "music"), str(root / "alias")))
+            self.assertEqual(draft.remove_music_dir(Path("music")).music_dirs, (str(root / "alias"),))
+
     def test_from_config_expands_music_directories_for_consistent_removal(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}):
             settings = replace(config.default_config(), music_dirs=("~/Music",))

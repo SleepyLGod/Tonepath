@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -36,6 +37,19 @@ class ConfigTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(config.app_home(), config.repo_root().parent / ".tonepath")
 
+    def test_legacy_music_directory_has_a_stable_base_without_rewriting_config(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        home = root / "home"
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(home)}))
+        path = config.write_config(replace(config.default_config(), music_dirs=("~/Music", "songs")))
+        original = path.read_bytes()
+
+        with chdir(root):
+            self.assertEqual(config.load_config().expanded_music_dirs(), (Path.home() / "Music", config.repo_root() / "songs"))
+            with patch.object(config, "repo_root", return_value=root / "installed"):
+                self.assertEqual(config.load_config().expanded_music_dirs(), (Path.home() / "Music", home / "songs"))
+        self.assertEqual(path.read_bytes(), original)
+
     def test_add_music_dir_persists_expanded_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
@@ -45,6 +59,12 @@ class ConfigTest(unittest.TestCase):
                 settings = config.add_music_dir(music_dir)
                 self.assertIn(str(music_dir), settings.music_dirs)
                 self.assertIn(str(music_dir), config.load_config().music_dirs)
+
+    def test_adding_default_music_dir_still_creates_a_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            config.add_music_dir(Path("~/Music"))
+            self.assertTrue(config.config_path().is_file())
+            self.assertEqual(config.load_config().expanded_music_dirs(), (Path.home() / "Music",))
 
     def test_doctor_reports_missing_music_dirs_without_crashing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

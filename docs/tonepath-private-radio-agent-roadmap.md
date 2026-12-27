@@ -21,7 +21,7 @@ Tonepath is a working local-first CLI and terminal player. Profile and Memory lo
 
 | Milestone | What works today | What still needs checking |
 | --- | --- | --- |
-| A. Library and playback | Folder selection scopes new paths. Replaced files need fresh analysis. CLI explanations and feedback follow the playing track in a saved session. | Consistent library scope when launching from different directories. |
+| A. Library and playback | Saved music folders stay consistent across launch directories. Replaced files need fresh analysis. CLI explanations and feedback follow the playing track in a saved session. | Check older relative folders against their [resolved locations](user-guide.md#config). |
 | B. Player | Path shows planned phase times, Now follows mpv, and Up Next shows the remaining tracks. The full Why panel is available even on narrow terminals. | Whether listeners can tell a real conflict from a minor scoring adjustment. |
 | C. Feedback and preferences | Events show queue changes. Why separates audio evidence from preferences at selection. Memory notes, suggestions and active rules have distinct controls. | Whether people understand Skip versus Dislike and find applied rules helpful over time. |
 | D. Complete paths | Planning and History load wait for Space. Continue Path plays through once by default. Natural completion and a final Skip have different endings; Space replays the loaded queue in either case. | Whether the transitions and ending feel right during uninterrupted listening. |
@@ -237,9 +237,7 @@ Engineering rules:
 
 ## Immediate Next Step
 
-**First, make library selection reliable across launch directories (H4).** A relative music folder can select different files when the working directory changes. Verify the same saved configuration from two directories before comparing rankings. Until then, use an absolute music folder or `~/Music`.
-
-**Next, check recommendation trust (Phase E)** before adding models or new interfaces:
+**Check recommendation trust (Phase E)** before adding models or new interfaces:
 
 1. **E1: Explain trade-offs accurately.** Distinguish routine scoring adjustments, uncertain evidence and real conflicts in Up Next, Why and `explain current`. Keep scores and order unchanged.
 2. **E2: Check explicit constraints.** Compare otherwise identical requests with and without “不要压抑” (avoid a gloomy mood). Staying calm is not the same goal as becoming upbeat.

@@ -1409,7 +1409,7 @@ def config_add_music_dir(path: Annotated[Path, typer.Argument(help="Music direct
     """Add a music directory to the local config."""
 
     settings = tonepath_config.add_music_dir(path)
-    console.print(f"Added music directory: {path.expanduser()}")
+    console.print(f"Music directory: {tonepath_config.absolute_music_dir(path)}", markup=False)
     console.print(f"Configured music directories: {len(settings.music_dirs)}")
 
 
@@ -2044,7 +2044,7 @@ def print_status_summary(status: LibraryStatus, runtime_ready: bool) -> None:
     settings = tonepath_config.load_config()
     table = Table("Item", "Value", box=box.SIMPLE)
     table.add_row("Readiness", readiness_label(status, runtime_ready, settings))
-    table.add_row("Music directories", "\n".join(settings.music_dirs))
+    table.add_row("Music directories", "\n".join(escape(str(path)) for path in settings.expanded_music_dirs()))
     table.add_row("Tracks", str(status.tracks))
     table.add_row("Features", str(status.features))
     table.add_row("Missing features", str(status.missing_features))
