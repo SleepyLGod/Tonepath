@@ -22,7 +22,7 @@ Tonepath is a working local-first CLI and terminal player. Profile and Memory lo
 | Milestone | What works today | What still needs checking |
 | --- | --- | --- |
 | A. Library and playback | Saved music folders stay consistent across launch directories. Replaced files need fresh analysis. CLI explanations and feedback follow the playing track in a saved session. | Check older relative folders against their [resolved locations](user-guide.md#config). |
-| B. Player | Path shows planned phase times, Now follows mpv, and Up Next shows the remaining tracks. The full Why panel is available even on narrow terminals. | Whether listeners can tell a real conflict from a minor scoring adjustment. |
+| B. Player | Path shows planned phase times, Now follows mpv, and Up Next shows the remaining tracks. The full Why panel is available even on narrow terminals. | Whether listeners understand the difference between a conflict (`!`) and uncertain vocals (`?`). |
 | C. Feedback and preferences | Events show queue changes. Why separates audio evidence from preferences at selection. Memory notes, suggestions and active rules have distinct controls. | Whether people understand Skip versus Dislike and find applied rules helpful over time. |
 | D. Complete paths | Planning and History load wait for Space. Continue Path plays through once by default. Natural completion and a final Skip have different endings; Space replays the loaded queue in either case. | Whether the transitions and ending feel right during uninterrupted listening. |
 
@@ -239,7 +239,7 @@ Engineering rules:
 
 **Check recommendation trust (Phase E)** before adding models or new interfaces:
 
-1. **E1: Explain trade-offs accurately.** Distinguish routine scoring adjustments, uncertain evidence and real conflicts in Up Next, Why and `explain current`. Keep scores and order unchanged.
+1. **E1 complete: Explain trade-offs accurately.** Up Next, Why and `explain current` distinguish ordinary adjustments, uncertain vocals and request conflicts without changing scores or order.
 2. **E2: Check explicit constraints.** Compare otherwise identical requests with and without “不要压抑” (avoid a gloomy mood). Staying calm is not the same goal as becoming upbeat.
 3. **E3: Measure repetition.** Compare opening tracks, queue overlap and viable alternatives before changing ranking or introducing randomness.
 

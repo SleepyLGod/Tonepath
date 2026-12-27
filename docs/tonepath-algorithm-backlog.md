@@ -4,7 +4,7 @@ Use these questions to investigate a listening problem before tuning the selecto
 
 ## Next Checks
 
-1. **E1. Warning noise.** The explanation layer can turn a small scoring penalty into the same intensity warning as a clear mismatch. Compare Up Next, Why and `explain current` against the scoring notes. Keep genuine conflicts and missing evidence visible. An explanation-only fix must preserve queue order and scores.
+1. **E1 complete. Warning noise.** Ordinary scoring adjustments no longer trigger `!`. The same 15 local scenarios retained all 104 queue positions, scores and timings. The 59 intensity warnings became ordinary trade-off notes. This checks the explanation, not how the tracks sound.
 2. **E2. Recognized but ineffective constraints.** Compare the two requests below. The second adds `gentle_uplift`, but the local planner builds the same calm phases and the gentle-lift adjustment only applies to a low-energy `lift` phase. Check whether available mood evidence can distinguish calmer choices without changing the destination to uplift. A different queue is not required if the same tracks still fit best.
 3. **E3. Repeated openings.** Count distinct openers and overlap across requests. Check how many suitable alternatives exist. Compare with and without preferences, then isolate Likes from rules if the difference matters. Repetition in a small library is not by itself evidence of listener fatigue.
 

@@ -18,7 +18,6 @@ from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
 from tonepath.tui import (
     TonepathApp,
-    fit_caution,
     format_clock,
     playback_symbol,
     profile_learning_hint,
@@ -274,6 +273,32 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.query_one("#memory-input", TextArea).text, "drmq")
                     await pilot.press("ctrl+q")
 
+    async def test_queue_marks_match_why_for_adjustments_uncertainty_and_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            for index in range(4):
+                self.add_ready_track(store, tmp, f"{index}.mp3")
+            store.close()
+            app = TonepathApp("focus, no vocals")
+            async with app.run_test(size=(80, 24)) as pilot:
+                cases = [
+                    ("phase stimulation penalty adjusted the score", ""),
+                    ("no-vocals requested but vocalness is unknown", "?"),
+                    ("vocalness feature conflicts with no-vocals constraint", "!"),
+                ]
+                for i, (reason, _) in enumerate(cases, 1):
+                    app.runner.queue[i] = replace(app.runner.queue[i], reasons=(reason,))
+                app.refresh_session_view()
+                table = app.query_one("#queue", DataTable)
+                self.assertEqual([table.get_row_at(i)[-2].plain for i in range(3)], ["", "?", "!"])
+                for _, mark in cases:
+                    await pilot.press(">")
+                    preview = app.why_panel_text().splitlines()[0]
+                    self.assertEqual(preview[0] if preview[0] in "!?" else "", mark)
+                    await pilot.press("w")
+                    self.assertEqual(app.why_panel_text().splitlines()[0], preview)
+                    await pilot.press("escape")
+
     async def test_why_does_not_claim_penalized_tracks_are_safe_or_uplifting(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
@@ -287,8 +312,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         "sleep/calm safety penalty adjusted the score",
                         "uplift phase valence is low for gentle lift",
                     ))
-                    reason = fit_caution(candidate)
-                    self.assertIsNotNone(reason)
+                    app.runner.queue[0] = candidate
+                    reason = app.why_panel_text().splitlines()[0]
+                    self.assertFalse(reason.startswith("!"))
                     self.assertIn("may", reason.lower())
                     self.assertNotIn("safe", reason)
                     self.assertNotIn("Good fit", reason)
@@ -667,7 +693,6 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         confidence="high",
                         reasons=("semantic risk: dramatic for low-stimulation phase", "vocalness feature supports no-vocals constraint"),
                     )
-                    self.assertIn("dramatic", fit_caution(candidate))
                     app.runner.queue[0] = candidate
                     self.assertTrue(app.why_panel_text().startswith("! Focus:"))
                     self.assertIn("dramatic", app.why_panel_text())

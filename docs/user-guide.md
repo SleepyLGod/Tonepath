@@ -95,7 +95,7 @@ The TUI has a small built-in theme pack: `Warmline`, `Midnight`, `High Contrast`
 
 These palettes are fixed local Tonepath palettes inspired by mature terminal color systems such as Solarized, Catppuccin, Dracula, and black/green music-player TUIs. Tonepath does not download external theme files and does not require Ghostty, iTerm, oh-my-zsh, or any terminal theme to be installed. Fonts are controlled by your terminal app, not Tonepath. Use a readable monospace font in Ghostty, iTerm, Terminal, or your preferred terminal.
 
-**Up Next** lists only the songs after the current one. If Now shows `03 / 07`, the list starts at `04`. Each song uses its phase color from the Path bar. `♥` and `×` mark likes and dislikes. `!` flags a possible mismatch or uncertainty about vocals.
+**Up Next** lists only the songs after the current one. If Now shows `03 / 07`, the list starts at `04`. Each song uses its phase color from the Path bar. `♥` and `×` mark likes and dislikes. `!` flags evidence of a conflict with your request. `?` means you asked to avoid vocals but the analysis couldn't rule them out. Ordinary trade-offs appear in Why without a warning.
 
 **Why This Track** starts with the fit or trade-off for this stage. **Your Preferences** appears only when the saved score includes personal input. A Like raised the score; a rule may have raised or lowered it. Neither proves the song would have been left out otherwise. For example, if you undo a Like now, the heart in Now disappears but Why still shows the bonus used when the song was picked.
 

@@ -15,7 +15,7 @@ from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
 from tonepath.display import display_artist, fallback_track_label
 from tonepath.experience import smart_plan_session
-from tonepath.explanation import PREFERENCES_HEADING, explain_candidate, fit_caution, phase_summary, preference_notes
+from tonepath.explanation import PREFERENCES_HEADING, explain_candidate, fit_note, phase_summary, preference_notes
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
 from tonepath.memory import (
@@ -2126,8 +2126,9 @@ class TonepathApp(App[None]):
                 marks.append("♥", style=palette.accent)
             elif reaction == "disliked":
                 marks.append("×", style=palette.warning)
-            if fit_caution(candidate):
-                marks.append("!", style=f"bold {palette.warning}")
+            mark, _ = fit_note(candidate)
+            if mark:
+                marks.append(mark, style=f"bold {palette.warning}" if mark == "!" else palette.secondary)
             duration = format_clock(track.duration) if track.duration else "--:--"
             table.add_row(
                 *cells, Text(label.capitalize(), style=color), marks,
@@ -2349,7 +2350,7 @@ class TonepathApp(App[None]):
                 "i          AI Assist status",
                 "e          expand/collapse events",
                 "w          show full selection evidence",
-                "Up Next    → changed position, ! possible mismatch, ♥ liked, × disliked",
+                "Up Next    ! request conflict, ? uncertain vocals, → moved, ♥ liked, × disliked",
                 "PgUp/PgDn  scroll open details, help or events",
                 "a / r      Codex audit / rerank preview",
                 "/ / n      prompt / new request",

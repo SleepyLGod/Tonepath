@@ -34,47 +34,68 @@ def preference_notes(candidate: CandidateScore) -> list[str]:
     return notes
 
 
-def fit_caution(candidate: CandidateScore) -> str | None:
-    """Use one explanation for both the queue warning and the current track."""
+def fit_note(candidate: CandidateScore) -> tuple[str, str]:
+    """Return the queue mark and its explanation from the saved selection evidence."""
 
-    for reason in candidate.reasons:
+    reasons = phase_reasons(candidate)
+    for reason in reasons:
         if reason.startswith("semantic risk: "):
             risk = reason.removeprefix("semantic risk: ").partition(" for ")[0]
-            return f"local tags suggest {sleep_calm_risk_label(risk)} music, which may be distracting."
-    signals = " ".join(phase_reasons(candidate))
-    if "conflicts with no-vocals" in signals or "vocal-heavy" in signals:
-        return "vocals may be more prominent than you wanted."
-    if "valence is low" in signals or "sad/dark/tension" in signals:
-        return "the mood may stay low instead of lifting."
-    if "penalty" in signals or "overstimulating" in signals:
-        return "this track may be too intense for this stage."
-    if "inconclusive" in signals or "vocalness is unknown" in signals:
-        return "the analysis can't rule out vocals."
-    if "fallback:" in signals:
-        return FALLBACK_NOTE
-    return None
+            return "!", f"local tags suggest {sleep_calm_risk_label(risk)} music, which may be distracting."
+    if (
+        "vocalness feature conflicts with no-vocals constraint" in reasons
+        or "vocal-heavy track is risky for low-stimulation phase" in reasons
+    ):
+        return "!", "vocals may be more prominent than you wanted."
+
+    # History keeps the fallback reason, but not the live request_conflict flag.
+    fallback = any(r.startswith("fallback:") for r in reasons)
+    if (
+        candidate.request_conflict
+        or "low vocalness but overstimulating for this phase" in reasons
+        or (fallback and "phase stimulation penalty adjusted the score" in reasons)
+    ):
+        return "!", "this track may be too intense for this stage."
+    if fallback:
+        return "!", FALLBACK_NOTE
+    if (
+        "no-vocals requested but vocalness is unknown" in reasons
+        or "genre may be vocal-heavy; confidence is low" in reasons
+        or "vocalness feature is inconclusive for no-vocals constraint" in reasons
+    ):
+        return "?", "the analysis can't rule out vocals."
+    if any("valence is low" in r or "sad/dark/tension" in r for r in reasons):
+        return "", "the mood may stay low instead of lifting."
+
+    # A score adjustment doesn't tell us the size or exact source of the trade-off.
+    adjusted = any(r in reasons for r in (
+        "phase stimulation penalty adjusted the score",
+        "low-stimulation safety penalty adjusted the score",
+        "sleep/calm safety penalty adjusted the score",
+    ))
+    if "vocalness feature supports no-vocals constraint" in reasons:
+        if adjusted:
+            return "", "vocals should stay in the background, but the track may feel livelier than planned."
+        return "", "vocals are likely to stay in the background."
+    if adjusted:
+        return "", "this track may feel livelier than planned."
+    if "uplift phase valence fit adjusted the score" in reasons:
+        return "", "a brighter mood for a gentle lift."
+    if "energy feature contributes to phase fit" in reasons:
+        return "", f"the selection favors tracks near {candidate.phase.target_energy:.2f} energy."
+    if "genre fits a lower-energy phase" in reasons:
+        return "", "the genre suggests a quieter track."
+    return "", "limited evidence for this selection."
 
 
 def phase_summary(candidate: CandidateScore) -> str:
     """Lead with any compromise, even if a personal preference also applied."""
 
-    phase = candidate.phase.label.capitalize()
-    reasons = phase_reasons(candidate)
-    caution = fit_caution(candidate)
-    if caution:
-        text = f"! {phase}: {caution}"
-        if any(r.startswith("fallback:") for r in reasons) and caution != FALLBACK_NOTE:
-            text += f" {FALLBACK_NOTE}"
-        return text
-    if "vocalness feature supports no-vocals constraint" in reasons:
-        return f"{phase}: vocals are likely to stay in the background."
-    if any("uplift phase valence fit" in r for r in reasons):
-        return f"{phase}: a brighter mood for a gentle lift."
-    if "energy feature contributes to phase fit" in reasons:
-        return f"{phase}: the selection favors tracks near {candidate.phase.target_energy:.2f} energy."
-    if "genre fits a lower-energy phase" in reasons:
-        return f"{phase}: the genre suggests a quieter track."
-    return f"{phase}: limited evidence for this selection."
+    mark, note = fit_note(candidate)
+    text = f"{candidate.phase.label.capitalize()}: {note}"
+    if mark == "!" and note != FALLBACK_NOTE and any(r.startswith("fallback:") for r in candidate.reasons):
+        text += f" {FALLBACK_NOTE}"
+    return f"{mark} {text}" if mark else text
 
 
 def explain_candidate(store: TonepathStore, candidate: CandidateScore) -> str:
