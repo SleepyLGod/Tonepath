@@ -59,7 +59,7 @@ uv run tonepath history export <session-id> --output <directory>
 ### Listening and Feedback
 
 - Stable Like/Dislike is visible in Now and Queue, and Disliked tracks can be previewed and restored; real-user comprehension still needs validation.
-- The user cannot yet compare exactly why a contextual Skip changed the next candidate.
+- TUI feedback shows which queue positions changed, with before/after titles in Events. It does not attribute a replacement to a particular scoring factor or claim it sounds better.
 - TUI Suggestions now offer Apply/Dismiss, and Memory Profile includes removable active preferences. Their usefulness and readability still need user acceptance.
 - More elaborate preference dashboards should follow an observed gap, not replace the lightweight review flow prematurely.
 

@@ -394,12 +394,18 @@ uv run tonepath feedback too-slow
 uv run tonepath feedback no-vocals
 ```
 
+The CLI's `feedback skip`, `too-loud`, `too-slow` and `no-vocals` commands record feedback for the playing track with history on. They don't control playback or rebuild a live queue.
+
 In the player, choose the action that matches what you mean:
 
 - `>` **Next**: move forward without giving feedback.
 - `s` **Skip**: move on and rebuild the remaining phase slots without adding extra tracks.
 - `+`, `-`, `v` **Adjust this path**: choose calmer, more energetic, or less vocal tracks next. The current song keeps playing at the same volume.
 - `u` **Dislike**: hide this song from future Requests without interrupting it now. Use `h` to review or restore hidden songs.
+
+After `s`, `+`, `-` or `v`, check the Events line. `2 positions changed` can mean two songs swapped places, not necessarily two new songs. Up Next briefly marks changed positions with `→`. Press `e` to compare the previous and new titles by path number. Skipping to the next planned song doesn't count as a replacement.
+
+`Same track order` means the same songs stayed in the same order, even if the target changed. These adjustments apply to this path only.
 
 For example, pressing `+` at bedtime won't lower that song's ranking on tomorrow's run. With history on, temporary feedback can inform suggestions, but only applying a suggestion creates a lasting preference. Older feedback is kept as evidence and no longer directly lowers scores. Saved paths and their original explanations are unchanged.
 

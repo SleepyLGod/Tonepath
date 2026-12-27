@@ -2019,6 +2019,7 @@ def record_feedback(feedback_type: str) -> None:
             console.print("History is off. Feedback was not saved.")
             raise typer.Exit(code=1)
     console.print(f"Recorded feedback: {feedback_type} · {display_label(candidate.track)}", markup=False)
+    console.print("Playback and queue unchanged. Use the TUI to adjust a live path.")
     console.print(profile_learning_hint())
 
 

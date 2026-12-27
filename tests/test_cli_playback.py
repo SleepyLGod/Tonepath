@@ -54,6 +54,7 @@ class CurrentPlaybackTest(unittest.TestCase):
             result = self.cli.invoke(app, ["feedback", kind])
             self.assertEqual(result.exit_code, 0, result.output)
             self.assertIn(self.second.track.title, result.output)
+            self.assertIn("Playback and queue unchanged", result.output)
         self.assertEqual(self.store.session_feedback_rows(latest), [])
         events = self.store.session_feedback_rows(self.session)
         self.assertEqual(

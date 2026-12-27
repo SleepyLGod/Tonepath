@@ -1,15 +1,36 @@
-"""Terminal rails for the selected listening path and the currently playing track."""
+"""Terminal presentation of the listening path, progress and queue changes."""
 
 from __future__ import annotations
 
-from itertools import groupby
+from itertools import groupby, zip_longest
 
 from rich.text import Text
 from textual.color import Color
 
-from tonepath.display import measure_path
+from tonepath.display import display_label, display_title, measure_path
 from tonepath.models import CandidateScore, SessionPlan
 from tonepath.tui_theme import TonepathPalette
+
+
+def queue_changes(
+    before: list[CandidateScore], after: list[CandidateScore], start: int,
+) -> dict[int, tuple[str, str]]:
+    """Describe changed track positions, not rescored picks or a moving playhead."""
+
+    changes = {}
+    for number, (old, new) in enumerate(zip_longest(before, after), start=start):
+        left = old.track if old else None
+        right = new.track if new else None
+        if left and right and (left.id or left.path) == (right.id or right.path):
+            continue
+        previous = display_title(left) if left else "Empty"
+        current = display_title(right) if right else "Removed"
+        if left and right and previous == current:
+            previous, current = display_label(left), display_label(right)
+            if previous == current:
+                previous, current = f"{previous} #{left.id}", f"{current} #{right.id}"
+        changes[number] = (" ".join(previous.split()), " ".join(current.split()))
+    return changes
 
 
 def format_clock(seconds: float) -> str:

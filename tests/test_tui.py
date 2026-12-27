@@ -24,6 +24,7 @@ from tonepath.tui import (
     profile_learning_hint,
     pulse_meter,
 )
+from tonepath.tui_path import queue_changes
 from tonepath.tui_theme import PALETTES
 from textual import events
 from textual.theme import Theme
@@ -815,6 +816,83 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         await pilot.press("q")
                 self.assertTrue(stop.called)
 
+    def test_queue_changes_compare_identity_and_disambiguate_titles(self) -> None:
+        track = Track(1, Path("a.mp3"), "a", 1.0, "Echo", "One", None, None, None, "mp3")
+        pick = CandidateScore(track, plan_session("focus").phases[0], 1.0, "high")
+        rescored = replace(pick, score=2.0)
+        other = replace(pick, track=replace(track, id=2, artist="Two"))
+        self.assertEqual(queue_changes([pick], [rescored], 3), {})
+        self.assertEqual(queue_changes([pick], [other], 3), {3: ("Echo - One", "Echo - Two")})
+
+    async def test_path_feedback_shows_changes_without_interrupting_playback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            for name in ("One", "Two", "Three", "Four"):
+                self.add_ready_track(store, tmp, name)
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()) as start:
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await pilot.press("space")
+                    runner = app.runner
+                    first, second, third, fourth = runner.queue
+                    summary = app.query_one("#event-summary", Static)
+                    table = app.query_one("#queue", DataTable)
+                    with patch("tonepath.session.select_path", return_value=[third, second, fourth]) as select:
+                        await pilot.press("+")
+                        select.assert_called_once()
+                    self.assertEqual(app.playback_status, "Playing")
+                    self.assertEqual(start.call_count, 1)
+                    self.assertEqual(runner.current(), first)
+                    self.assertIn("2 positions changed", summary.render().plain)
+                    self.assertIn("This path only", summary.render().plain)
+                    self.assertIn("→", table.get_row_at(0)[0].plain)
+                    self.assertNotIn("→", table.get_row_at(2)[0].plain)
+                    await pilot.press("e")
+                    frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+                    self.assertIn(f"02  {second.track.title} → {third.track.title}", frame)
+                    self.assertIn(f"03  {third.track.title} → {second.track.title}", frame)
+                    await pilot.press("escape")
+                    with patch("tonepath.session.select_path", return_value=[third, second, fourth]):
+                        await pilot.press("v")
+                    self.assertIn("Same track order", summary.render().plain)
+                    self.assertNotIn("→", table.get_row_at(0)[0].plain)
+                    await pilot.press("e")
+                    frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+                    self.assertIn("Avoid vocals · Same track order", frame)
+                    await pilot.press("escape")
+                    with patch("tonepath.session.select_path", return_value=[second, third, fourth]):
+                        await pilot.press("s")
+                    self.assertEqual(app.runner.current(), second)
+                    self.assertIn("Skipped · 2 positions changed", summary.render().plain)
+                    self.assertIn("03  →", table.get_row_at(0)[0].plain)
+                    self.assertEqual(app.playback_status, "Playing")
+                    await pilot.press("ctrl+q")
+
+    async def test_feedback_handles_shorter_queue_failure_and_last_song(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            for name in ("First", "Second", "Third"):
+                self.add_ready_track(store, tmp, name)
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test(size=(80, 24)) as pilot:
+                summary = app.query_one("#event-summary", Static)
+                original = list(app.runner.queue)
+                with patch.object(app.store, "replace_session_queue", side_effect=RuntimeError("write failed")):
+                    await pilot.press("-")
+                self.assertIn("write failed", summary.render().plain)
+                self.assertEqual(original, app.runner.queue)
+                with patch("tonepath.session.select_path", return_value=[original[1]]):
+                    await pilot.press("-")
+                self.assertIn("1 position changed", summary.render().plain)
+                await pilot.press("e")
+                frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+                self.assertIn(f"03  {original[2].track.title} → Removed", frame)
+                await pilot.press("escape", ">", "v")
+                self.assertIn("No tracks left", summary.render().plain)
+                self.assertEqual(app.runner.current(), original[1])
+
     async def test_tui_skip_replaces_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
@@ -830,6 +908,10 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     async with app.run_test() as pilot:
                         await pilot.press("space")
                         await pilot.press("s")
+                        summary = app.query_one("#event-summary", Static).render().plain
+                        self.assertIn("Skipped", summary)
+                        self.assertIn("Same track order", summary)
+                        self.assertNotIn("profile suggest", summary)
                         await pilot.press("q")
                 self.assertGreaterEqual(start.call_count, 2)
                 self.assertTrue(stop.called)

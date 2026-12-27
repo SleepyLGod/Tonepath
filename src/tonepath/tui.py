@@ -43,7 +43,7 @@ from tonepath.profile import (
 )
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
-from tonepath.tui_path import format_clock, gradient, phase_color, rail, render_path, spaced
+from tonepath.tui_path import format_clock, gradient, phase_color, queue_changes, rail, render_path, spaced
 from tonepath.selector import empty_path_guidance, sleep_calm_risk_label
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES, TonepathPalette, next_theme, normalize_theme
 
@@ -121,6 +121,26 @@ class PlayerQueue(DataTable):
     def on_resize(self, event: events.Resize) -> None:
         if self.size.width > 0 and self.size.width != self.column_budget:
             self.app.refresh_queue()
+
+    def mark_changes(self, positions: set[int], first_number: int, color: str) -> None:
+        """Briefly mark changed rows without resetting scroll or touching a later queue."""
+
+        if not positions or not self.row_count:
+            return
+        column = self.ordered_columns[0].key
+        originals = {}
+        for number, row in enumerate(self.ordered_rows, start=first_number):
+            if number in positions:
+                originals[row.key] = self.get_cell(row.key, column)
+                self.update_cell(row.key, column, Text(f"{number:02}  →", style=f"bold {color}"))
+
+        def restore() -> None:
+            # A refreshed table has new row keys, even when the numbering is identical.
+            for key, cell in originals.items():
+                if key in self.rows:
+                    self.update_cell(key, column, cell)
+
+        self.set_timer(5, restore)
 
 
 class RemovePreferenceModal(ModalScreen[bool]):
@@ -455,7 +475,7 @@ class TonepathApp(App[None]):
                     yield Button("Remove...", id="remove-preference")
         with Vertical(id="event-log"):
             yield Static("", id="event-summary")
-            yield RichLog(wrap=True, min_width=1, markup=False)
+            yield RichLog(wrap=True, markup=False)
         yield Static("", id="command-bar")
 
     def on_mount(self) -> None:
@@ -499,6 +519,8 @@ class TonepathApp(App[None]):
         """Stack the queue and tools when a readable second column won't fit."""
 
         self.layout_size = self.size
+        # RichLog wraps at write time, even while collapsed with zero content width.
+        self.query_one("#event-log RichLog", RichLog).min_width = max(1, self.size.width - 6)
         self.default_screen.set_class(self.size.width < 104, "narrow")
         self.default_screen.set_class(self.size.height < 30, "short")
 
@@ -572,19 +594,20 @@ class TonepathApp(App[None]):
         if self.runner is None:
             self.log_event("Enter a listening goal first.")
             return
-        was_playing = self.playback_status == "Playing"
-        if not self.apply_feedback("skip"):
+        self.apply_feedback("skip")
+
+    def finish_skip(self) -> None:
+        """Follow a committed skip without starting playback from a paused path."""
+
+        if self.runner is None:
             return
         candidate = self.runner.current()
-        if was_playing and candidate is not None:
+        if self.playback_status == "Playing" and candidate is not None:
             self.start_current_playback(mark_previous_skipped=True)
             return
         self.stop_before_track_change(skipped=True)
         if candidate is None:
             self.playback_status = "Finished"
-            self.log_event("Skipped. No next track available.")
-        else:
-            self.log_event(f"Skipped to: {candidate.track.title or candidate.track.path.name}")
         self.refresh_session_view()
 
     def stop_before_track_change(self, *, skipped: bool = False) -> None:
@@ -1493,22 +1516,43 @@ class TonepathApp(App[None]):
         for line in preview:
             self.log_event(line)
 
-    def apply_feedback(self, feedback_type: FeedbackType) -> bool:
-        """Apply one feedback action to the active session."""
+    def apply_feedback(self, feedback_type: FeedbackType) -> None:
+        """Report only committed changes, relative to the queue before any skip."""
 
         if self.runner is None:
             self.log_event("No active session.")
-            return False
+            return
+        start = self.runner.current_index + 1
+        before = self.runner.queue[start:]
         try:
             message = self.runner.apply_feedback(feedback_type)
         except (RuntimeError, OSError, ValueError, sqlite3.Error) as exc:
             self.log_event(f"Could not adjust this path: {exc}")
-            return False
-        self.log_event(message)
+            return
+        after = self.runner.queue[start:]
+        changes = queue_changes(before, after, start + 1)
+        count = len(changes)
+        if not after:
+            result = "No tracks left"
+        elif count:
+            result = "1 position changed" if count == 1 else f"{count} positions changed"
+        else:
+            result = "Same track order"
+        log = self.query_one("#event-log RichLog", RichLog)
         if self.runner.session_id is not None and self.runner.store.history_enabled:
-            self.log_event(profile_learning_hint())
-        self.refresh_session_view()
-        return True
+            log.write(Text(profile_learning_hint(), style=self.palette.muted))
+        for number, (old, new) in changes.items():
+            log.write(Text.assemble(
+                (f"  {number:02}  ", self.palette.accent), (old, self.palette.muted),
+                (" → ", self.palette.accent), (new, self.palette.text),
+            ))
+        self.log_event(f"{message} · {result} · This path only")
+        if feedback_type == "skip":
+            self.finish_skip()
+        else:
+            self.refresh_session_view()
+        table = self.query_one("#queue", PlayerQueue)
+        table.mark_changes(set(changes), self.runner.current_index + 2, self.palette.accent)
 
     def toggle_track_reaction(self, reaction: TrackReaction) -> None:
         """Toggle a current-track reaction without rebuilding the active queue."""
@@ -1844,6 +1888,8 @@ class TonepathApp(App[None]):
             )
         except RuntimeError as exc:
             self.log_event(str(exc))
+            if mark_previous_skipped:
+                self.refresh_session_view()
             return
         self.playback_generation += 1
         self.playback_poll_failures = 0
@@ -1854,7 +1900,8 @@ class TonepathApp(App[None]):
             self.handle_playback_control_error(exc)
             return
         self.pulse_tick = 0
-        self.log_event(f"Playing: {fallback_track_label(candidate.track.title, candidate.track.path.name)}")
+        if not mark_previous_skipped:
+            self.log_event(f"Playing: {fallback_track_label(candidate.track.title, candidate.track.path.name)}")
         self.ensure_playback_polling()
         self.refresh_session_view()
 
@@ -2230,7 +2277,7 @@ class TonepathApp(App[None]):
                 "i          AI Assist status",
                 "e          expand/collapse events",
                 "w          show full selection evidence",
-                "Up Next    ! possible mismatch, ♥ liked, × disliked",
+                "Up Next    → changed position, ! possible mismatch, ♥ liked, × disliked",
                 "PgUp/PgDn  scroll open details, help or events",
                 "a / r      Codex audit / rerank preview",
                 "/ / n      prompt / new request",

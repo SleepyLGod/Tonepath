@@ -131,16 +131,16 @@ class SessionRunner:
 
         previous_adjustments = (self.energy_delta, self.force_no_vocals)
         if feedback_type == "skip":
-            message = "Skipped current track."
+            message = "Skipped"
         elif feedback_type == "no-vocals":
             self.force_no_vocals = True
-            message = "No-vocals constraint applied to upcoming tracks."
+            message = "Avoid vocals"
         elif feedback_type == "too-loud":
             self.energy_delta = max(self.energy_delta - 0.15, -0.35)
-            message = "Reduced upcoming energy target."
+            message = "Lower energy target"
         elif feedback_type == "too-slow":
             self.energy_delta = min(self.energy_delta + 0.1, 0.3)
-            message = "Raised upcoming energy target."
+            message = "Higher energy target"
         else:
             raise ValueError(f"Unsupported feedback type: {feedback_type}")
         try:
