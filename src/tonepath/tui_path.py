@@ -47,6 +47,13 @@ def rail(width: int, fraction: float | None, marker: str, start: str, end: str, 
     return Text.assemble(gradient("━" * pos + marker, start, end), ("─" * (width - pos - 1), muted))
 
 
+def phase_color(index: int, palette: TonepathPalette) -> str:
+    """Keep each successive phase the same color on the rail and in Up Next."""
+
+    colors = (palette.primary, palette.secondary, palette.success)
+    return colors[min(index, len(colors) - 1)]
+
+
 def render_path(
     plan: SessionPlan,
     queue: list[CandidateScore],
@@ -71,7 +78,6 @@ def render_path(
     caption = timing.describe(plan.phases[-1].label, show_arrival=False)
     summary = spaced(heading, Text(caption, style=palette.muted), width)
     labels, bars = Text(), Text()
-    colors = (palette.primary, palette.secondary, palette.success)
     usable = width - 2 * (len(groups) - 1)
     # Reserve readable labels even for a very short final phase.
     minimum = min(20 if total else 13, usable // len(groups))
@@ -87,8 +93,8 @@ def render_path(
         size = min(max(minimum, ideal), usable - used - minimum * (len(groups) - i - 1))
         used += size
         active = first <= index < last
-        color = colors[min(i, len(colors) - 1)]
-        following = colors[min(i + 1, len(colors) - 1)]
+        color = phase_color(i, palette)
+        following = phase_color(i + 1, palette)
         symbol = "▶" if active else "✓" if last <= index else "○"
         name = Text(f"{symbol} {label.capitalize()}", style=f"bold {color}" if active else palette.muted)
         if total:

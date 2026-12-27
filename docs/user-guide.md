@@ -93,7 +93,9 @@ The TUI has a small built-in theme pack: `Warmline`, `Midnight`, `High Contrast`
 
 These palettes are fixed local Tonepath palettes inspired by mature terminal color systems such as Solarized, Catppuccin, Dracula, and black/green music-player TUIs. Tonepath does not download external theme files and does not require Ghostty, iTerm, oh-my-zsh, or any terminal theme to be installed. Fonts are controlled by your terminal app, not Tonepath. Use a readable monospace font in Ghostty, iTerm, Terminal, or your preferred terminal.
 
-At 80×24, the queue uses the full width. Press `w` for the current track’s selection evidence or `?` for all shortcuts, then `Esc` to return. Wider windows show the queue and explanation side by side. The bottom bar shows the shortcuts that fit, and `e` expands the latest event into a scrollable log.
+**Up Next** lists only the songs after the current one. If Now shows `03 / 07`, the list starts at `04`. Each song uses its phase color from the Path bar. `♥` and `×` mark likes and dislikes. `!` flags a possible mismatch or uncertainty about vocals.
+
+**Why This Track** explains the current choice and shows the available audio estimates. At 80×24, Up Next uses the full width. At any size, press `w` for the full evidence or `?` for all shortcuts, then `Esc` to return. The bottom bar prioritizes the current action. Press `e` to expand the latest event into a scrollable log.
 
 **Path** shows the whole queue. Each phase is labeled with its planned start time from the first song. For example, `Focus 28:39` means the first focus track starts 28 minutes and 39 seconds into the queue. The diamond marks your position, not time spent listening. Skipping a song moves it forward. If track lengths are missing, the path uses track order and omits the timestamps.
 
@@ -401,7 +403,7 @@ In the player, choose the action that matches what you mean:
 
 For example, pressing `+` at bedtime won't lower that song's ranking on tomorrow's run. With history on, temporary feedback can inform suggestions, but only applying a suggestion creates a lasting preference. Older feedback is kept as evidence and no longer directly lowers scores. Saved paths and their original explanations are unchanged.
 
-The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time. `checked` means a safety check ran; `caution` means the track has conflicting evidence. Neither label guarantees that a song will feel calm.
+The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time.
 
 Inspect and manage profile learning:
 

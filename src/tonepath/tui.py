@@ -43,8 +43,8 @@ from tonepath.profile import (
 )
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
-from tonepath.tui_path import format_clock, gradient, rail, render_path, spaced
-from tonepath.selector import empty_path_guidance
+from tonepath.tui_path import format_clock, gradient, phase_color, rail, render_path, spaced
+from tonepath.selector import empty_path_guidance, sleep_calm_risk_label
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES, TonepathPalette, next_theme, normalize_theme
 
 try:
@@ -54,6 +54,7 @@ try:
     from textual.containers import Horizontal, Vertical, VerticalScroll
     from textual.theme import Theme
     from textual.screen import ModalScreen
+    from textual.widget import Widget
     from textual.worker import Worker, WorkerState
     from textual.widgets import Button, DataTable, Input, RichLog, Static, TextArea
 except ImportError as exc:  # pragma: no cover - exercised before dependency install
@@ -228,26 +229,27 @@ class TonepathApp(App[None]):
         margin-bottom: 1;
     }
 
-    #queue {
+    #up-next {
         width: 3fr;
+        padding: 0 1 0 2;
+    }
+
+    #queue-heading, #why-heading {
+        height: 2;
+        border-bottom: solid $foreground 20%;
+    }
+
+    #queue {
         height: 1fr;
-        background: $panel;
-        border: round $surface;
-        border-title-color: $primary;
+        background: $background;
+        background-tint: transparent;
         color: $foreground;
     }
 
-    #queue .datatable--header,
     #profile-rules .datatable--header {
         text-style: bold;
         color: $primary;
         background: $surface;
-    }
-
-    #queue .datatable--cursor {
-        text-style: bold;
-        color: auto;
-        background: $primary;
     }
 
     #profile-rules .datatable--cursor {
@@ -256,12 +258,15 @@ class TonepathApp(App[None]):
         background: $primary;
     }
 
-    #queue .datatable--odd-row {
-        background: $panel;
+    #right-pane.preview {
+        padding: 0 2;
+        border-left: solid $foreground 20%;
     }
 
-    #queue .datatable--even-row {
-        background: $surface;
+    #right-pane.preview #why-panel {
+        border: none;
+        background: $background;
+        padding: 0;
     }
 
     #why-panel,
@@ -298,12 +303,13 @@ class TonepathApp(App[None]):
     #event-log {
         height: 1;
         margin: 0 1;
-        background: $surface;
+        background: $background;
     }
 
     #event-summary { padding: 0 1; color: $foreground; }
     #event-log RichLog { display: none; height: 1fr; }
     #event-log.expanded {
+        background: $surface;
         height: 30%;
         max-height: 16;
         border: round $panel;
@@ -314,7 +320,7 @@ class TonepathApp(App[None]):
     #event-log.expanded RichLog { display: block; }
 
     .narrow #right-pane { display: none; margin-left: 0; }
-    .narrow #body.reading #queue { display: none; }
+    .narrow #body.reading #up-next { display: none; }
     .narrow #body.reading #right-pane { display: block; }
 
     .short #timeline { height: 3; padding: 0 2; }
@@ -395,6 +401,7 @@ class TonepathApp(App[None]):
         self.intent_note: str | None = None
         self.playback_mode = "Manual"
         self.events_expanded = False
+        self.focus_before_events: Widget | None = None
         self.right_panel = "why"
         self.memory_draft = ""
         self.memory_busy = False
@@ -424,8 +431,11 @@ class TonepathApp(App[None]):
         yield Static("", id="timeline")
         yield Static("", id="now-playing")
         with Horizontal(id="body"):
-            yield PlayerQueue(id="queue", cursor_type="row")
+            with Vertical(id="up-next"):
+                yield Static("", id="queue-heading")
+                yield PlayerQueue(id="queue", show_header=False, show_cursor=False, cell_padding=0)
             with Vertical(id="right-pane"):
+                yield Static("", id="why-heading")
                 with VerticalScroll(id="why-panel"):
                     yield Static("", id="why-text")
                 yield TextArea(
@@ -1389,10 +1399,17 @@ class TonepathApp(App[None]):
         self.query_one("#event-log").set_class(self.events_expanded, "expanded")
         log = self.query_one("#event-log RichLog", RichLog)
         if self.events_expanded:
-            log.focus()
+            self.focus_before_events = self.focused
+            self.set_focus(log)
             self.call_after_refresh(log.scroll_end, animate=False)
-        elif log.has_focus:
-            self.set_focus(None)
+        else:
+            if log.has_focus:
+                # A focusless player would send keys to Request on return from History.
+                target = self.focus_before_events
+                if target not in self.screen.focus_chain:
+                    target = self.query_one("#queue", DataTable)
+                self.set_focus(target)
+            self.focus_before_events = None
         self.apply_panel_titles()
 
     def action_focus_prompt(self) -> None:
@@ -1953,53 +1970,64 @@ class TonepathApp(App[None]):
         self.refresh_queue()
 
     def refresh_queue(self) -> None:
-        """Refresh the queue table."""
+        """Show what follows Now, numbered against the entire loaded path."""
 
-        if self.runner is None:
-            return
         table = self.query_one("#queue", PlayerQueue)
         table.column_budget = table.size.width
         table.clear(columns=True)
-        # Budget terminal cells, including both cell gutters and a vertical scrollbar.
-        width = table.size.width - 2
-        artist_width = min(32, width // 5) if width >= 88 else 0
-        fit_width = 19 if width - artist_width >= 80 else 11
-        columns = {"#": 3, "Phase": 11, "Track": 0}
-        if artist_width:
-            columns["Artist"] = artist_width
-        columns.update(Fit=fit_width, You=3)
-        if width >= 65:
-            columns["Time"] = 6
-        title_width = max(6, width - sum(columns.values()) - 2 * len(columns))
-        columns["Track"] = title_width
-        for label, cells in columns.items():
-            table.add_column(label, width=cells)
-        candidates = []
-        current = self.runner.current()
-        if current is not None:
-            candidates.append(("now", current))
-        candidates.extend((f"+{index}", candidate) for index, candidate in enumerate(self.runner.upcoming(), start=1))
+        palette = self.palette
+        count = max(0, len(self.runner.queue) - self.runner.current_index - 1) if self.runner else 0
+        caption = "1 track" if count == 1 else f"{count} tracks"
+        if not count:
+            caption = "End of path" if self.runner and self.runner.queue else ""
+        self.query_one("#queue-heading", Static).update(Text.assemble(
+            ("UP NEXT", f"bold {palette.primary}"), (f"  {caption}", palette.muted)
+        ))
+        if not self.runner or not count:
+            return
 
-        for position, candidate in candidates:
-            current = position == "now"
+        # Reserve a scrollbar and drop the artist before squeezing the title.
+        width = table.size.width - 2
+        columns = {"#": 6, "Track": 0}
+        if width >= 84:
+            columns["Artist"] = min(32, width // 4)
+        columns.update(Phase=13, Marks=3, Time=6)
+        columns["Track"] = max(6, width - sum(columns.values()))
+        for label, size in columns.items():
+            table.add_column(label, width=size)
+
+        # Count transitions from the start, including phases already passed.
+        phase_index = -1
+        previous = None
+        for number, candidate in enumerate(self.runner.queue, start=1):
+            label = candidate.phase.label
+            if label != previous:
+                phase_index += 1
+                previous = label
+            if number <= self.runner.current_index + 1:
+                continue
+            color = phase_color(phase_index, palette)
             track = candidate.track
             title = fallback_track_label(track.title, track.path.name)
             cells = [
-                queue_cell(queue_marker(position), current=current, align="center", palette=self.palette),
-                queue_cell(candidate.phase.label, current=current, palette=self.palette),
-                queue_cell(truncate(title, title_width), current=current, palette=self.palette),
+                Text.assemble((f"{number:02}  ", palette.muted), ("│", color)),
+                Text(truncate(title, columns["Track"] - 2), style=palette.text),
             ]
-            if artist_width:
-                cells.append(queue_cell(truncate(display_artist(track), artist_width), current=current, palette=self.palette))
-            fit = self.fit_label(candidate)
-            if cell_len(fit) > fit_width:
-                fit = fit.split()[0]
-            cells.append(fit_cell(fit, current=current, palette=self.palette))
-            cells.append(reaction_cell(self.track_reaction(track.id), current=current, palette=self.palette))
-            if "Time" in columns:
-                duration = format_clock(track.duration) if track.duration else "--:--"
-                cells.append(queue_cell(duration, current=current, align="right", palette=self.palette))
-            table.add_row(*cells)
+            if "Artist" in columns:
+                cells.append(Text(truncate(display_artist(track), columns["Artist"] - 2), style=palette.muted))
+            marks = Text()
+            reaction = self.track_reaction(track.id)
+            if reaction == "liked":
+                marks.append("♥", style=palette.accent)
+            elif reaction == "disliked":
+                marks.append("×", style=palette.warning)
+            if fit_caution(candidate):
+                marks.append("!", style=f"bold {palette.warning}")
+            duration = format_clock(track.duration) if track.duration else "--:--"
+            table.add_row(
+                *cells, Text(label.capitalize(), style=color), marks,
+                Text(duration, style=palette.muted, justify="right"),
+            )
 
     def timeline_text(self) -> str:
         """Return a compact path timeline for the current plan."""
@@ -2108,58 +2136,60 @@ class TonepathApp(App[None]):
             return self.ai_assist_panel_text()
         if self.right_panel == "details" and self.runner is not None:
             return self.runner.current_explanation()
-        if self.runner is None:
-            return "Why panel\n\nA verifiable explanation appears after Tonepath creates a listening path."
-        candidate = self.runner.current()
+        return self.track_summary().plain
+
+    def track_summary(self) -> Text:
+        """Lead with the trade-off; leave the full scoring evidence to w."""
+
+        palette = self.palette
+        candidate = self.runner.current() if self.runner else None
         if candidate is None:
-            return "Why panel\n\nNo current track."
-        features = self.store.get_features(candidate.track.id) if self.store is not None and candidate.track.id else None
-        energy = "unknown" if features is None or features.energy is None else f"{features.energy:.2f}"
-        loudness = "unknown" if features is None or features.loudness is None else f"{features.loudness:.1f} dBFS"
-        bpm = bpm_text(features.bpm if features is not None else None)
-        vocalness = vocalness_text(features.vocalness if features is not None else None)
-        unknowns = []
-        if features is None or features.bpm is None:
-            unknowns.append("BPM")
-        if features is None or features.vocalness is None:
-            unknowns.append("vocalness")
-        unknown = "none" if not unknowns else " · ".join(unknowns)
-        return "\n".join(
-            [
-                "Why",
-                self.human_fit_text(candidate),
-                *(f"At selection: {reason}" for reason in candidate.reasons if reason.startswith(PREFERENCE_REASON_PREFIXES)),
-                "Evidence",
-                f"Confidence {confidence_label(candidate.confidence)} · Energy {energy}",
-                f"BPM {bpm} · Loudness {loudness}",
-                f"Vocalness {vocalness}",
-                f"Missing evidence: {unknown}",
-            ]
-        )
+            return Text("Choose a path to see why a track was picked.", style=palette.muted)
+        caution = fit_caution(candidate)
+        summary = Text()
+        if caution:
+            summary.append(f"! {candidate.phase.label.capitalize()}: {caution}", style=palette.warning)
+        else:
+            summary.append(self.human_fit_text(candidate), style=palette.text)
+        for reason in candidate.reasons:
+            if reason.startswith(PREFERENCE_REASON_PREFIXES):
+                summary.append(f"\nAt selection: {reason}", style=palette.muted)
+
+        features = self.store.get_features(candidate.track.id) if self.store and candidate.track.id else None
+        if features is None:
+            summary.append("\n\nNo audio measurements available.", style=palette.muted)
+            return summary
+        summary.append("\n")
+        for label, value, color in (
+            ("Vocals", features.vocalness, palette.secondary),
+            ("Energy", features.energy, palette.primary),
+        ):
+            summary.append(f"\n{label}   ", style=palette.text)
+            if value is None:
+                summary.append("unknown", style=palette.muted)
+            else:
+                summary.append(evidence_meter(value), style=color)
+                summary.append(f"  {value:.2f}", style=f"bold {color}")
+        tempo = f"{features.bpm:.0f} BPM" if features.bpm is not None else "Tempo unknown"
+        level = f"{features.loudness:.1f} dBFS" if features.loudness is not None else "Level unknown"
+        summary.append(f"\n{tempo}  ·  {level}", style=palette.muted)
+        summary.append(f"\nConfidence: {candidate.confidence}", style=palette.muted)
+        return summary
 
     def human_fit_text(self, candidate: CandidateScore) -> str:
-        """Return a short user-facing explanation for the current candidate."""
+        """Explain the strongest relevant signal without promising a perfect fit."""
 
-        notes: list[str] = []
-        caution = has_fit_caution(candidate)
-        if any("conflicts with no-vocals" in reason or "vocal-heavy" in reason for reason in candidate.reasons):
-            notes.append("may have more voice than requested")
-        if any("overstimulating" in reason or "phase stimulation penalty" in reason for reason in candidate.reasons):
-            notes.append("may be too stimulating for this phase")
-        if any("semantic risk" in reason for reason in candidate.reasons):
-            notes.append("has a calm-fit caution from local tags")
-        if any("low-stimulation" in reason or "sleep/calm" in reason for reason in candidate.reasons):
-            notes.append("was down-ranked by low-stimulation checks; suitability is not guaranteed")
-        if any("vocalness feature supports" in reason for reason in candidate.reasons):
-            notes.append("has low-vocal evidence")
-        if any("uplift phase valence is low" in reason for reason in candidate.reasons):
-            notes.append("may stay too low in mood for a gentle lift")
-        elif any("uplift phase" in reason for reason in candidate.reasons):
-            notes.append("has evidence supporting a gentle lift")
-        if not notes:
-            notes.append("matches this phase better than nearby candidates")
-        verdict = "Selected with caution" if caution else "Selected"
-        return f"{verdict} for {candidate.phase.label}; {'; '.join(notes[:2])}."
+        phase = candidate.phase.label.capitalize()
+        reasons = candidate.reasons
+        if any("vocalness feature supports" in r for r in reasons):
+            return f"{phase}: a low vocal score suggests fewer distractions from voices."
+        if any("uplift phase valence fit" in r for r in reasons):
+            return f"{phase}: a brighter mood for a gentle lift."
+        if "energy feature contributes to phase fit" in reasons:
+            return f"{phase}: the selection favors tracks near {candidate.phase.target_energy:.2f} energy."
+        if "genre fits a lower-energy phase" in reasons:
+            return f"{phase}: the genre suggests a quieter track."
+        return f"{phase}: limited evidence for this selection."
 
     def help_panel_text(self) -> str:
         """Return the full TUI keyboard help text."""
@@ -2200,6 +2230,7 @@ class TonepathApp(App[None]):
                 "i          AI Assist status",
                 "e          expand/collapse events",
                 "w          show full selection evidence",
+                "Up Next    ! possible mismatch, ♥ liked, × disliked",
                 "PgUp/PgDn  scroll open details, help or events",
                 "a / r      Codex audit / rerank preview",
                 "/ / n      prompt / new request",
@@ -2244,30 +2275,19 @@ class TonepathApp(App[None]):
     def why_panel_renderable(self) -> Text:
         """Return styled explanation preview content."""
 
+        if self.right_panel == "why":
+            return self.track_summary()
+        if self.right_panel == "details":
+            return Text(self.why_panel_text(), style=self.palette.text)
+
         text = Text()
         for line in self.why_panel_text().splitlines():
-            if line in {"Why", "Help", "AI Assist"}:
-                continue  # Already shown in the panel title.
-            if line in {"Evidence", "Playback", "Feedback", "Tools", "Theme"} or line.startswith("Missing evidence"):
-                if text:
-                    text.append("\n")
-                if line == "Evidence":
-                    style = self.palette.secondary
-                elif line.startswith("Missing evidence"):
-                    style = self.palette.muted
-                else:
-                    style = self.palette.primary
-                text.append(line, style=f"bold {style}")
+            if line in {"Help", "AI Assist"}:
                 continue
             if text:
                 text.append("\n")
-            if "caution" in line or "risk" in line:
-                style = self.palette.warning
-            elif line.startswith("Confidence") or line.startswith("BPM") or line.startswith("Vocalness"):
-                style = self.palette.muted
-            else:
-                style = self.palette.text
-            text.append(line, style=style)
+            heading = line in {"Playback", "Feedback", "Tools", "Theme"}
+            text.append(line, style=f"bold {self.palette.primary}" if heading else self.palette.text)
         return text
 
     def render_intake(self) -> None:
@@ -2291,29 +2311,7 @@ class TonepathApp(App[None]):
             )
         )
         self.refresh_right_panel()
-        table = self.query_one("#queue", DataTable)
-        table.clear(columns=False)
-
-    def fit_label(self, candidate: CandidateScore) -> str:
-        """Return a short queue label that explains candidate fit at a glance."""
-
-        features = self.store.get_features(candidate.track.id) if self.store is not None and candidate.track.id else None
-        labels: list[str] = []
-        if has_fit_caution(candidate):
-            labels.append("caution")
-        if any("vocalness feature supports" in reason for reason in candidate.reasons):
-            labels.append("low-vocal")
-        if any("low-stimulation" in reason or "sleep/calm" in reason for reason in candidate.reasons):
-            labels.append("checked")
-        if any("uplift phase" in reason for reason in candidate.reasons) and not any("valence is low" in reason for reason in candidate.reasons):
-            labels.append("uplift")
-        if features is None:
-            labels.append("low-info")
-        elif (features.energy is not None and features.energy >= 0.65) or (features.bpm is not None and features.bpm >= 140.0):
-            labels.append("high-energy")
-        if not labels:
-            labels.append("fit")
-        return " ".join(labels[:2])
+        self.refresh_queue()
 
     def library_count(self) -> int:
         """Return the number of scanned tracks available to the TUI."""
@@ -2408,6 +2406,7 @@ class TonepathApp(App[None]):
             ("u", "Dislike"),
             ("w", "Why"),
             ("<", "Prev"),
+            ("/", "Request"),
             ("m", "Mode"),
             ("Ctrl+L", "History"),
             ("d", "Data"),
@@ -2431,18 +2430,22 @@ class TonepathApp(App[None]):
             commands.insert(0, ("Enter", "Submit"))
             commands.insert(1, ("Esc", "Done"))
             commands.insert(2, ("Ctrl+Q", "Quit"))
+        # Emphasize the current action, then keep a stable Help anchor on the right.
+        palette = self.palette
         text = Text(no_wrap=True, overflow="ellipsis")
-        # Keep shortcuts whole and reserve the final slot for Help.
-        available = self.size.width
-        for key, label in dict(commands + [("?", "Help")]).items():
-            needed = len(key) + len(label) + 3 + bool(text)
-            if key != "?" and text.cell_len + needed + len("  ?  Help") > available:
+        help_key = Text.assemble(("?  ", f"bold {palette.secondary}"), ("Help ", palette.text))
+        for key, label in dict(commands).items():
+            width = len(key) + len(label) + 3 + bool(text)
+            if text.cell_len + width + 1 + help_key.cell_len > self.size.width:
                 continue
             if text:
                 text.append(" ")
-            text.append(f" {key} ", style=f"bold {self.palette.background} on {self.palette.primary}")
-            text.append(f" {label}", style=f"bold {self.palette.text}")
-        return text
+                style = f"bold {palette.secondary}"
+            else:
+                style = f"bold {palette.background} on {palette.primary}"
+            text.append(f" {key} ", style=style)
+            text.append(f" {label}", style=palette.text)
+        return spaced(text, help_key, self.size.width)
 
     def status_ai_label(self, settings: config.TonepathConfig) -> str:
         """Return a compact AI Assist label for the status bar."""
@@ -2536,16 +2539,19 @@ class TonepathApp(App[None]):
     def log_event(self, message: str) -> None:
         """Append an event to the bottom log panel."""
 
-        summary = Text("e Events  ", style=f"bold {self.palette.secondary}", no_wrap=True, overflow="ellipsis")
-        summary.append(" ".join(message.splitlines()))
+        summary = Text(no_wrap=True, overflow="ellipsis")
+        summary.append(" e Events  ", style=self.palette.secondary)
+        summary.append(" ".join(message.splitlines()), style=self.palette.muted)
         self.query_one("#event-summary", Static).update(summary)
         self.query_one("#event-log RichLog", RichLog).write(message)
 
     def apply_panel_titles(self) -> None:
         """Apply stable panel titles to the TUI widgets."""
 
-        self.query_one("#queue", DataTable).border_title = "Queue"
-        titles = {"why": "Why this track · w Details", "details": "Why · Esc Back", "help": "Help · Esc Back", "ai_assist": "AI Assist · Esc Back"}
+        self.query_one("#why-heading", Static).update(Text.assemble(
+            ("WHY THIS TRACK", f"bold {self.palette.secondary}"), ("   w Details", self.palette.muted)
+        ))
+        titles = {"details": "Why · Esc Back", "help": "Help · Esc Back", "ai_assist": "AI Assist · Esc Back"}
         self.query_one("#why-panel").border_title = titles.get(self.right_panel, "Why")
         memory_input = self.query_one("#memory-input", TextArea)
         memory_input.border_title = "Memory"
@@ -2562,6 +2568,8 @@ class TonepathApp(App[None]):
         if self.right_panel != "memory" and bool(getattr(memory_input, "display", False)):
             self.memory_draft = memory_input.text
         self.query_one("#body").set_class(self.right_panel != "why", "reading")
+        self.query_one("#right-pane").set_class(self.right_panel == "why", "preview")
+        self.query_one("#why-heading").display = self.right_panel == "why"
         self.query_one("#why-panel").display = self.right_panel in {"why", "details", "help", "ai_assist"}
         memory_input.display = self.right_panel == "memory"
         self.query_one("#memory-profile", Static).display = self.right_panel == "memory_profile"
@@ -2725,14 +2733,14 @@ class TonepathApp(App[None]):
         self.refresh_preference_detail()
         if not items:
             message = self.memory_status_message or "No pending memory suggestions."
-            table.add_row(queue_cell(message, palette=self.palette), height=None)
+            table.add_row(Text(message, style=self.palette.muted), height=None)
             return
         for index, item in enumerate(items):
             changes = item["changes"]
             noun = "change" if len(changes) == 1 else "changes"
             heading = f"{index + 1}. {item['scope']} · {len(changes)} {noun} · {item['confidence']} confidence"
             lines = [heading, *(f"• {change}" for change in changes)]
-            table.add_row(queue_cell("\n".join(lines), palette=self.palette), key=str(item["id"]), height=None)
+            table.add_row(Text("\n".join(lines), style=self.palette.muted), key=str(item["id"]), height=None)
         table.move_cursor(row=self.selected_memory_suggestion_index, column=0, animate=False)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -2764,72 +2772,25 @@ def truncate(value: str, limit: int) -> str:
     return set_cell_size(value, max(limit - 1, 0)).rstrip() + "…"
 
 
-def queue_marker(position: str) -> str:
-    """Return a compact queue marker for the current and upcoming tracks."""
+def fit_caution(candidate: CandidateScore) -> str | None:
+    """Use one explanation for both the queue warning and the current track."""
 
-    if position == "now":
-        return "▶"
-    return position.replace("+", "")
-
-
-def queue_cell(value: str, current: bool = False, align: str | None = None, palette: TonepathPalette | None = None) -> Text:
-    """Return a styled queue table cell."""
-
-    active_palette = palette or PALETTE_BY_KEY["warmline"]
-    style = f"bold {active_palette.primary}" if current else active_palette.muted
-    return Text(value, style=style, justify=align)
-
-
-def fit_cell(value: str, current: bool = False, palette: TonepathPalette | None = None) -> Text:
-    """Return a queue fit label with compact semantic color coding."""
-
-    active_palette = palette or PALETTE_BY_KEY["warmline"]
-    text = Text(justify=None)
-    labels = value.split()
-    for index, label in enumerate(labels):
-        if index:
-            text.append(" ")
-        style = fit_label_style(label, active_palette, current=current)
-        text.append(label, style=style)
-    return text
-
-
-def reaction_cell(
-    reaction: TrackReaction | None,
-    current: bool = False,
-    palette: TonepathPalette | None = None,
-) -> Text:
-    """Render a stable personal reaction independently from fit evidence."""
-
-    active_palette = palette or PALETTE_BY_KEY["warmline"]
-    if reaction == "liked":
-        return Text("♥", style=f"bold {active_palette.success}", justify="center")
-    if reaction == "disliked":
-        return Text("×", style=f"bold {active_palette.warning}", justify="center")
-    style = f"bold {active_palette.primary}" if current else active_palette.muted
-    return Text("", style=style, justify="center")
-
-
-def has_fit_caution(candidate: CandidateScore) -> bool:
-    """Use the same caution signals for Queue and Why."""
-
-    markers = ("semantic risk", "penalty", "valence is low", "vocal-heavy", "overstimulating", "conflicts with no-vocals")
-    return any(marker in reason for reason in candidate.reasons for marker in markers)
-
-
-def fit_label_style(label: str, palette: TonepathPalette, current: bool = False) -> str:
-    """Return the rich style for a compact queue fit label."""
-
-    prefix = "bold " if current else ""
-    if label == "caution" or label == "high-energy":
-        return f"{prefix}{palette.warning}"
-    if label in {"low-vocal", "checked"}:
-        return f"{prefix}{palette.secondary}"
-    if label == "uplift":
-        return f"{prefix}{palette.success}"
-    if label == "low-info":
-        return f"{prefix}{palette.muted}"
-    return f"{prefix}{palette.primary if current else palette.text}"
+    for reason in candidate.reasons:
+        if reason.startswith("semantic risk: "):
+            risk = reason.removeprefix("semantic risk: ").partition(" for ")[0]
+            return f"local tags suggest {sleep_calm_risk_label(risk)} music, which may be distracting."
+    signals = " ".join(r for r in candidate.reasons if not r.startswith(PREFERENCE_REASON_PREFIXES))
+    if "conflicts with no-vocals" in signals or "vocal-heavy" in signals:
+        return "vocals may be more prominent than you wanted."
+    if "valence is low" in signals or "sad/dark/tension" in signals:
+        return "the mood may stay low instead of lifting."
+    if "penalty" in signals or "overstimulating" in signals:
+        return "this track may be too intense for this stage."
+    if "inconclusive" in signals or "vocalness is unknown" in signals:
+        return "the analysis can't rule out vocals."
+    if "fallback:" in signals:
+        return "none of the remaining tracks fully matched this stage."
+    return None
 
 
 def playback_symbol(status: str) -> str:
@@ -2859,37 +2820,11 @@ def pulse_meter(level: float, tick: int, width: int = 8) -> str:
     return "".join(values)
 
 
-def bpm_text(bpm: float | None) -> str:
-    """Return a compact BPM label without inventing missing tempo."""
+def evidence_meter(value: float) -> str:
+    """Show a normalized estimate; only draw a meter when the value is known."""
 
-    if bpm is None:
-        return "unknown"
-    return f"{bpm:.0f}"
-
-
-def vocalness_text(vocalness: float | None) -> str:
-    """Return a compact vocalness label without inventing missing vocals."""
-
-    if vocalness is None:
-        return "unknown"
-    return f"{vocalness:.2f}"
-
-
-def energy_meter(energy: float | None) -> str:
-    """Return a five-step static energy strip."""
-
-    if energy is None:
-        return "▯▯▯▯▯"
-    filled = min(max(round(energy * 5), 0), 5)
-    return "▮" * filled + "▯" * (5 - filled)
-
-
-def confidence_label(confidence: str) -> str:
-    """Return a compact confidence label for narrow queue cells."""
-
-    if confidence == "medium":
-        return "med"
-    return confidence
+    filled = min(max(round(value * 10), 0), 10)
+    return "▮" * filled + "▯" * (10 - filled)
 
 
 def should_auto_open_setup() -> bool:

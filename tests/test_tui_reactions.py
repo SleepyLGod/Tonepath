@@ -51,16 +51,20 @@ class TrackReactionTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.runner.queue, original_queue)
                     self.assertEqual(app.runner.current_index, original_index)
                     self.assertIn("Disliked", app.now_playing_text())
-                    labels = [column.label.plain for column in app.query_one("#queue").columns.values()]
-                    self.assertIn("You", labels)
-                    current_row = app.query_one("#queue").get_row_at(0)
-                    self.assertTrue(any(getattr(cell, "plain", str(cell)) == "×" for cell in current_row))
+                    table = app.query_one("#queue")
+                    self.assertEqual(table.row_count, len(original_queue) - 1)
+                    self.assertNotIn("×", "".join(cell.plain for cell in table.get_row_at(0)))
 
                     await pilot.press("u")
                     self.assertIsNone(app.store.get_track_reaction(track_id))
                     await pilot.press("l")
                     self.assertEqual(app.store.get_track_reaction(track_id), "liked")
                     self.assertIn("Liked", app.now_playing_text())
+                    await pilot.press(">", "u", "<")
+                    self.assertIn("×", "".join(cell.plain for cell in table.get_row_at(0)))
+                    await pilot.press(*([">"] * (len(original_queue) - 1)))
+                    self.assertEqual(table.row_count, 0)
+                    self.assertIn("End of path", app.query_one("#queue-heading").render().plain)
                     await pilot.press("ctrl+q")
 
     async def test_reaction_shortcuts_are_plain_text_in_request_input(self) -> None:

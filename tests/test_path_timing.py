@@ -188,5 +188,6 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("n", *"focus 20m", "enter")
             self.assertIn("Target 20m", player.timeline_text())
             self.assertIn("Queue 20m", player.timeline_renderable().plain)
-            self.assertEqual(player.query_one("#queue").row_count, 10)
+            self.assertEqual(len(player.runner.queue), 10)
+            self.assertEqual(player.query_one("#queue").row_count, 9)
             await pilot.press("ctrl+q")

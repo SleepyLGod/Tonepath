@@ -18,18 +18,13 @@ from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
 from tonepath.tui import (
     TonepathApp,
-    bpm_text,
-    confidence_label,
-    energy_meter,
-    fit_cell,
+    fit_caution,
     format_clock,
     playback_symbol,
     profile_learning_hint,
     pulse_meter,
-    queue_marker,
-    vocalness_text,
 )
-from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES
+from tonepath.tui_theme import PALETTES
 from textual import events
 from textual.theme import Theme
 from textual.worker import WorkerState
@@ -125,7 +120,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 app.playback_status = "Paused"
                 app.refresh_playback_surfaces()
                 table = app.query_one("#queue", DataTable)
-                for width, height in [(80, 24), (120, 36), (160, 45), (120, 24), (80, 36)]:
+                for width, height in [(80, 24), (103, 24), (104, 24), (120, 36), (160, 45), (120, 24), (80, 36)]:
                     await pilot.resize_terminal(width, height)
                     await pilot.pause()
                     with self.subTest(size=(width, height)):
@@ -142,10 +137,15 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertGreaterEqual(table.content_size.height, 6)
                         self.assertEqual(table.max_scroll_x, 0)
                         self.assertLessEqual(app.query_one("#event-log").size.height, 2)
-                        self.assertEqual("Why this track" in frame, width >= 120)
-                        self.assertEqual("Artist" in frame, width >= 160)
-                        self.assertIn("Time", frame)
-                        self.assertIn("4:00", next(row for row in frame.splitlines() if "▶" in row and "春天" in row))
+                        self.assertIn(f"UP NEXT  {len(queue) - 1} tracks", frame)
+                        self.assertEqual("WHY THIS TRACK" in frame, width >= 104)
+                        row = next(row for row in frame.splitlines() if "02  │" in row)
+                        self.assertIn("春天", row)
+                        self.assertIn("4:00", row)
+                        self.assertIn(queue[1].phase.label.capitalize(), row)
+                        # A full-width queue at 103 columns is wider than the split view at 120.
+                        self.assertEqual("A very long" in row, width in {103, 160})
+                        self.assertTrue(frame.splitlines()[-1].rstrip().endswith("?  Help"))
                         self.assertIs(app.runner, runner)
                         self.assertEqual(app.runner.queue, queue)
                         self.assertEqual(app.runner.current_index, 0)
@@ -189,6 +189,23 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(app.query_one("#queue").region.height, 3)
                 self.assertEqual((request.value, request.cursor_position), draft)
                 self.assertEqual(app.memory_draft, "my")
+
+    async def test_closing_events_then_history_returns_keys_to_player(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            async with app.run_test(size=(80, 24)) as pilot:
+                prompt = app.query_one("#prompt-input", Input)
+                original = prompt.value
+                await pilot.press("e", "e", "ctrl+l", "escape", ">")
+                self.assertEqual(prompt.value, original)
+                self.assertEqual(app.runner.current_index, 1)
+                await pilot.press("?", "e", "escape", "pagedown")
+                await pilot.pause()
+                self.assertGreater(app.query_one("#why-panel").scroll_y, 0)
 
     async def test_preference_buttons_dismiss_and_remove_without_changing_loaded_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,7 +272,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.query_one("#memory-input", TextArea).text, "drmq")
                     await pilot.press("ctrl+q")
 
-    async def test_fit_labels_do_not_claim_penalized_tracks_are_safe_or_uplifting(self) -> None:
+    async def test_why_does_not_claim_penalized_tracks_are_safe_or_uplifting(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}, clear=True):
                 config.write_config(config.preset_config("private"))
@@ -268,10 +285,11 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         "sleep/calm safety penalty adjusted the score",
                         "uplift phase valence is low for gentle lift",
                     ))
-                    self.assertIn("caution", app.fit_label(candidate))
-                    self.assertNotIn("safe", app.fit_label(candidate))
-                    self.assertNotIn("uplift", app.fit_label(candidate))
-                    self.assertNotIn("Good fit", app.human_fit_text(candidate))
+                    reason = fit_caution(candidate)
+                    self.assertIsNotNone(reason)
+                    self.assertIn("may", reason.lower())
+                    self.assertNotIn("safe", reason)
+                    self.assertNotIn("Good fit", reason)
                     self.assertIn("Target 30m", app.timeline_renderable().plain)
                     await pilot.press("ctrl+q")
 
@@ -591,12 +609,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(app.query_one("#why-panel"))
                         self.assertIsNotNone(app.query_one("#event-log"))
                         self.assertIsNotNone(app.query_one("#command-bar"))
-                        self.assertEqual(app.query_one("#queue").ordered_columns[3].label.plain, "Fit")
-                        self.assertEqual(app.query_one("#queue").ordered_columns[4].label.plain, "You")
+                        table = app.query_one("#queue", DataTable)
+                        self.assertEqual(table.row_count, 1)
+                        self.assertIn(app.runner.queue[1].track.title, table.get_row_at(0)[1].plain)
                         self.assertIn("Energy", app.why_panel_text())
-                        self.assertIn("Why", app.why_panel_text())
-                        self.assertIn("Evidence", app.why_panel_text())
-                        self.assertIn("Missing evidence", app.why_panel_text())
+                        self.assertIn("Vocals", app.why_panel_text())
+                        self.assertNotIn("Missing evidence: none", app.why_panel_text())
                         self.assertIn("irritated → focus", app.timeline_text())
                         self.assertIn("▶", app.timeline_renderable().plain)
                         self.assertIn("✓ Private", app.privacy_text())
@@ -636,22 +654,10 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
 
                 app = TonepathApp("我现在很烦，想半小时后进入写代码状态，不要人声")
                 async with app.run_test() as pilot:
-                    self.assertIn("Energy 0.42", app.why_panel_text())
-                    self.assertEqual(bpm_text(None), "unknown")
-                    self.assertEqual(bpm_text(118.0), "118")
-                    self.assertEqual(vocalness_text(None), "unknown")
-                    self.assertEqual(vocalness_text(0.24), "0.24")
-                    self.assertEqual(energy_meter(None), "▯▯▯▯▯")
-                    self.assertEqual(energy_meter(0.42), "▮▮▯▯▯")
+                    self.assertRegex(app.why_panel_text(), r"Energy.*0\.42")
                     self.assertEqual(format_clock(64.9), "1:04")
                     self.assertEqual(playback_symbol("Paused"), "Ⅱ")
                     self.assertNotEqual(pulse_meter(0.5, 0), pulse_meter(0.5, 1))
-                    self.assertEqual(queue_marker("now"), "▶")
-                    self.assertEqual(queue_marker("+1"), "1")
-                    self.assertEqual(confidence_label("medium"), "med")
-                    fit = fit_cell("caution low-vocal", palette=PALETTE_BY_KEY["warmline"])
-                    self.assertEqual(fit.plain, "caution low-vocal")
-                    self.assertGreaterEqual(len(fit.spans), 2)
                     self.assertIsNotNone(app.store)
                     track = app.store.get_track(track_id) if app.store is not None else None
                     self.assertIsNotNone(track)
@@ -662,7 +668,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         confidence="high",
                         reasons=("semantic risk: dramatic for low-stimulation phase", "vocalness feature supports no-vocals constraint"),
                     )
-                    self.assertEqual(app.fit_label(candidate), "caution low-vocal")
+                    self.assertIn("dramatic", fit_caution(candidate))
+                    app.runner.queue[0] = candidate
+                    self.assertTrue(app.why_panel_text().startswith("! Focus:"))
+                    self.assertIn("dramatic", app.why_panel_text())
+                    with patch.object(app.store, "get_features", return_value=None):
+                        summary = app.why_panel_text()
+                        self.assertIn("No audio measurements", summary)
+                        self.assertNotIn("0.00", summary)
                     await pilot.press("q")
 
     async def test_tui_play_starts_playback(self) -> None:
@@ -1698,7 +1711,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("An intentionally very long artist and orchestra display name", lines[1])
                     self.assertIn("1:04", lines[-1])
                     self.assertIn("vol 75%", lines[-1])
-                    self.assertIn("Energy 0.50", app.why_panel_text())
+                    self.assertRegex(app.why_panel_text(), r"Energy.*0\.50")
                     await pilot.press("q")
 
     async def test_tui_repeat_one_restarts_same_track_on_finish(self) -> None:
