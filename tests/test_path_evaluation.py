@@ -134,6 +134,60 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertNotIn(18, report["after"]["conflicts"])
         self.assertIn(18, report["new_original_conflicts"])
 
+    def test_more_energy_prefers_a_safe_alternative_even_to_a_liked_march(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET title='March' WHERE id=18")
+            self.store.conn.execute("UPDATE track_features SET energy=.52 WHERE track_id IN (17,18)")
+        self.store.set_track_reaction(18, "liked")
+        report, = self.feedback("focus, low stimulation", "--action", "more-energy")
+        self.assertNotIn(18, report["before"]["queue"])
+        self.assertNotIn(18, report["after"]["queue"])
+        self.assertIn(17, report["after"]["queue"])
+        self.assertEqual(report["new_original_conflicts"], [])
+        self.assertIn(18, self.feedback("energize", "--action", "more-energy")[0]["after"]["queue"])
+
+    def test_repeated_energy_feedback_keeps_lift_guards_and_honest_fallback(self) -> None:
+        prompt = "我有点难过，想慢慢开心一点，但不要太吵"
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM tracks WHERE id>6")
+            self.store.conn.execute("UPDATE track_features SET valence_estimate=.65")
+            self.store.conn.execute("UPDATE track_features SET bpm=145 WHERE track_id=6")
+        runner = SessionRunner(self.store, prompt)
+        current = runner.current()
+        runner.apply_feedback("no-vocals")
+        for _ in range(3):
+            runner.apply_feedback("too-slow")
+        self.assertEqual(runner.current(), current)
+        lift = [c for c in runner.upcoming() if c.phase.label == "lift"]
+        self.assertEqual(len(lift), 2)
+        self.assertTrue(all(c.phase.vocal_policy == "avoid" and c.phase.target_energy > .45 for c in lift))
+        self.assertIn("uplift phase valence fit adjusted the score", lift[0].reasons)
+        self.assertEqual(lift[-1].track.id, 6)
+        self.assertTrue(lift[-1].request_conflict)
+        self.assertIn("fallback:", " ".join(lift[-1].reasons))
+
+    def test_later_no_vocals_tightens_the_original_gentle_lift(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness=.6, valence_estimate=.7")
+        runner = SessionRunner(self.store, "我有点难过，想慢慢开心一点，但不要太吵")
+        runner.apply_feedback("too-slow")
+        self.assertIn("uplift phase valence fit adjusted the score", runner.queue[-1].reasons)
+        runner.apply_feedback("no-vocals")
+        self.assertNotIn("uplift phase valence fit adjusted the score", runner.queue[-1].reasons)
+        self.assertIn("inconclusive vocalness is risky for strict no-vocals constraint", runner.queue[-1].reasons)
+
+    def test_more_energy_does_not_turn_off_sleep_or_vocal_safety(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET bpm=130, vocalness=.8")
+        runner = SessionRunner(self.store, "calm")
+        runner.apply_feedback("too-slow")
+        runner.apply_feedback("too-slow")
+        upcoming = runner.upcoming()[0]
+        self.assertGreater(upcoming.phase.target_energy, .45)
+        self.assertTrue(upcoming.request_conflict)
+        self.assertIn("sleep/calm safety penalty adjusted the score", upcoming.reasons)
+        self.assertIn("vocal-heavy track is risky for low-stimulation phase", upcoming.reasons)
+
     def test_feedback_suite_and_arguments(self) -> None:
         results = self.feedback("--suite", "--action", "more-energy")
         self.assertEqual(len(results), len(load_benchmark_scenarios()))

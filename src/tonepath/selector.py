@@ -67,6 +67,7 @@ def select_path(
     preferences: PreferenceSnapshot | None = None,
     elapsed_sec: float = 0,
     remaining_slots: Mapping[str, int] | None = None,
+    base_plan: SessionPlan | None = None,
 ) -> list[CandidateScore]:
     """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
@@ -89,7 +90,7 @@ def select_path(
             timed = False
     remaining = {canonical_track_key(track) for track in tracks}
     transition: list[CandidateScore] = []
-    for phase in plan.phases:
+    for phase, original in zip(plan.phases, (base_plan or plan).phases, strict=True):
         last = phase.label == plan.phases[-1].label
         slots = len(remaining)
         if remaining_slots is not None:
@@ -100,9 +101,11 @@ def select_path(
         capacity = slots + 1 if last and transition and slots < len(remaining) else slots
         if timed and not last and (len(remaining) <= 1 or elapsed_sec >= phase.end_sec):
             continue
+        # Preserve the original safety thresholds and any later no-vocals request.
+        guard = replace(phase, target_energy=min(original.target_energy, phase.target_energy))
         candidates = [
             score_track(
-                store, track, phase, profile_enabled=profile_enabled,
+                store, track, phase, guard=guard, profile_enabled=profile_enabled,
                 preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
             )
             for track in tracks
@@ -227,12 +230,14 @@ def score_track(
     *,
     preferences: PreferenceSnapshot | None = None,
     avoid_gloom: bool = False,
+    guard: SessionPhase | None = None,
 ) -> CandidateScore:
-    """Score one track against one phase using explainable components."""
+    """Rank by the live target; use the stricter phase for conflicts and safety checks."""
 
     if track.id is None:
         raise ValueError("Track must be persisted before scoring.")
 
+    guard = guard or phase
     features = store.get_features(track.id)
     reaction = store.get_track_reaction(track.id) if preferences is None else preferences.reactions.get(track.id)
     score = 0.0
@@ -250,11 +255,11 @@ def score_track(
 
     if features:
         confidence = features.confidence
-        request_conflict = stimulation_risk_count(features, phase) > 0
+        request_conflict = stimulation_risk_count(features, guard) > 0
         score += feature_fit(features, phase)
         stimulation_penalty = phase_stimulation_penalty(features, phase)
         score -= stimulation_penalty
-        sleep_calm_penalty = sleep_calm_safety_penalty(features, phase)
+        sleep_calm_penalty = sleep_calm_safety_penalty(features, guard)
         score -= sleep_calm_penalty
         reasons.append(f"audio features available from {features.feature_source}")
         if features.energy is not None:
@@ -269,9 +274,9 @@ def score_track(
                 reasons.append("low-stimulation safety penalty adjusted the score")
         if sleep_calm_penalty:
             reasons.append("sleep/calm safety penalty adjusted the score")
-        if phase.target_energy <= 0.45 and features.vocalness is not None and features.vocalness >= 0.75:
+        if guard.target_energy <= 0.45 and features.vocalness is not None and features.vocalness >= 0.75:
             request_conflict = True
-            score -= vocal_heavy_low_stim_penalty(phase)
+            score -= vocal_heavy_low_stim_penalty(guard)
             reasons.append("vocal-heavy track is risky for low-stimulation phase")
     else:
         reasons.append("audio features unavailable; selection uses metadata and feedback")
@@ -281,13 +286,13 @@ def score_track(
 
     enrichment = store.list_enrichment(track.id)
     semantic_risks = low_stimulation_semantic_risks(track, enrichment)
-    semantic_penalty = low_stimulation_semantic_penalty(semantic_risks, phase)
+    semantic_penalty = low_stimulation_semantic_penalty(semantic_risks, guard)
     if semantic_penalty:
         request_conflict = True
         score -= semantic_penalty
         for risk in semantic_risks:
             reasons.append(f"semantic risk: {risk} for low-stimulation phase")
-            if sleep_calm_guard_applies(phase):
+            if sleep_calm_guard_applies(guard):
                 reasons.append(f"semantic risk: {sleep_calm_risk_label(risk)} for sleep/calm")
 
     affect_profile = affect_profile_from_enrichment(enrichment)
@@ -300,7 +305,7 @@ def score_track(
         if penalty:
             score -= penalty
             reasons.append("estimated mood may be darker than requested")
-    uplift_delta, uplift_reasons = gentle_uplift_adjustment(features, phase, semantic_risks, affect_profile)
+    uplift_delta, uplift_reasons = gentle_uplift_adjustment(features, guard, semantic_risks, affect_profile)
     if uplift_delta:
         score += uplift_delta
     reasons.extend(uplift_reasons)
@@ -310,14 +315,14 @@ def score_track(
             source_weight = vocalness_source_weight(features.feature_source)
             if features.vocalness <= 0.35:
                 bonus = 2.0 * source_weight
-                offset = no_vocals_stimulation_offset(features, phase, bonus)
+                offset = no_vocals_stimulation_offset(features, guard, bonus)
                 score += bonus - offset
                 reasons.append("vocalness feature supports no-vocals constraint")
                 if offset:
                     reasons.append("low vocalness but overstimulating for this phase")
             elif features.vocalness <= 0.4:
                 bonus = 1.0 * source_weight
-                offset = no_vocals_stimulation_offset(features, phase, bonus)
+                offset = no_vocals_stimulation_offset(features, guard, bonus)
                 score += bonus - offset
                 reasons.append("vocalness feature weakly supports no-vocals constraint")
                 if offset:
@@ -326,7 +331,7 @@ def score_track(
                 request_conflict = True
                 score -= 3.0 * source_weight
                 reasons.append("vocalness feature conflicts with no-vocals constraint")
-            elif features.vocalness >= 0.5 and is_low_stimulation_phase(phase):
+            elif features.vocalness >= 0.5 and is_low_stimulation_phase(guard):
                 score -= 0.6 * source_weight
                 reasons.append("vocalness feature is inconclusive for no-vocals constraint")
                 reasons.append("inconclusive vocalness is risky for strict no-vocals constraint")

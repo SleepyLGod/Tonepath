@@ -459,6 +459,8 @@ After `s`, `+`, `-` or `v`, check the Events line. `2 positions changed` can mea
 
 `Same track order` means the same songs stayed in the same order, even if the target changed. These adjustments apply to this path only.
 
+Asking for more energy keeps the original stage's safeguards. For example, a low-stimulation focus request still favors non-dramatic tracks, and pressing `v` still discourages vocals. If no conflict-free option remains, the player marks the fallback with `!`.
+
 For example, pressing `+` at bedtime won't lower that song's ranking on tomorrow's run. With history on, temporary feedback can inform suggestions, but only applying a suggestion creates a lasting preference. Older feedback is kept as evidence and no longer directly lowers scores. Saved paths and their original explanations are unchanged.
 
 The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time.

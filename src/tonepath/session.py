@@ -180,6 +180,7 @@ class SessionRunner:
         future = select_path(
             self.store,
             active_plan,
+            base_plan=self.base_plan,
             limit_per_phase=self.limit_per_phase,
             remaining_slots=slots,
             elapsed_sec=sum(item.track.duration or 0 for item in keep),

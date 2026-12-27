@@ -40,6 +40,12 @@ On the same 99-track library, compare the mean per song over the remaining queue
 - **Direction:** In both cases where the next song lost energy after requesting more, a short song fit the internal handoff better. For the ten-minute wake-up request, a 63-second track ranked 57th but within one point of the top score filled a 62-second gap. Next energy fell from 0.636 to 0.504. Seven more-energy paths also introduced tracks flagged under the original phase targets but not the adjusted ones. Raising target energy can switch off a low-stimulation guard.
 - **Timing:** Absolute target error grew in 13 of 25 timed adjustments, by 1 second to 9:45. The 45-minute work path went from 44:34 to 34:49. Shorter songs and per-phase slot limits left the queue short. In a diagnostic comparison, dropping those limits reached 43:12 with 11 songs instead of the original 10. This isolates a constraint, not a proposed change to the queue limit.
 
+## G2.1: Preserve the original request during feedback
+
+On the G1 library, raising the energy target used to switch off phase guards at thresholds such as 0.45. The 7 affected paths had 13 newly conflicting picks under the original targets (12 tag risks and one fast track). Keeping the stricter guard while scoring against the new target removed all 13. Initial selections, quieter and no-vocals reports were unchanged. A small library can still require a flagged fallback.
+
+More-energy feedback raised mean remaining energy in 7 of 15 cases instead of 6. Three still went down and two next songs still went in the opposite direction. Check those separately. Across the 10 timed requests, mean absolute error fell from 96.4 to 72.5 seconds. For G3, keep an eye on `Deep work for one hour, low stimulation, instrumental`: the adjusted queue went from 60:06 to 58:44. With 195 seconds left and one slot, the closest eligible timing choice within the score window lasted 119 seconds.
+
 ## Open Questions
 
 - **Intro vs full-track feel:** some tracks start brightly but settle into a calmer overall mood. Current features are mostly whole-track summaries and do not model intro/body changes.
