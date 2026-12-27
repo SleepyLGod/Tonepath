@@ -2026,6 +2026,25 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Up/Down", app.help_panel_text())
                     await pilot.press("q")
 
+    async def test_tui_ignores_playback_state_delivered_after_shutdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()):
+                async with app.run_test() as pilot:
+                    await pilot.press("space")
+                    self.assertEqual(app.playback_status, "Playing")
+                    result = app.read_playback_state_job(app.playback_generation)
+
+                # Deliver the in-flight result only once the playback widgets are gone.
+                previous_state = app.live_playback_state
+                worker = SimpleNamespace(result=result)
+                app.finish_playback_state_worker(worker, WorkerState.SUCCESS)  # type: ignore[arg-type]
+                self.assertIs(app.live_playback_state, previous_state)
+
     async def test_tui_transient_telemetry_failure_does_not_stop_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

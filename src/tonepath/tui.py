@@ -1958,7 +1958,7 @@ class TonepathApp(App[None]):
     def poll_playback_finished(self) -> None:
         """Update local session state when mpv exits without an explicit stop."""
 
-        if self.playback is None:
+        if not self.is_running or self.playback is None:
             return
         exit_code = self.playback.poll_exit()
         if exit_code is None:
@@ -2026,7 +2026,7 @@ class TonepathApp(App[None]):
         """Apply one background telemetry result without overreacting to a transient timeout."""
 
         self.playback_state_busy = False
-        if self.playback_status not in {"Playing", "Paused"}:
+        if not self.is_running or self.playback_status not in {"Playing", "Paused"}:
             return
         if state == WorkerState.SUCCESS and isinstance(worker.result, PlaybackPollResult):
             result = worker.result
