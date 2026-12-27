@@ -26,6 +26,7 @@ from tonepath.privacy import (
     build_privacy_inventory,
     execute_privacy_delete,
     export_personal_data,
+    human_bytes,
     plan_privacy_delete,
     render_delete_plan,
 )
@@ -593,14 +594,3 @@ def default_privacy_export_path() -> Path:
 
     timestamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     return Path.home() / f"tonepath-personal-data-{timestamp}"
-
-
-def human_bytes(value: int) -> str:
-    """Return a compact binary size label for the privacy table."""
-
-    size = float(value)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if size < 1024 or unit == "GiB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} GiB"

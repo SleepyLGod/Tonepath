@@ -22,6 +22,7 @@ from tonepath.privacy import (
     export_personal_data,
     plan_privacy_delete,
     privacy_status,
+    render_privacy_inventory,
 )
 
 
@@ -53,7 +54,7 @@ class PrivacyInventoryTest(unittest.TestCase):
                 (memory_dir / "profile.md").write_text("private", encoding="utf-8")
                 (memory_dir / "outside").symlink_to(external, target_is_directory=True)
                 (home / "cache" / "models").mkdir(parents=True)
-                (home / "cache" / "models" / "model.bin").write_bytes(b"model")
+                (home / "cache" / "models" / "model.bin").write_bytes(b"x" * 1536)
 
                 inventory = build_privacy_inventory()
                 store.close()
@@ -66,7 +67,8 @@ class PrivacyInventoryTest(unittest.TestCase):
             self.assertEqual(categories["personalization"].records["track_reactions"], 0)
             self.assertEqual(categories["history"].records["sessions"], 1)
             self.assertEqual(categories["library-evidence"].records["tracks"], 1)
-            self.assertEqual(categories["models-storage"].file_size_bytes, len(b"model"))
+            self.assertEqual(categories["models-storage"].file_size_bytes, 1536)
+            self.assertIn("Size: 1.5 KiB", render_privacy_inventory(inventory))
 
     def test_external_processing_reports_policy_without_secret(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

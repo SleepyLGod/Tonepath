@@ -26,7 +26,7 @@ except ImportError as exc:  # pragma: no cover - exercised before dependency ins
 
 from tonepath.analysis import AnalysisProgress, analyze_library
 from tonepath.db import TonepathStore
-from tonepath.display import clean_metadata_text, display_artist, display_label, display_title, path_timing
+from tonepath.display import clean_metadata_text, display_artist, display_label, display_relative_path, display_title, path_timing
 from tonepath.doctor import run_doctor
 from tonepath.enrichment import EnrichmentProvider, enrich_library
 from tonepath.experience import listen_intelligence_summary, plan_from_llm_payload, setup_next_step, smart_plan_session
@@ -70,7 +70,7 @@ from tonepath.model_runtime import (
     setup_clap_runtime,
     setup_essentia_tf_runtime,
 )
-from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track, TrackReaction
+from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, TrackReaction
 from tonepath.path_evaluation import comparison_text, evaluate_paths, path_report_text
 from tonepath.planner import plan_session, request_constraints
 from tonepath.playback import MpvAdapter, PlaybackControlError
@@ -910,7 +910,7 @@ def analyze(
 def print_analysis_progress(event: AnalysisProgress) -> None:
     """Print one local analysis progress event."""
 
-    label = display_track(event.track)
+    label = display_label(event.track)
     console.print(f"[{event.index}/{event.total}] analyzing: {label}")
     if event.error is not None:
         console.print(f"error: {event.error}")
@@ -938,9 +938,9 @@ def print_analysis_failure_summary(failures: list[AnalysisFailure], limit: int =
         return
     console.print("Prepare: some files could not be analyzed:")
     for failure in failures[:limit]:
-        path = display_relative_path(failure.track.path)
+        path = display_relative_path(failure.track.path, resolve_external=True)
         diagnostic = audio_probe_diagnostic(failure.track.path)
-        console.print(f"- {failure.stage}: {escape(display_track(failure.track))} ({escape(path)})")
+        console.print(f"- {failure.stage}: {escape(display_label(failure.track))} ({escape(path)})")
         console.print(f"  error: {escape(concise_analysis_error(failure.error))}")
         if diagnostic:
             console.print(f"  probe: {escape(diagnostic)}")
@@ -982,24 +982,6 @@ def audio_probe_diagnostic(path: Path) -> str | None:
     if "Invalid data found when processing input" in message:
         return "invalid audio data"
     return message[:180] if message else "ffprobe could not read this file"
-
-
-def display_track(track: Track) -> str:
-    """Return a compact track label for terminal progress output."""
-
-    title = display_title(track)
-    artist = display_artist(track)
-    return f"{title} - {artist}"
-
-
-def display_relative_path(path: Path) -> str:
-    """Return a compact display path relative to the current directory when possible."""
-
-    resolved = path.expanduser().resolve()
-    try:
-        return str(resolved.relative_to(Path.cwd()))
-    except ValueError:
-        return str(resolved)
 
 
 @app.command()

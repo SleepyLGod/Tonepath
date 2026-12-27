@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from dataclasses import dataclass, field
+from importlib import resources
 from pathlib import Path
 
 from tonepath.tui_theme import DEFAULT_THEME, normalize_theme
@@ -15,6 +16,12 @@ CONFIG_FILENAME = "config.toml"
 DB_FILENAME = "tonepath.db"
 EXPERIENCE_PRESETS = {"private", "smart", "custom"}
 LLM_PROVIDERS = {"deepseek", "qwen"}
+
+
+def package_resource_path(*parts: str) -> Path:
+    """Locate bundled data independently of the current working directory."""
+
+    return Path(str(resources.files("tonepath").joinpath("resources", *parts)))
 
 
 def repo_root() -> Path:

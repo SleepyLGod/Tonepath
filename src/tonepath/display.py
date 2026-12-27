@@ -100,6 +100,16 @@ def clean_metadata_text(value: str | None) -> str | None:
     return cleaned or None
 
 
+def display_relative_path(path: Path, *, resolve_external: bool = False) -> str:
+    """Shorten paths under the working directory; expand others only for diagnostics."""
+
+    resolved = path.expanduser().resolve()
+    try:
+        return str(resolved.relative_to(Path.cwd()))
+    except ValueError:
+        return str(resolved if resolve_external else path)
+
+
 def display_title(track: Track) -> str:
     """Return the best title for a track display."""
 

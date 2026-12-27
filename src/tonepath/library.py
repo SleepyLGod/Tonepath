@@ -16,6 +16,7 @@ from tonepath.display import (
     dirty_metadata_issues,
     display_artist,
     display_label,
+    display_relative_path,
     display_title,
 )
 from tonepath.models import Track
@@ -131,12 +132,3 @@ def clear_metadata_override(store: TonepathStore, track_id: int) -> tuple[int, T
     if track is None:
         raise RuntimeError("Metadata override was cleared but the track disappeared.")
     return deleted, track
-
-
-def display_relative_path(path: Path) -> str:
-    """Return a path relative to the current directory when possible."""
-
-    try:
-        return str(path.expanduser().resolve().relative_to(Path.cwd()))
-    except ValueError:
-        return str(path)

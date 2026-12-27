@@ -1,6 +1,5 @@
 import json
 import unittest
-from pathlib import Path
 
 from tonepath.benchmark import (
     evaluate_benchmark_scenario,
@@ -16,11 +15,10 @@ from tonepath.benchmark import (
 
 
 class BenchmarkTest(unittest.TestCase):
-    def test_packaged_benchmark_fixture_matches_test_fixture(self) -> None:
-        packaged = Path("src/tonepath/resources/selection_benchmark.jsonl").read_text(encoding="utf-8")
-        fixture = Path("tests/fixtures/selection_benchmark.jsonl").read_text(encoding="utf-8")
-
-        self.assertEqual(packaged, fixture)
+    def test_benchmark_scenarios_have_unique_ids_and_prompts(self) -> None:
+        scenarios = load_benchmark_scenarios()
+        self.assertEqual(len({case["id"] for case in scenarios}), len(scenarios))
+        self.assertEqual(len({case["prompt"] for case in scenarios}), len(scenarios))
 
     def test_load_benchmark_scenarios_validates_fixture(self) -> None:
         scenarios = load_benchmark_scenarios()
@@ -31,8 +29,7 @@ class BenchmarkTest(unittest.TestCase):
         self.assertIsInstance(scenarios[0]["checks"], list)
 
     def test_fixture_does_not_use_track_allowlists_or_blocklists(self) -> None:
-        for line in Path("tests/fixtures/selection_benchmark.jsonl").read_text(encoding="utf-8").splitlines():
-            payload = json.loads(line)
+        for payload in load_benchmark_scenarios():
             encoded = json.dumps(payload, ensure_ascii=False)
             self.assertNotIn("allowlist", encoded)
             self.assertNotIn("blocklist", encoded)

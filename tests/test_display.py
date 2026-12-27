@@ -1,11 +1,18 @@
 import unittest
 from pathlib import Path
 
-from tonepath.display import canonical_track_key, dirty_metadata_issues, display_artist, display_label, display_title
+from tonepath.display import canonical_track_key, dirty_metadata_issues, display_artist, display_label, display_relative_path, display_title
 from tonepath.models import Track
 
 
 class DisplayTest(unittest.TestCase):
+    def test_relative_paths_preserve_external_spelling_except_in_diagnostics(self) -> None:
+        local = Path.cwd() / "music" / "track.mp3"
+        external = Path("../another-library/track.mp3")
+        self.assertEqual(display_relative_path(local), "music/track.mp3")
+        self.assertEqual(display_relative_path(external), str(external))
+        self.assertEqual(display_relative_path(external, resolve_external=True), str(external.resolve()))
+
     def test_display_cleans_null_markers_and_falls_back_to_filename(self) -> None:
         track = track_for(Path("/tmp/A Song.mp3"), title="(null)", artist="Artist(null)")
 

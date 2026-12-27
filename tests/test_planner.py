@@ -1,7 +1,6 @@
-import json
 import unittest
-from pathlib import Path
 
+from tonepath.evaluation import load_intent_cases
 from tonepath.planner import parse_request, plan_session, request_constraints
 
 
@@ -20,7 +19,7 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(plan.phases[-1].end_sec, 30 * 60)
 
     def test_bilingual_intent_fixture_corpus(self) -> None:
-        for case in intent_cases():
+        for case in load_intent_cases():
             with self.subTest(prompt=case["prompt"]):
                 request = parse_request(str(case["prompt"]))
                 self.assertEqual(request.source_state, case["source_state"])
@@ -29,11 +28,10 @@ class PlannerTest(unittest.TestCase):
                 self.assertEqual(request.no_vocals, case["no_vocals"])
                 self.assertEqual(request.quiet, case["quiet"])
 
-    def test_packaged_intent_corpus_matches_test_fixture(self) -> None:
-        packaged = Path(__file__).parents[1] / "src" / "tonepath" / "resources" / "intent_prompts.jsonl"
-        fixture = Path(__file__).parent / "fixtures" / "intent_prompts.jsonl"
-
-        self.assertEqual(packaged.read_text(encoding="utf-8"), fixture.read_text(encoding="utf-8"))
+    def test_intent_corpus_covers_both_languages_without_duplicate_prompts(self) -> None:
+        cases = load_intent_cases()
+        self.assertTrue({"zh", "en"} <= {case["lang"] for case in cases})
+        self.assertEqual(len({case["prompt"] for case in cases}), len(cases))
 
     def test_request_constraints_include_low_stimulation(self) -> None:
         request = parse_request("我要写论文，四十五分钟，低刺激，最好不要人声")
@@ -73,13 +71,6 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual([phase.label for phase in quiet], ["soften", "settle", "calm"])
         self.assertLess(quiet[-1].target_energy, normal[-1].target_energy)
         self.assertLess(quiet[-1].target_arousal, normal[-1].target_arousal)
-
-
-def intent_cases() -> list[dict[str, object]]:
-    """Return the checked-in bilingual prompt-intent fixtures."""
-
-    path = Path(__file__).parent / "fixtures" / "intent_prompts.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 if __name__ == "__main__":

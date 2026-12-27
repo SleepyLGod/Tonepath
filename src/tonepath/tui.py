@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from dataclasses import dataclass
 from functools import partial
@@ -2455,14 +2454,6 @@ class TonepathApp(App[None]):
 
         return self.library_status.tracks if self.library_status is not None else 0
 
-    def missing_feature_count(self) -> int:
-        """Return the number of tracks without analyzed features."""
-
-        self.refresh_readiness()
-        if self.library_status is None:
-            return 0
-        return self.library_status.missing_features
-
     def refresh_readiness(self) -> None:
         """Refresh cached library readiness state for TUI decisions."""
 
@@ -2476,23 +2467,6 @@ class TonepathApp(App[None]):
         self.readiness = readiness_label(self.library_status, self.model_runtime_ready, settings)
         self.readiness_action = status_next_action(self.library_status, self.model_runtime_ready, settings)
 
-    def privacy_text(self) -> str:
-        """Return local mode, readiness, and external-capability status lines."""
-
-        settings = config.load_config()
-        llm_state = self.llm_status_label(settings)
-        model_state = "Model Ready" if self.model_runtime_ready else "Model Missing"
-        codex_state = "Codex Available" if shutil.which("codex") else "Codex Optional"
-        return "\n".join(
-            [
-                f"✓ {self.experience_label()}",
-                f"✓ {self.readiness}",
-                f"✓ {model_state}",
-                f"✓ {llm_state}",
-                f"✓ {codex_state}",
-            ]
-        )
-
     def llm_status_label(self, settings: config.TonepathConfig) -> str:
         """Return a redacted LLM status for the mode/privacy badge."""
 
@@ -2503,11 +2477,6 @@ class TonepathApp(App[None]):
         except ValueError:
             return "AI Assist Provider Invalid"
         return f"AI Assist Ready: {provider.provider}" if provider.configured else f"AI Assist Missing Key: {provider.provider}"
-
-    def status_bar_text(self) -> str:
-        """Return the visible player status without styles."""
-
-        return self.status_renderable().plain
 
     def status_renderable(self) -> Text:
         """Keep player mode and privacy visible while background work is in progress."""
@@ -2607,11 +2576,6 @@ class TonepathApp(App[None]):
             return "AI invalid"
         return f"AI {provider.provider}" if provider.configured else f"AI key missing: {provider.provider}"
 
-    def experience_label(self) -> str:
-        """Return the active normal-user experience label."""
-
-        return config.load_config().experience.mode.title()
-
     def install_themes(self) -> None:
         """Register Tonepath palettes with Textual's theme system."""
 
@@ -2664,12 +2628,6 @@ class TonepathApp(App[None]):
             artist = track.get("artist") or "unknown"
             lines.append(f"{row.get('decision', 'not_audited')}: {title} - {artist} · {row.get('suggested_action')}")
         return lines
-
-    def latest_codex_summary(self) -> str | None:
-        """Return the first line of the newest matching Codex rerank preview."""
-
-        preview = self.latest_codex_preview()
-        return None if preview is None else preview[0]
 
     def show_empty_library(self) -> None:
         """Render setup guidance when no local tracks are available."""

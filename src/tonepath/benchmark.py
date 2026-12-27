@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from importlib import resources
 from pathlib import Path
+
+from tonepath import config
 
 
 CheckStatus = str
@@ -28,7 +29,7 @@ CONFIDENCE_ORDER = {"low": 0, "medium": 1, "high": 2}
 def load_benchmark_scenarios(path: Path | None = None) -> list[Scenario]:
     """Load benchmark scenarios from a JSONL resource or explicit path."""
 
-    source = path or benchmark_resource_path()
+    source = path or config.package_resource_path("selection_benchmark.jsonl")
     scenarios: list[Scenario] = []
     for index, line in enumerate(source.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
@@ -39,12 +40,6 @@ def load_benchmark_scenarios(path: Path | None = None) -> list[Scenario]:
         validate_scenario(payload, index=index)
         scenarios.append(payload)
     return scenarios
-
-
-def benchmark_resource_path() -> Path:
-    """Return the packaged selection benchmark resource path."""
-
-    return Path(str(resources.files("tonepath").joinpath("resources", "selection_benchmark.jsonl")))
 
 
 def scenario_from_prompt(prompt: str, limit: int) -> Scenario:

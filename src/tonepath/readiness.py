@@ -10,7 +10,7 @@ from rich.markup import escape
 
 from tonepath import config as tonepath_config
 from tonepath.db import TonepathStore
-from tonepath.display import dirty_metadata_issues, display_label, duplicate_track_count
+from tonepath.display import dirty_metadata_issues, display_label, display_relative_path, duplicate_track_count
 from tonepath.library import library_scope
 from tonepath.models import Track
 
@@ -87,15 +87,6 @@ def suggested_music_dir(tracks: list[Track]) -> str | None:
     if str(relative) != ".":
         return str(relative)
     return str(common)
-
-
-def display_relative_path(path: Path) -> str:
-    """Return a path relative to the current directory when possible."""
-
-    try:
-        return str(path.expanduser().resolve().relative_to(Path.cwd()))
-    except ValueError:
-        return str(path)
 
 
 def status_next_action(status: LibraryStatus, runtime_ready: bool, settings: tonepath_config.TonepathConfig) -> str:

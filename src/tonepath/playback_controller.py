@@ -101,13 +101,6 @@ class PlaybackController:
 
         self.adapter.send_command(self.require_ipc_path(), ["set_property", "pause", False])
 
-    def toggle_pause(self) -> bool:
-        """Toggle pause and return whether playback is now paused."""
-
-        paused = self.state().paused
-        self.adapter.send_command(self.require_ipc_path(), ["set_property", "pause", not paused])
-        return not paused
-
     def seek_relative(self, seconds: float) -> None:
         """Seek relative to the current position without changing queue state."""
 

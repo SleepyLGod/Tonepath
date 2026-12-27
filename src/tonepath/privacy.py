@@ -316,7 +316,7 @@ def render_privacy_inventory(inventory: PrivacyInventory) -> str:
             [
                 f"\n{category.label} ({category.id}) · sensitivity {category.sensitivity}",
                 category.description,
-                f"Records: {category.record_count} · Files: {category.file_count} · Size: {_human_bytes(category.file_size_bytes)}",
+                f"Records: {category.record_count} · Files: {category.file_count} · Size: {human_bytes(category.file_size_bytes)}",
                 f"Capabilities: {capability}",
                 *(f"Location: {location}" for location in category.locations),
                 *(f"Note: {effect}" for effect in category.effects),
@@ -346,7 +346,7 @@ def privacy_status_from_inventory(inventory: PrivacyInventory) -> str:
     for category in inventory.categories:
         lines.append(
             f"- {category.label}: {category.record_count} records, "
-            f"{category.file_count} {_plural(category.file_count, 'file')}, {_human_bytes(category.file_size_bytes)}"
+            f"{category.file_count} {_plural(category.file_count, 'file')}, {human_bytes(category.file_size_bytes)}"
         )
     return "\n".join(lines)
 
@@ -472,7 +472,7 @@ def plan_privacy_delete(
         report = report_by_id[category]
         will_delete.append(
             f"{report.label}: {report.record_count} database records and "
-            f"{report.file_count} {_plural(report.file_count, 'file')} ({_human_bytes(report.file_size_bytes)})"
+            f"{report.file_count} {_plural(report.file_count, 'file')} ({human_bytes(report.file_size_bytes)})"
         )
     if "memory" in normalized and "personalization" not in normalized:
         active_rules = report_by_id["personalization"].records.get("profile_rules", 0)
@@ -952,7 +952,9 @@ def _regular_file_size(path: Path) -> int:
         return 0
 
 
-def _human_bytes(value: int) -> str:
+def human_bytes(value: int) -> str:
+    """Format a binary size for CLI and TUI privacy reports."""
+
     size = float(value)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if size < 1024 or unit == "GiB":

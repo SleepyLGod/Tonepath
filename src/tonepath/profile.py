@@ -14,7 +14,6 @@ import tempfile
 import urllib.error
 import urllib.request
 import uuid
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -850,22 +849,6 @@ def profile_learning_hint() -> str:
     return "Run `uv run tonepath profile suggest` to review possible preference rules."
 
 
-def delete_profile_markdown() -> None:
-    """Delete local human-editable profile Markdown files."""
-
-    root = profile_data_dir()
-    if root.exists():
-        shutil.rmtree(root)
-
-
-def delete_profile_cache() -> None:
-    """Delete local pending profile suggestion cache files."""
-
-    root = config.ensure_data_dir() / "cache" / "profile"
-    if root.exists():
-        shutil.rmtree(root)
-
-
 def rule_from_suggestion(payload: dict[str, object]) -> ProfileRule:
     """Convert one validated suggestion to a stored profile rule."""
 
@@ -1027,19 +1010,13 @@ def profile_codex_prompt(evidence_path: Path, web: bool, memory_paths: list[Path
 def profile_skill_path() -> Path:
     """Return the packaged Codex profile skill path."""
 
-    return package_resource_path("resources", "codex", "skills", "tonepath-profile", "SKILL.md")
+    return config.package_resource_path("codex", "skills", "tonepath-profile", "SKILL.md")
 
 
 def profile_schema_path() -> Path:
     """Return the packaged Codex profile suggestion schema path."""
 
-    return package_resource_path("resources", "codex", "skills", "tonepath-profile", "schemas", "profile-suggestions.schema.json")
-
-
-def package_resource_path(*parts: str) -> Path:
-    """Return a packaged Tonepath resource path."""
-
-    return Path(str(resources.files("tonepath").joinpath(*parts)))
+    return config.package_resource_path("codex", "skills", "tonepath-profile", "schemas", "profile-suggestions.schema.json")
 
 
 def memory_context_text(paths: list[Path]) -> str:

@@ -182,13 +182,6 @@ def last_consolidated_sequence(store: TonepathStore) -> int:
         return 0
 
 
-def unconsolidated_memory_logs(store: TonepathStore) -> list[dict[str, object]]:
-    """Return memory logs written after the current consolidation checkpoint."""
-
-    checkpoint = last_consolidated_sequence(store)
-    return [record for record in read_memory_logs() if int(record.get("sequence", 0)) > checkpoint]
-
-
 def build_memory_evidence(store: TonepathStore) -> dict[str, object]:
     """Build a privacy-safe evidence pack for memory consolidation or suggestions."""
 

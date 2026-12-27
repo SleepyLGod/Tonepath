@@ -7,7 +7,6 @@ import math
 import shutil
 import subprocess
 import uuid
-from importlib import resources
 from pathlib import Path
 
 from tonepath import config
@@ -999,7 +998,7 @@ def evaluate_intent() -> dict[str, object]:
 def load_intent_cases() -> list[dict[str, object]]:
     """Load packaged bilingual intent fixtures."""
 
-    path = package_resource_path("resources", "intent_prompts.jsonl")
+    path = config.package_resource_path("intent_prompts.jsonl")
     cases: list[dict[str, object]] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
@@ -1373,20 +1372,13 @@ def audit_cache_dir(run_id: str) -> Path:
 def codex_skill_path() -> Path:
     """Return the packaged Tonepath Codex skill path."""
 
-    return package_resource_path("resources", "codex", "skills", "tonepath-dj", "SKILL.md")
+    return config.package_resource_path("codex", "skills", "tonepath-dj", "SKILL.md")
 
 
 def codex_audit_schema_path() -> Path:
     """Return the packaged Codex audit output schema."""
 
-    return package_resource_path(
-        "resources",
-        "codex",
-        "skills",
-        "tonepath-dj",
-        "schemas",
-        "audit-output.schema.json",
-    )
+    return config.package_resource_path("codex", "skills", "tonepath-dj", "schemas", "audit-output.schema.json")
 
 
 def request_intent_payload(plan: SessionPlan) -> dict[str, object]:
@@ -1398,13 +1390,6 @@ def request_intent_payload(plan: SessionPlan) -> dict[str, object]:
         "duration_min": plan.request.duration_sec // 60,
         "constraints": request_constraints(plan.request),
     }
-
-
-def package_resource_path(*parts: str) -> Path:
-    """Return a filesystem path for a packaged Tonepath resource."""
-
-    resource = resources.files("tonepath").joinpath(*parts)
-    return Path(str(resource))
 
 
 def codex_prompt(evidence_path: str, web: bool) -> str:

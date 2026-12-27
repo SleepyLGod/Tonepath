@@ -213,13 +213,6 @@ def request_constraints(request: SessionRequest) -> list[str]:
     return constraints
 
 
-def parse_duration(prompt: str) -> int | None:
-    """Parse a duration from Chinese or English shorthand."""
-
-    seconds, mode = parse_timing(prompt)
-    return seconds if mode != "default" else None
-
-
 def parse_timing(prompt: str) -> tuple[int, TimeMode]:
     """Distinguish a listening duration from a deadline attached to a time phrase."""
 

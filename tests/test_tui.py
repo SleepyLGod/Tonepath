@@ -429,8 +429,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("enter")
                     self.assertIsNotNone(app.runner)
                     self.assertIn("DEEPSEEK_API_KEY missing", app.intent_note or "")
-                    self.assertIn("✓ Smart", app.privacy_text())
-                    self.assertIn("✓ AI Assist Missing Key: deepseek", app.privacy_text())
+                    self.assertIn("Smart", app.query_one("#status-bar", Static).render().plain)
+                    await pilot.press("i")
+                    self.assertIn("AI Assist Missing Key: deepseek", app.query_one("#why-text", Static).render().plain)
                     await pilot.press("q")
 
     async def test_tui_codex_keys_do_not_run_background_work(self) -> None:
@@ -498,16 +499,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 store.close()
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
-                async with app.run_test() as pilot:
-                    await pilot.press("r")
-                    self.assertEqual(
-                        app.latest_codex_summary(),
-                        "Rerank preview: keep 1 · demote 1 · reject 0 · not audited 0",
-                    )
-                    preview = app.latest_codex_preview()
-                    self.assertIsNotNone(preview)
-                    self.assertIn("keep: Calm Track - artist · keep", preview)
-                    self.assertIn("demote: Busy Track - artist · move later", preview)
+                async with app.run_test(size=(120, 36)) as pilot:
+                    await pilot.press("r", "e")
+                    frame = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+                    self.assertIn("Rerank preview: keep 1 · demote 1 · reject 0 · not audited 0", frame)
+                    self.assertIn("keep: Calm Track - artist · keep", frame)
+                    self.assertIn("demote: Busy Track - artist · move later", frame)
                     await pilot.press("q")
 
     async def test_tui_rerank_ignores_codex_result_for_other_prompt(self) -> None:
@@ -536,7 +533,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 app = TonepathApp("from irritated to focus in 30 minutes")
                 async with app.run_test() as pilot:
                     await pilot.press("r")
-                    self.assertIsNone(app.latest_codex_summary())
+                    self.assertIn("Run Codex audit first", app.query_one("#event-summary", Static).render().plain)
                     await pilot.press("q")
 
     async def test_tui_intake_guides_prepare_when_features_are_missing(self) -> None:
@@ -550,7 +547,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 async with app.run_test() as pilot:
                     renderable = app.query_one("#now-playing").render()
                     self.assertIn("tonepath prepare", renderable.plain)
-                    self.assertEqual(app.missing_feature_count(), 1)
+                    self.assertEqual(app.library_status.missing_features, 1)
                     await pilot.press("q")
 
     async def test_tui_review_files_blocks_prompt_submit(self) -> None:
@@ -621,14 +618,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn("Missing evidence: none", app.why_panel_text())
                         self.assertIn("irritated → focus", app.timeline_text())
                         self.assertIn("▶", app.timeline_renderable().plain)
-                        self.assertIn("✓ Private", app.privacy_text())
-                        self.assertIn("✓ AI Assist Off", app.privacy_text())
-                        self.assertIn("✓ Model Missing", app.privacy_text())
-                        self.assertIn("✓ Codex", app.privacy_text())
-                        self.assertEqual(len(app.privacy_text().splitlines()), 5)
-                        self.assertIn("Continue Path", app.status_bar_text())
-                        self.assertNotIn("Mode Continue Path", app.status_bar_text())
-                        self.assertFalse(app.status_bar_text().startswith(" "))
+                        status = app.query_one("#status-bar", Static).render().plain
+                        self.assertIn("Private", status)
+                        self.assertIn("AI off", status)
+                        self.assertIn("Continue Path", status)
+                        self.assertNotIn("Mode Continue Path", status)
+                        self.assertFalse(status.startswith(" "))
                         command_bar = app.command_bar_renderable().plain
                         self.assertIn("Space", command_bar)
                         self.assertIn("Play", command_bar)
@@ -1180,7 +1175,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Status: AI Assist Ready: deepseek", panel)
                     self.assertIn("Will call LLM: yes, on new prompts", panel)
                     self.assertNotIn("secret-token", panel)
-                    self.assertIn("AI deepseek", app.status_bar_text())
+                    self.assertIn("AI deepseek", app.query_one("#status-bar", Static).render().plain)
                     await pilot.press("q")
 
                 after = config.render_config(config.load_config())
