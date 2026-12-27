@@ -13,13 +13,15 @@ setup -> prepare -> status -> listen or tonepath
 Start from a project-local environment:
 
 ```bash
-uv sync
-cp .env.example .env
+uv sync --extra mir
 uv run tonepath setup
+# Skip this step if Setup already prepared the library.
 uv run tonepath prepare
 uv run tonepath status
 uv run tonepath listen "我现在很烦，想写论文，低刺激，不要人声" --dry-run
 ```
+
+`prepare` uses Essentia for local audio analysis, even with `--fast`. The `mir` extra installs it. This is separate from downloading optional tagging models. You don't need a `.env` file for Private mode.
 
 On first use, `tonepath setup` asks only three things:
 
@@ -502,17 +504,12 @@ LLM parsing uses DeepSeek or Qwen API keys from environment variables or `.env`.
 
 ## Config
 
-Development default config path:
+Tonepath reads `config.toml` from `TONEPATH_HOME` when set. Otherwise a source checkout named `tonepath` uses `.tonepath/` next to the checkout; other installations default to `~/.tonepath/`. Run `uv run tonepath status` to see the data directory in use.
 
-```text
-/Users/von/Projects/music-agents/.tonepath/config.toml
-```
-
-Default config:
+Example configuration (use an absolute music folder path or `~/Music` so it works from different directories):
 
 ```toml
 music_dirs = ["~/Music"]
-data_dir = "/Users/von/Projects/music-agents/.tonepath"
 player = "mpv"
 network_mode = "offline"
 

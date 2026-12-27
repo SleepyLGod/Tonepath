@@ -2,106 +2,57 @@
 
 [![CI](https://github.com/SleepyLGod/Tonepath/actions/workflows/ci.yml/badge.svg)](https://github.com/SleepyLGod/Tonepath/actions/workflows/ci.yml)
 
-Tonepath is a local-first private radio agent for state-transition listening.
+Tonepath is a local-first terminal player that builds a listening path from your own music.
 
-Tell it how you feel and where you want to land. Tonepath turns a request like `I am irritated and want to focus in 30 minutes` into an explainable listening path: current state -> intermediate phases -> target state. It scans your local music library, stores audio evidence locally, selects tracks with confidence labels and reasons, and can play local files through `mpv`.
+> I feel irritated. Help me focus in 30 minutes, no vocals.
 
-![Tonepath TUI showing an explainable local listening path](docs/assets/tonepath-tui.png)
+![Tonepath playing First Light, with the path from Decompress through Stabilize to Focus, the upcoming tracks and why this song was chosen](docs/assets/tonepath-tui.png)
 
-Tonepath TUI: prompt, state-transition path, queue, why panel, playback controls, and local evidence.
-
-Tonepath is currently a working terminal prototype. It is not a macOS app, web app, Spotify player, music generator, or therapy product.
-
-For detailed usage, model setup, evaluation, profile learning, and privacy notes, read the [User Guide](docs/user-guide.md). For product direction, read the [Private Radio Agent Roadmap](docs/tonepath-private-radio-agent-roadmap.md).
-
-## What It Does
-
-- prepares a local music library with source-attributed metadata and audio evidence;
-- guides first-time setup through Music, Experience, and Review without storing API keys;
-- turns Chinese or English listening goals into state-transition phases;
-- selects a short local listening path with confidence, reasons, and low-stimulation safety checks;
-- keeps replayable local session history with bookmarks and JSON/M3U8 export bundles;
-- remembers reversible Like/Dislike reactions and keeps contextual Skip feedback separate;
-- inventories, exports, and selectively deletes local personal data through explicit privacy previews;
-- keeps optional model, LLM, Codex, and online workflows explicit and opt-in.
-
-## Status
-
-| Area | Status | Notes |
-| --- | --- | --- |
-| CLI workflow | Implemented | Guided `setup`, plus `prepare`, `status`, `listen`, `history`, `profile`, `privacy`, `eval`, and related commands. |
-| Local library | Implemented | Scans local audio metadata, stores tracks/features/sessions/feedback in SQLite under `TONEPATH_HOME`. |
-| Planning | Implemented | Deterministic Chinese/English prompt parsing and state-transition phase planning. |
-| Selection | Implemented | Explainable deterministic scoring with confidence labels, profile-rule support, low-stimulation semantic safety, and gentle-uplift affect handling. |
-| Playback | Implemented | Local `mpv` JSON IPC with real pause/resume, seek, volume, progress, and foreground/background CLI playback. |
-| TUI | MVP | Textual workbench for prompt intake, playback, reactions, disliked-track preview, history, memory, privacy, and setup. |
-| Audio analysis | Basic + optional models | Default lightweight analysis plus optional MIR, Essentia-TF tagging/affect, experimental CLAP bake-off, and separator fallback paths. |
-| Profile learning | Early-stage | Stable reactions, feedback, Markdown Memory, pending suggestions, explicit apply/dismiss, single-rule removal, and profile comparison. Listening quality still needs user validation. |
-| Data & Privacy | CLI + TUI implemented | Five-category local inventory, sanitized export, and typed preview-before-delete controls. |
-| LLM/Codex | Opt-in | AI Assist can parse new Requests and consolidate Memory; suggestions require explicit apply, and audits do not change playback. |
-
-## Requirements
-
-- Python 3.11+
-- `uv`
-- `mpv` for audible local playback
-
-On macOS:
-
-```bash
-brew install mpv
-```
-
-You can still use `--dry-run` and evaluation commands without playing audio.
+*Midnight theme, demo library. Focus starts at 30:18. The last song plays in full, so the queue ends at 34:12.*
 
 ## Quick Start
+
+You'll need Python 3.11+, [uv](https://docs.astral.sh/uv/), local music files and `mpv` for playback (`brew install mpv` on macOS). Private mode needs no API key.
 
 ```bash
 git clone https://github.com/SleepyLGod/Tonepath.git
 cd Tonepath
-uv sync
-cp .env.example .env
+uv sync --extra mir
 uv run tonepath setup
-uv run tonepath prepare
-uv run tonepath status
-uv run tonepath listen "from tired to focused in 30 minutes, no vocals" --dry-run
 ```
 
-The normal workflow is:
-
-```text
-setup -> prepare -> listen or tonepath
-```
-
-`setup` asks for your music folder, a Private or Smart experience, and a final review. It can prepare the library after a separate confirmation. `status` tells you whether the library is ready and what to do next. `listen` is the smart default CLI path; `tonepath` opens the TUI workbench.
-
-## Common Commands
+Choose your music folder and **Private**. Save the setup, then answer **yes** to prepare the library. You can decline the optional tagging models. If you skipped preparation, run `uv run tonepath prepare` before continuing.
 
 ```bash
-uv run tonepath doctor
-uv run tonepath setup --preset smart --dry-run
 uv run tonepath status
-uv run tonepath prepare --limit 5
-uv run tonepath listen "from irritated to focused in 30 minutes, no vocals" --dry-run
-uv run tonepath eval suite --limit 5
-uv run tonepath eval diagnose --limit 8
-uv run tonepath history list
-uv run tonepath feedback reactions
-uv run tonepath profile inspect
-uv run tonepath privacy inspect
+uv run tonepath
 ```
 
-Actual playback uses local files through `mpv`:
+Type a request in English or Chinese. Press **Enter** to see the path, **Space** to play or pause, and **?** for help. To preview a path from the CLI without playing or saving it:
 
 ```bash
-uv run tonepath listen "from tired to energized in 10 minutes"
-uv run tonepath stop
+uv run tonepath listen "I feel irritated. Help me focus in 30 minutes, no vocals." --dry-run
 ```
+
+## Listening With Tonepath
+
+- **Set the timing.** “Focus in 30 minutes” aims to start the focus phase around minute 30. “Focus for 30 minutes” targets the length of the whole queue.
+- **Check a choice.** Press `w` to see the audio estimates, trade-offs and preferences behind the current track.
+- **Change course.** `>` moves on without feedback. `s` skips and adjusts the remaining path. Like (`l`) and Dislike (`u`) affect future requests, not the loaded queue.
+- **Listen again.** By default, the player plays the path once. At the end, press Space to replay the same order. Open History with `Ctrl+L` to revisit saved paths.
+- **Keep notes separate.** `Ctrl+O` opens Memory. Save a note locally or opt in to AI assistance. A suggested preference only changes recommendations after you apply it.
+
+## Status
+
+Tonepath is a working CLI and terminal player for local files. Setup, playback, history, feedback and privacy controls work locally. Smart mode can use an external provider with consent. CLAP and hybrid ranking remain evaluation tools.
+
+Track analysis is approximate. A plausible queue can still sound wrong, especially across mood changes. Use `uv run tonepath eval path --suite` to check complete paths, then listen for the transitions.
 
 ## Documentation
 
 - [User Guide](docs/user-guide.md): full CLI workflow, TUI keys, analysis/model setup, evaluation, profile learning, privacy, and config.
 - [Private Radio Agent Roadmap](docs/tonepath-private-radio-agent-roadmap.md): product thesis, gaps, phases, benchmark strategy, and future direction.
+- [Algorithm Backlog](docs/tonepath-algorithm-backlog.md): open questions about recommendation quality and how to test them.
 
 ## Not In Scope
 

@@ -6,47 +6,27 @@ Tonepath is a local-first private radio agent for state-transition listening.
 
 The product should help a listener move from a current state to a target state through an explainable path of local music. It should learn from local listening behavior, explicit feedback, optional LLM reflection, and optional private memory. Tonepath is not a Spotify clone, a music generator, a therapy product, or a generic AI DJ.
 
-The core loop is:
+A Request builds a path now. Memory is optional context for future suggestions, not another way to start playback.
 
 ```text
-local library -> audio evidence -> request or memory -> path selection -> playback -> feedback -> profile -> better future paths
+Request + local audio evidence + current preferences -> path -> playback
+Skip / quieter / more energy / no vocals in the player -> adjust the remaining path
+Like / Dislike -> update the track preference for future Requests
+Saved feedback or Memory -> suggestion -> explicit apply -> future Requests
 ```
 
 ## Current State
 
-Tonepath currently has a working local-first CLI/TUI prototype:
+Tonepath is a working local-first CLI and terminal player. Profile and Memory loops now exist. The engineering milestones below describe shipped behavior, not a verdict on how the music sounds.
 
-- local TOML config and workspace-local runtime/data paths;
-- local library scanning, pruning, dirty metadata reporting, and failed-analysis reporting;
-- local audio feature analysis for duration, format, loudness, energy, BPM, vocalness, and tagging where available;
-- deterministic bilingual intent parsing for Chinese and English prompts;
-- bilingual duration and arrival targets, whole-track path planning, and selector scoring with explainable reasons;
-- controlled `mpv` playback with local JSON IPC, real pause/resume, seek, volume, progress, and process cleanup;
-- saved-session queue snapshots, bookmarks, exact local replay, and JSON/M3U8 export;
-- five-category local privacy inventory, sanitized personal-data export, and preview-before-delete CLI controls;
-- Textual TUI with first-run Setup, prompt intake, timeline, queue, now-playing state, why panel, private Memory, Listening History, Data & Privacy, and event log;
-- visible, reversible track Like/Dislike reactions plus contextual skip, no-vocals, too-loud, and too-slow feedback;
-- profile comparison plus deterministic and LLM/Codex-assisted pending suggestions, explicit dismissal, and single-rule removal;
-- benchmark/eval commands for intent, selection, suite checks, diagnostics, CLAP/hybrid bake-off, audit packs, Codex audit, and rerank preview;
-- optional DeepSeek/Qwen prompt parsing and packaged Codex audit skill;
-- GitHub CI and packaged resource checks.
-
-This is enough to prove the product direction. Profile and Memory loops now exist; Saved Sessions, Listening History, and Player Core are also implemented. The personalized radio experience still needs real listening evidence before it can be called mature.
-
-### Progress Boundaries
-
-| Area | Implemented | Remaining acceptance |
+| Milestone | What works today | What still needs checking |
 | --- | --- | --- |
-| Player and TUI | Real mpv controls, background Request/Memory work, themes, keyboard workflow guards | Real listening comfort and terminal-specific usability |
-| Memory and Profile | Separate capture/consolidation, pending suggestions, explicit apply/dismiss, single-rule removal | Whether summaries and applied preferences remain useful over time |
-| History | Queue snapshots, CLI export/bookmarks, TUI exact replay and legacy Request rerun | User comprehension of replay versus new selection |
-| Privacy and Setup | CLI/TUI controls, explicit consent and deletion previews, guided preparation | User comprehension of data boundaries and model permissions |
-| Reactions | Fixed Like bonus, reversible Dislike, preview/restore | Like versus phase fit; contextual Skip semantics |
-| Semantic ranking | CLAP/hybrid evaluation with the same Dislike exclusions as the selector | Fair quality comparison and a measured promotion gate; not enabled in normal listening |
+| A. Library and playback | Folder selection scopes new paths. Replaced files need fresh analysis. CLI explanations and feedback follow the playing track in a saved session. | Consistent library scope when launching from different directories. |
+| B. Player | Path shows planned phase times, Now follows mpv, and Up Next shows the remaining tracks. The full Why panel is available even on narrow terminals. | Whether listeners can tell a real conflict from a minor scoring adjustment. |
+| C. Feedback and preferences | Events show queue changes. Why separates audio evidence from preferences at selection. Memory notes, suggestions and active rules have distinct controls. | Whether people understand Skip versus Dislike and find applied rules helpful over time. |
+| D. Complete paths | Planning and History load wait for Space. Continue Path plays through once by default. Natural completion and a final Skip have different endings; Space replays the loaded queue in either case. | Whether the transitions and ending feel right during uninterrupted listening. |
 
-Implementation and regression coverage are not evidence that a path sounds right. Keep engineering checks, terminal smoke, and actual listening results separate; do not mark quality acceptance complete solely because `eval diagnose` reports no failures.
-
-Saved-session commands are available now:
+Guided Setup, local data controls and Listening History are available in both interfaces. With history enabled, a saved queue can be replayed in its original order, omitting unavailable files. Rerunning a Request makes a **new** selection. Older sessions without a snapshot support only the latter.
 
 ```bash
 uv run tonepath history list
@@ -54,14 +34,14 @@ uv run tonepath history replay <session-id>
 uv run tonepath history export <session-id> --output <directory>
 ```
 
+See the [User Guide](user-guide.md) for commands, controls and privacy boundaries. Automated tests and terminal checks verify behavior; they do not establish listening quality.
+
 ## Product Gaps
 
 ### Listening and Feedback
 
-- Stable Like/Dislike is visible in Now and Queue, and Disliked tracks can be previewed and restored; real-user comprehension still needs validation.
-- TUI feedback shows which queue positions changed, with before/after titles in Events. It does not attribute a replacement to a particular scoring factor or claim it sounds better.
-- Why and `explain current` separate phase fit, preferences used at selection and audio evidence. Saved rule reasons do not indicate the direction of the score change or prove that a preference decided the pick.
-- TUI Suggestions now offer Apply/Dismiss, and Memory Profile includes removable active preferences. Their usefulness and readability still need user acceptance.
+- Events can show which songs changed, not whether a replacement sounds better.
+- Saved rule reasons do not indicate the direction of the score change or prove that a preference decided the pick.
 - More elaborate preference dashboards should follow an observed gap, not replace the lightweight review flow prematurely.
 
 ### Recommendation Quality
@@ -98,79 +78,33 @@ uv run tonepath history export <session-id> --output <directory>
 - **Evidence before recommendation.** Every recommendation should be traceable to prompt intent, stored audio evidence, feedback, profile rules, or clearly labeled audit context.
 - **User effort is optional.** A basic user should only need `prepare`, `status`, and `tonepath`. Advanced users can configure models, run audits, inspect profile rules, or add private memory notes.
 - **No hidden heavy jobs.** TUI must not silently download models, run source separation, or call online services.
-- **Advisory before mutation.** LLM and Codex outputs should create pending suggestions first. Applying profile rules should be explicit or governed by a clear local policy.
+- **Advisory before mutation.** LLM and Codex outputs should create pending suggestions first. Only the listener can apply a rule.
 - **Clean boundaries.** Analysis extracts facts. Planning parses intent. Selection scores candidates. Profile summarizes user preference. LLM reflects over safe evidence. TUI displays and captures input.
 - **Privacy is a product surface.** Privacy status should be inspectable and understandable by normal users.
 
-## Near-Term Roadmap
+## Product Roadmap
 
 ### Phase 1: Profile Learning and Feedback Visibility
 
-Goal: turn feedback into visible, inspectable, and useful user preference.
+Implemented. The player can adjust the loaded path without creating a lasting rule. With history enabled, saved feedback can also support suggestions. A Like gives a fixed bonus; Dislike hides a track from new selections until cleared.
 
-Key work:
+- Review local or opt-in AI suggestions with `profile inspect`. Apply or dismiss each suggestion explicitly. Active rules can be removed individually.
+- Compare a real queue with and without Likes and rules using `eval path --compare-preferences`. Both versions respect Dislikes.
+- Validate by ear whether a rule helps in the intended situation without overriding a different request.
 
-- Generate deterministic profile suggestions from local feedback.
-- Generate optional LLM/Codex profile suggestions from privacy-safe evidence packs.
-- Require explicit apply before suggestions affect selection.
-- Make `profile inspect` show active rules, pending suggestions, source, confidence, and rationale.
-- Let selector apply profile rules with clear candidate reasons.
-- Add `eval selection --with-profile` and `eval selection --no-profile` to compare behavior.
-- Show in TUI when feedback changed the upcoming queue or profile suggestions.
+### Phase 2: Private Memory
 
-Acceptance:
-
-- Saved `too-loud` feedback in focus sessions can suggest a preference for quieter focus music.
-- A Like gives that track a fixed bonus. Likes on low-vocal tracks can also suggest a broader low-vocal preference.
-- A saved Skip on a high-BPM focus track can suggest reducing fast tracks in focus sessions. Only applying the suggestion creates that preference.
-- Candidate explanations clearly show profile rule effects.
-- LLM/Codex suggestions never upload audio, local paths, API keys, or full library dumps.
-- A user can give feedback, inspect what Tonepath learned, apply or delete a rule, and compare selection with and without profile influence.
-
-### Phase 2: Private Memory and Tree-Hole Workflow
-
-Goal: let users express mood and context naturally, without manually tuning preferences.
-
-Memory is a private listening-context surface, not therapy, medical advice, or mental health treatment. It should help Tonepath understand listening intent and constraints without making clinical claims. It is separate from the ad-hoc Request box: Request makes a path now; Memory stores longer-running context for profile consolidation.
-
-Implemented commands:
+Implemented. Save a note locally, optionally summarize it into an editable `memory/profile.md`, then request suggestions. Neither writing the note nor editing the Markdown directly changes recommendations. The TUI can review existing suggestions without calling AI.
 
 ```bash
 uv run tonepath memory add "最近写代码很烦，听到人声会更乱"
-uv run tonepath memory add --stdin
 uv run tonepath memory show
-uv run tonepath memory edit
+# Optional external processing, with consent and a configured provider:
 uv run tonepath memory consolidate --llm --confirm
 uv run tonepath memory suggest --llm --confirm
 ```
 
-Product behavior:
-
-- Append private memory entries to a local machine-readable log.
-- Consolidate the log into a human-readable, editable `memory/profile.md`.
-- Use LLM reflection only with explicit opt-in or local privacy policy.
-- Feed memory-derived insights into pending profile suggestions, not directly into selector mutation.
-- Avoid therapy or medical claims.
-
-Example user entry:
-
-```text
-Today my mind is noisy. I do not want vocals. I need a little rhythm, but nothing sharp, so I can write for one hour.
-```
-
-Possible derived signal:
-
-- source state: irritated or overloaded;
-- target state: focus;
-- constraints: avoid vocals, low stimulation;
-- preference hypothesis: soft rhythm, low loudness, low vocalness.
-
-Acceptance:
-
-- Memory logs are stored locally and deletable.
-- Reflection output is structured and source-grounded.
-- Memory text is never sent to LLM without explicit consent.
-- TUI shows memory-derived profile suggestions without turning them into therapy advice; their real-user usefulness remains to be validated.
+Check whether a listener can trace each suggestion back to evidence and decline it without losing the note. See [Private Memory](user-guide.md#private-memory-and-tree-hole-notes) for the full workflow.
 
 ### Phase 3: Music Understanding and Model Quality
 
@@ -198,7 +132,7 @@ Acceptance:
 - Do not add a new model route without a benchmarked failure mode and measured improvement.
 - Every model field stores source and confidence.
 - Selector never treats model predictions as absolute truth.
-- Playback and TUI never trigger model analysis in real time.
+- Playback never triggers model analysis. Preparing a library is a separate user action.
 
 ### Phase 4: Product Shells and Integrations
 
@@ -230,7 +164,7 @@ Short term:
 
 - Keep intent parser fixtures for Chinese and English.
 - Keep selection suite scenarios for core states such as focus, calm, sleep, energize, and low stimulation.
-- Add small no-profile versus deterministic-profile versus LLM/Codex-profile checks.
+- Run `eval path --suite` to check complete queues, skipped phases and timing. Add `--compare-preferences` to isolate the combined effect of Likes and rules.
 - Use top-k red/yellow flags to catch obvious bad recommendations.
 - Use Codex/web audit as optional spot review, not a mandatory test dependency.
 
@@ -288,11 +222,9 @@ Keep modules simple and bounded:
 - `profile.py`: build profile evidence, generate suggestions, and apply profile rules.
 - `memory.py`: append private memory logs, consolidate them into Markdown, and generate profile suggestions.
 - `llm.py`: provider configuration and strict request/response handling.
-- `evaluation.py`: read-only audit, benchmark, and comparison flows.
-- `tui.py`: display, input, and playback controls only.
+- `evaluation.py` and `path_evaluation.py`: candidate checks, audit evidence and whole-path comparisons.
+- `tui.py`: player display, input, playback controls and background task coordination.
 - `db.py`: persistence only, not product logic.
-
-If a module needs "and" to describe its responsibility, split it.
 
 Engineering rules:
 
@@ -305,12 +237,12 @@ Engineering rules:
 
 ## Immediate Next Step
 
-The visible reaction layer is now implemented: Like and Dislike are reversible current states, Dislike hides a track from future Requests, Skip remains contextual, and the TUI can preview and restore hidden tracks without rewriting the loaded path.
+**First, make library selection reliable across launch directories (H4).** A relative music folder can select different files when the working directory changes. Verify the same saved configuration from two directories before comparing rankings. Until then, use an absolute music folder or `~/Music`.
 
-Single-rule removal and pending-suggestion dismissal now provide a small preference-control surface without a larger Taste/Profile dashboard. These controls preserve Memory, reactions, feedback, history, and the loaded path; changes are used by the next Request.
+**Next, check recommendation trust (Phase E)** before adding models or new interfaces:
 
-Skip, too-loud, too-slow, and no-vocals adjust only the loaded path. With history enabled, saved feedback can inform pending suggestions but does not directly penalize tracks in future Requests. Rebuilding keeps the remaining phase slots instead of repeating the full plan. CLAP/hybrid respect Dislike exclusions, but still require measured quality improvement before promotion.
+1. **E1: Explain trade-offs accurately.** Distinguish routine scoring adjustments, uncertain evidence and real conflicts in Up Next, Why and `explain current`. Keep scores and order unchanged.
+2. **E2: Check explicit constraints.** Compare otherwise identical requests with and without “不要压抑” (avoid a gloomy mood). Staying calm is not the same goal as becoming upbeat.
+3. **E3: Measure repetition.** Compare opening tracks, queue overlap and viable alternatives before changing ranking or introducing randomness.
 
-Use `eval path --suite` to check whole-song queues before listening. Unlike the fixed-size candidate benchmark, it shows when the destination phase starts for arrival requests, actual queue length, skipped phases and risks beyond the first three tracks. Use `eval path "<request>" --json` to review the exact order and preference evidence.
-
-Real listening validation remains open: confirm that fixed Like bonuses help without dominating phase fit, that Dislike recovery is understandable, and that Skip remains meaningfully different from Dislike. A larger dashboard or new retrieval database should follow a demonstrated gap, not just feature availability.
+Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.
