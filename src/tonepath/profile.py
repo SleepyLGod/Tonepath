@@ -589,6 +589,15 @@ def pending_suggestion_groups() -> list[dict[str, object]]:
     return public_suggestion_groups(include_applied=False)
 
 
+def preference_review_groups() -> list[dict[str, object]]:
+    """Keep each reason and confidence with its change, without exposing cache internals."""
+
+    groups = suggestion_groups(include_applied=False)
+    for group in groups:
+        group["changes"] = [public_suggestion(record) for record in group.pop("_records")]
+    return groups
+
+
 def find_suggestion_group(group_id: str) -> dict[str, object] | None:
     """Resolve the reviewed snapshot, never a different group at the same position."""
 
@@ -704,7 +713,7 @@ def profile_group_id(run_id: str, scope: str, records: list[dict[str, object]]) 
 
 
 def suggestion_change(record: dict[str, object]) -> str:
-    """Describe the target and strength of one pending change."""
+    """Keep the original technical description for the JSON contract."""
 
     effect = {
         "prefer_lower_vocalness": "Less voice",
@@ -717,6 +726,47 @@ def suggestion_change(record: dict[str, object]) -> str:
         return "Unrecognized preference"
     target = record["target"] if record["rule_type"] == "prefer_artist" else record["threshold"]
     return f"{effect}: {target} (weight {record['weight']})"
+
+
+def preference_effect(record: dict[str, object], *, short: bool = False) -> str:
+    """Describe a ranking preference, not a guarantee about the resulting tracks."""
+
+    kind = record.get("rule_type")
+    if kind == "prefer_lower_vocalness":
+        return "Less voice" if short else "Prefer less prominent vocals"
+    if kind == "prefer_lower_energy":
+        return "Lower energy" if short else "Prefer lower-energy tracks"
+    if kind == "prefer_lower_loudness":
+        return "Quieter tracks" if short else "Prefer quieter tracks"
+    if kind == "demote_high_bpm":
+        threshold = record.get("threshold")
+        if short or not isinstance(threshold, (float, int)):
+            return "Fewer fast tracks"
+        return f"Rank tracks lower at {threshold:g} BPM and above"
+    if kind == "prefer_artist":
+        artist = record.get("target")
+        return f"More {artist}" if short else f"Prefer tracks by {artist}"
+    return "Unrecognized preference"
+
+
+def preference_scope(scope: str) -> str:
+    """Describe the phase match used by the selector."""
+
+    return "All stages" if scope == "global" else f"{scope.capitalize()} stage only"
+
+
+def preference_source(source: str) -> str:
+    """Name the generator without guessing which individual notes it used."""
+
+    if source.startswith("memory-llm"):
+        return "Memory AI"
+    if source.startswith("llm-") or source == "llm":
+        return "AI Assist"
+    if source in {"deterministic", "deterministic-profile"}:
+        return "Local feedback"
+    if source in {"codex", "codex-profile"}:
+        return "Codex"
+    return source or "Unknown source"
 
 
 def group_confidence(records: list[dict[str, object]]) -> str:

@@ -1,11 +1,14 @@
 """End-to-end identity checks for cached preference suggestions."""
 
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from textual import events
+from textual.widgets import Button, DataTable, Static
 from typer.testing import CliRunner
 
 from tonepath import config
@@ -49,8 +52,73 @@ class SuggestionReviewTest(unittest.IsolatedAsyncioTestCase):
         result = CliRunner().invoke(app, ["profile", "inspect"], terminal_width=80)
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn(group["apply_command"], result.output)
-        for change in group["changes"]:
-            self.assertIn(change, result.output)
+        self.assertIn("Prefer lower-energy tracks", result.output)
+        self.assertIn("Rank tracks lower at", result.output)
+        self.assertNotIn("weight ", result.output)
+        raw = CliRunner().invoke(app, ["profile", "inspect", "--json"])
+        self.assertEqual(json.loads(raw.output)["suggestion_groups"], [group])
+        self.assertIn("weight ", group["changes"][0])
+
+    def test_global_artist_is_literal_in_review_and_removal_preview(self) -> None:
+        save_suggestions({"run_id": "artist"}, [{
+            "suggestion_id": "artist", "scope": "global", "rule_type": "prefer_artist",
+            "target": "[blue] Trio", "rationale": "Often liked.", "confidence": "high",
+        }], "deterministic")
+        cli = CliRunner()
+        pending = cli.invoke(app, ["profile", "inspect"])
+        self.assertEqual(cli.invoke(app, ["profile", "apply", "artist"]).exit_code, 0)
+        active = cli.invoke(app, ["profile", "inspect"])
+        preview = cli.invoke(app, ["profile", "remove-rule", "1"])
+        for result in (pending, active, preview):
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("All stages", result.output)
+            self.assertIn("Prefer tracks by [blue] Trio", result.output)
+            self.assertIn("Local feedback", result.output)
+            self.assertIn("Often liked.", result.output)
+
+    async def test_review_keeps_confidence_per_change_and_count_in_sync(self) -> None:
+        save_suggestions({"run_id": "mixed"}, [
+            {"scope": "focus", "rule_type": "prefer_lower_vocalness", "confidence": "high",
+             "rationale": "人声容易分心。"},
+            {"scope": "focus", "rule_type": "demote_high_bpm", "threshold": 135, "confidence": "low",
+             "rationale": "Fast songs distract."},
+            {"scope": "global", "rule_type": "prefer_lower_loudness", "confidence": "medium"},
+        ], "memory-llm")
+        player = TonepathApp()
+        async with player.run_test(size=(80, 24)) as pilot:
+            await pilot.press("ctrl+g")
+            detail = player.query_one("#preference-detail", Static)
+            apply = player.query_one("#apply-suggestion", Button)
+            self.assertEqual(apply.label.plain, "Apply 2 changes")
+            preview = detail.render().plain
+            self.assertIn("Focus stage only", preview)
+            self.assertIn("Memory", preview)
+            self.assertIn("人声容易分心。", preview)
+            self.assertIn("Prefer less prominent vocals", preview)
+            self.assertIn("High confidence", preview)
+            self.assertIn("135 BPM and above", preview)
+            self.assertIn("Low confidence", preview)
+            self.assertNotIn("weight ", preview)
+            await pilot.press("down")
+            self.assertIn("Prefer quieter tracks", detail.render().plain)
+            self.assertEqual(apply.label.plain, "Apply 1 change")
+            await pilot.press("k")
+            self.assertIn("Apply 2 changes", apply.render_line(0).text)
+            await pilot.press("enter")
+            self.assertEqual(len(player.store.list_profile_rules()), 2)
+            self.assertEqual(apply.label.plain, "Apply 1 change")
+            await pilot.press("ctrl+p")
+            self.assertIn("Focus stage only", detail.render().plain)
+            self.assertLessEqual(apply.parent.region.bottom, player.query_one("#event-log").region.y)
+            rules = player.query_one("#profile-rules", DataTable)
+            self.assertGreater(rules.scrollable_content_region.height, 0)
+            self.assertFalse(rules.show_horizontal_scrollbar)
+            self.assertIn("Less voice", rules.render_line(0).text)
+            await pilot.press("w")
+            player.post_message(events.Key("ctrl+p", None))
+            player.post_message(events.Key("down", None))
+            await pilot.pause()
+            self.assertIn("135 BPM", detail.render().plain)
 
     def test_partial_group_requires_fresh_confirmation(self) -> None:
         store = TonepathStore()
@@ -71,9 +139,28 @@ class SuggestionReviewTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(store.close)
         save_batch("a", "demote_high_bpm")
         save_batch("b", "demote_high_bpm")
+        inspected = CliRunner().invoke(app, ["profile", "inspect"])
+        self.assertNotIn("profile apply demote_high_bpm", inspected.output)
+        for group in pending_suggestion_groups():
+            self.assertIn(group["apply_command"], inspected.output)
         with self.assertRaisesRegex(RuntimeError, "apply-group"):
             apply_suggestion(store, "demote_high_bpm")
         self.assertEqual(store.list_profile_rules(), [])
+
+    async def test_long_review_can_be_paged_without_changing_what_enter_applies(self) -> None:
+        save_suggestions({"run_id": "long"}, [
+            {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "A long reason. " * 30},
+            {"scope": "global", "rule_type": "prefer_lower_loudness"},
+        ], "deterministic")
+        player = TonepathApp()
+        async with player.run_test(size=(104, 30)) as pilot:
+            await pilot.press("ctrl+g", "pagedown")
+            scroll = player.query_one("#review-scroll")
+            self.assertGreater(scroll.scroll_y, 0)
+            await pilot.press("pageup")
+            self.assertEqual(scroll.scroll_y, 0)
+            await pilot.press("pagedown", "enter")
+            self.assertEqual([r.key for r in player.store.list_profile_rules()], ["focus:prefer_lower_energy:energy"])
 
     def test_group_write_rolls_back_on_second_rule_failure(self) -> None:
         store = TonepathStore()
@@ -97,9 +184,11 @@ class SuggestionReviewTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.store.list_profile_rules(), [])
             self.assertIn("review", app.memory_status_message.lower())
             self.assertEqual(len(app.memory_suggestions[0]["changes"]), 3)
-            table = app.query_one("#memory-suggestions")
-            preview = "\n".join(table.render_line(i).text for i in range(table.size.height))
-            for change in ("3 changes", "Less voice", "Lower energy", "Reduce fast tracks"):
+            table = app.query_one("#memory-suggestions", DataTable)
+            self.assertIn("3 changes", app.query_one("#apply-suggestion", Button).label.plain)
+            preview = app.query_one("#preference-detail", Static).render().plain
+            for change in ("Prefer less prominent vocals", "Prefer lower-energy tracks", "Rank tracks lower at"):
                 self.assertIn(change, preview)
+            self.assertTrue(table.has_focus)
             await pilot.press("enter")
             self.assertEqual(len(app.store.list_profile_rules()), 3)

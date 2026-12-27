@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
@@ -90,6 +91,10 @@ from tonepath.profile import (
     profile_memory_path,
     profile_readiness,
     pending_suggestion_groups,
+    preference_effect,
+    preference_review_groups,
+    preference_scope,
+    preference_source,
     run_codex_profile_suggest,
     save_suggestions,
     suggest_with_llm,
@@ -1559,7 +1564,6 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
     memory_path = memory_profile_path()
     evidence_path = profile_evidence_latest_path()
     pending = list_pending_suggestions()
-    groups = pending_suggestion_groups()
     active_rules = [active_rule_payload(rule) for rule in rules]
     readiness = profile_readiness(summary, active_rules, pending)
     if json_output:
@@ -1571,7 +1575,7 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
                 # Keep the legacy "rules" alias for scripts written before active_rules existed.
                 "rules": active_rules,
                 "pending_suggestions": pending,
-                "suggestion_groups": groups,
+                "suggestion_groups": pending_suggestion_groups(),
                 "memory": {"path": str(memory_path), "exists": memory_path.exists()},
                 "evidence": {"path": str(evidence_path), "exists": evidence_path.exists()},
             }
@@ -1585,53 +1589,32 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
     console.print(f"Memory profile: {memory_path} ({'exists' if memory_path.exists() else 'missing'})")
     console.print(f"Profile evidence: {evidence_path} ({'exists' if evidence_path.exists() else 'missing'})")
     if active_rules:
-        rule_table = Table("ID", "Scope", "Rule", "Target", "Threshold", "Weight", "Source", "Confidence", "Rationale", box=box.SIMPLE, expand=True)
+        console.print("\n[bold]Active preferences[/bold] · Used for new Requests")
         for rule in active_rules:
-            rule_table.add_row(
-                str(rule["id"]),
-                str(rule["scope"]),
-                str(rule["rule_type"]),
-                str(rule["target"]),
-                str(rule.get("threshold", "--")),
-                str(rule.get("weight", "--")),
-                str(rule["source"]),
-                str(rule["confidence"]),
-                str(rule["rationale"]),
-            )
-        console.print(rule_table)
+            render_preference(rule, f"Rule {rule['id']}")
         console.print("Preview removing one rule: uv run tonepath profile remove-rule RULE_ID")
     else:
         console.print("No active profile rules.")
-    if pending:
-        pending_table = Table("Suggestion", "Rule", "Source", "Confidence", "Evidence", "Apply", "Rationale", box=box.SIMPLE, expand=True)
-        for item in pending[:10]:
-            pending_table.add_row(
-                str(item.get("suggestion_id", "--")),
-                str(item.get("rule_type", "--")),
-                str(item.get("source", "--")),
-                str(item.get("confidence", "--")),
-                str(item.get("evidence_count", "--")),
-                f"uv run tonepath profile apply {item.get('suggestion_id', '--')}",
-                str(item.get("rationale", "")),
-            )
-        console.print(pending_table)
-        first_id = pending[0].get("suggestion_id", "--")
-        console.print(f"Apply a suggestion: uv run tonepath profile apply {first_id}")
-        console.print(f"Suggestion rationale: {pending[0].get('rationale', '')}")
-        console.print("Ignore a pending suggestion: uv run tonepath profile dismiss SUGGESTION_ID")
-    for group in groups[:10]:
+    if not pending:
+        return
+    console.print("\n[bold]Pending suggestions[/bold] · Apply for future Requests only")
+    id_counts = Counter(item["suggestion_id"] for item in pending)
+    for group in preference_review_groups()[:10]:
         changes = group["changes"]
         noun = "change" if len(changes) == 1 else "changes"
         console.print(
-            f"\n{group['scope']} · {len(changes)} {noun} · {group['confidence']} confidence "
-            f"· {group['evidence_count']} evidence",
-            markup=False,
+            f"\n{preference_scope(group['scope'])} · {len(changes)} {noun} · {preference_source(group['source'])}",
+            markup=False, style="bold",
         )
         for change in changes:
-            console.print(f"  - {change}", markup=False)
-        if group["hint"]:
-            console.print(group["hint"], markup=False)
-        console.print(group["apply_command"], markup=False, overflow="fold")
+            render_preference(change)
+            if id_counts[change["suggestion_id"]] == 1:
+                command = shlex.join(["uv", "run", "tonepath", "profile", "apply", change["suggestion_id"]])
+                console.print(f"  {command}", markup=False, highlight=False)
+        if len(changes) > 1 or id_counts[changes[0]["suggestion_id"]] != 1:
+            console.print(f"Apply all {len(changes)} changes:" if len(changes) > 1 else "Apply this change:")
+            console.print(group["apply_command"], markup=False, highlight=False, overflow="fold")
+    console.print("Ignore a pending suggestion: uv run tonepath profile dismiss SUGGESTION_ID")
 
 
 @profile_memory_app.command("write")
@@ -1726,7 +1709,7 @@ def profile_apply(suggestion_id: Annotated[str, typer.Argument(help="Pending pro
         raise typer.BadParameter(str(exc)) from exc
     finally:
         store.close()
-    console.print(f"Applied profile rule: {rule.key}")
+    render_preference(active_rule_payload(rule), "Applied for future Requests")
 
 
 @profile_app.command("dismiss")
@@ -1753,8 +1736,7 @@ def profile_remove_rule(
         if rule is None:
             raise typer.BadParameter(f"No active profile rule found for {rule_id}.")
         details = active_rule_payload(rule)
-        console.print(f"Rule {rule_id}: {details['rationale'] or rule.key}", markup=False)
-        console.print(f"Scope: {details['scope']} · Change: {details['rule_type']} ({details['target']})", markup=False)
+        render_preference(details, f"Stop using rule {rule_id} for future Requests")
         if not confirm:
             console.print("Preview only. Add --confirm to remove this rule; other personal data stays unchanged.")
             return
@@ -2491,6 +2473,18 @@ def render_eval_rerank(payload: dict[str, object]) -> None:
     console.print(table)
 
 
+def render_preference(item: dict[str, object], heading: str = "") -> None:
+    """Print one rule, optionally including its scope and source outside a group."""
+
+    if heading:
+        scope = preference_scope(str(item["scope"]))
+        source = preference_source(str(item["source"]))
+        console.print(f"{heading} · {scope} · {source}", markup=False, style="bold")
+    console.print(f"  {preference_effect(item)} · {item['confidence']} confidence", markup=False)
+    if item.get("rationale"):
+        console.print(f"  Why: {item['rationale']}", markup=False, highlight=False)
+
+
 def render_profile_suggestions(suggestions: list[dict[str, object]], evidence_path: Path, suggestions_path: Path) -> None:
     """Render pending profile suggestions."""
 
@@ -2499,16 +2493,9 @@ def render_profile_suggestions(suggestions: list[dict[str, object]], evidence_pa
     if not suggestions:
         console.print("No profile suggestions yet; more feedback is needed.")
         return
-    table = Table("ID", "Scope", "Rule", "Confidence", "Rationale", box=box.SIMPLE, expand=True)
+    console.print("Review with uv run tonepath profile inspect before applying to future Requests.")
     for item in suggestions:
-        table.add_row(
-            str(item["suggestion_id"]),
-            str(item["scope"]),
-            str(item["rule_type"]),
-            str(item["confidence"]),
-            str(item["rationale"]),
-        )
-    console.print(table)
+        render_preference(item, str(item["suggestion_id"]))
 
 
 def audit_flags(row: dict[str, object]) -> list[str]:

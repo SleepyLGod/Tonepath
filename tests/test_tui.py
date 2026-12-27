@@ -249,7 +249,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertLessEqual(app.query_one("#remove-preference").region.bottom, app.query_one("#event-log").region.y)
                     table = app.query_one("#profile-rules", DataTable)
                     preview = "\n".join(table.render_line(i).text for i in range(table.size.height))
-                    self.assertIn("focus: Less voice", preview)
+                    self.assertIn("Focus   Less voice", preview)
                     await pilot.click("#remove-preference")
                     await pilot.pause()
                     await pilot.press("escape")
