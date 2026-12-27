@@ -70,7 +70,8 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(group["cross_goal"]["pairs"], 1)
         self.assertEqual(group["cross_goal"]["same_opener"], 0)
         self.assertEqual(report["baseline"]["cross_goal"]["same_opener"], 1)
-        self.assertEqual(report["likes_only"]["paths"][0]["close_alternatives"], 0)
+        # One Like should win the tie without pushing the other 16 peers out of range.
+        self.assertEqual(report["likes_only"]["paths"][0]["close_alternatives"], 16)
         self.assertEqual(group["paths"][0]["queue"],
                          [r["track"]["id"] for r in self.report("calm")["queue"]])
 
@@ -411,12 +412,15 @@ class PathEvaluationTest(unittest.TestCase):
         self.store.set_track_reaction(1, "disliked")
         self.store.set_track_reaction(18, "liked")
         with self.store.conn:
-            self.store.conn.execute("UPDATE tracks SET artist = 'Preferred' WHERE id = 17")
+            # The artist rule offsets weaker vocal evidence; the Like breaks the remaining tie.
+            self.store.conn.execute("UPDATE tracks SET artist = 'Preferred' WHERE id IN (17, 18)")
             self.store.conn.execute("UPDATE track_features SET vocalness = 0.37 WHERE track_id = 18")
+        prompt = "focus for 12 minutes, no vocals"
+        likes_only = self.report(prompt)
+        self.assertNotIn(18, [row["track"]["id"] for row in likes_only["queue"]])
         rule = json.dumps({"rule_type": "prefer_artist", "target": "Preferred", "weight": 1.0})
         self.store.upsert_profile_rule(ProfileRule(None, "artist", rule, "manual", "high"))
         before = self.store.path.read_bytes()
-        prompt = "focus for 12 minutes, no vocals"
         report = self.report(prompt, "--compare-preferences")
         baseline = report["baseline"]
         personal = report["personalized"]

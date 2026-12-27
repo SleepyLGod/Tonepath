@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from tonepath.cli import app
 from tonepath.db import TonepathStore
-from tonepath.models import SessionPhase, SessionPlan, SessionRequest, Track
+from tonepath.models import SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_PLAY_ID_KEY, PlaybackController
 from tonepath.selector import empty_path_guidance, score_track, select_path
@@ -104,10 +104,28 @@ class TrackReactionSelectorTest(unittest.TestCase):
             store.set_track_reaction(track_id, "liked")
             liked_again = score_track(store, track, phase)
 
-            self.assertEqual(liked.score - baseline.score, 1.5)
+            self.assertGreater(liked.score, baseline.score)
             self.assertEqual(liked_again.score, liked.score)
             self.assertIn("you liked this track", liked.reasons)
             store.close()
+
+    def test_like_breaks_a_near_tie_but_not_a_clear_phase_fit_gap(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        best = add_track(store, tmp, "best.mp3")
+        favorite = add_track(store, tmp, "favorite.mp3")
+        store.upsert_features(TrackFeatures(best, energy=0.5))
+        store.upsert_features(TrackFeatures(favorite, energy=0.47))
+        self.assertEqual(select_path(store, plan())[0].track.id, best)
+
+        store.set_track_reaction(favorite, "liked")
+        self.assertEqual(select_path(store, plan())[0].track.id, favorite)
+
+        store.upsert_features(TrackFeatures(favorite, energy=0.35))
+        queue = select_path(store, plan())
+        self.assertFalse(any(item.request_conflict for item in queue))
+        self.assertEqual([item.track.id for item in queue], [best, favorite])
 
     def test_disliked_track_is_excluded_from_new_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -413,7 +413,9 @@ uv run tonepath feedback clear [TRACK_ID]
 uv run tonepath feedback play TRACK_ID --background
 ```
 
-Without `TRACK_ID`, Like/Dislike/Clear target the song currently playing through Tonepath. `feedback play` is a local preview: it does not call the selector or create a recommendation session. Like gives one fixed future-selection bonus; pressing Like repeatedly does not accumulate weight. Dislike excludes the song from future paths until cleared. Both operations leave the current path and playback position alone.
+Without `TRACK_ID`, Like/Dislike/Clear target the song currently playing through Tonepath. `feedback play` is a local preview: it does not call the selector or create a recommendation session.
+
+Like gives a song a small edge when two songs fit a stage about equally well. It doesn't reserve the opening slot, and repeated Likes don't stack. Dislike excludes the song from future paths until cleared. Neither changes the current path or playback position.
 
 Each Request uses the preferences in effect when you submit it. Reaction badges update immediately, but Skip, quieter, more energy, and no vocals rebuild the remaining path using the original preferences. The Why panel describes the choice at selection time. Exact replay loads the saved order; later adjustments use preferences from when you loaded it. Deleting Personalization clears those preferences even for a loaded path, without stopping playback.
 

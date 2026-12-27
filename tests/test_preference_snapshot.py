@@ -56,10 +56,14 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
 
     def test_rebuild_keeps_old_rules_and_reactions_but_uses_session_controls(self) -> None:
         rule_id = self.prefer(10)
+        # The Like breaks a tie between two equally preferred artists.
+        other_rule_id = self.prefer(11)
         self.store.set_track_reaction(self.ids[11], "liked")
         self.store.set_track_reaction(self.ids[0], "disliked")
         runner = SessionRunner(self.store, "focus")
+        self.assertEqual(runner.current().track.id, self.ids[11])
         self.remove_rule(rule_id)
+        self.remove_rule(other_rule_id)
         self.store.clear_track_reaction(self.ids[11])
         self.store.clear_track_reaction(self.ids[0])
         self.store.set_track_reaction(self.ids[9], "liked")
@@ -124,9 +128,12 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay.queue[1].track.id, self.ids[11])
 
     def test_privacy_erasure_invalidates_snapshot_across_connections(self) -> None:
+        self.prefer(10)
         self.prefer(11)
         self.store.set_track_reaction(self.ids[10], "liked")
         runner = SessionRunner(self.store, "focus")
+        self.assertIn("Your Like raised the score", runner.current_explanation())
+        self.assertIn("prior preference 10", runner.current_explanation())
         other = TonepathStore()
         self.addCleanup(other.close)
         other.delete_personalization_data()
@@ -134,7 +141,7 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         runner.rebuild_future()
         self.assertEqual(runner.current().track.id, self.ids[10])
         self.assertEqual(runner.queue[1].track.id, self.ids[0])
-        self.assertNotIn("you liked this track", runner.current_explanation())
+        self.assertNotIn("Your Like raised the score", runner.current_explanation())
         self.assertNotIn("prior preference", str(self.store.session_queue_items(runner.session_id)))
 
     async def test_reaction_badge_is_live_but_why_describes_selection_time(self) -> None:

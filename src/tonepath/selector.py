@@ -22,6 +22,8 @@ from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot
 
 QUIET_GENRES = ("ambient", "classical", "instrumental", "lofi", "lo-fi", "downtempo")
 TIMING_SCORE_WINDOW = 1.0
+# A Like can offset a small fit gap (e.g. 0.05 on one normalized feature).
+LIKE_BONUS = 0.05
 VOCAL_HEAVY_GENRES = ("pop", "rap", "hip-hop", "r&b")
 LOW_STIM_PHASES = {"focus", "decompress", "soften", "settle", "calm", "hold"}
 STRICT_LOW_STIM_PHASES = {"soften", "settle", "calm", "hold"}
@@ -301,7 +303,7 @@ def score_track(
             reasons.append("no-vocals requested but vocalness is unknown")
 
     if reaction == "liked":
-        score += 1.5
+        score += LIKE_BONUS
         reasons.append("you liked this track")
 
     if profile_enabled:

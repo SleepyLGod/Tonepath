@@ -2,7 +2,7 @@
 
 Use these questions to investigate a listening problem before tuning the selector. The observations below come from one local library, not a benchmark target for other listeners.
 
-## Next Checks
+## Local Evaluation Notes
 
 1. **E1 complete. Warning noise.** Ordinary scoring adjustments no longer trigger `!`. The same 15 local scenarios retained all 104 queue positions, scores and timings. The 59 intensity warnings became ordinary trade-off notes. This checks the explanation, not how the tracks sound.
 2. **E2 complete. Constraint comparison.** On the same 99-track library, adding “不要压抑” to the calm request changed the parsed label but none of 297 track/phase scores or conflict flags. Adding “不要人声” to the coding request lowered mean estimated vocalness from 0.213 to 0.169. Adding “不要太吵” to the chores request lowered mean loudness from -16.03 to -17.06 dBFS. These observations are not targets.
@@ -10,6 +10,9 @@ Use these questions to investigate a listening problem before tuning the selecto
 4. **E4 complete. Repeated openings.** On 15 built-in requests, baseline and rules-only paths had five distinct openers. Likes alone and full preferences reduced this to two, yet mean queue overlap barely changed (28.9% baseline, 28.5% personalized). Even without Likes, one opener won ten times. Across the 85 pairs with different destinations, 39 shared an opener with preferences on, but mean song overlap was only 20.2%.
 
    The library had 99 files (97 distinct songs). For quiet sleep, 19 songs had no known conflict and the only close alternative already played second. For both wake-up prompts, the pool held 45 songs; a single Like reduced nearby alternatives from 44 to zero. Check narrow low-stimulation pools separately from preference strength. Neither counts nor score gaps prove listener fatigue.
+5. **F1 complete. Like strength.** The former 1.5-point bonus exceeded the full 1-point timing window. A 0.05-point edge is enough to offset a small energy mismatch, not a whole feature. On the same library with one Like and two rules, distinct openers went from two to five and same-start pairs from 55 to 46 of 105. Mean song overlap rose from 28.5% to 29.1%. Ten paths still started with the same two songs.
+
+   Compared with rules alone, the calibrated Like moved the song earlier in four paths without changing membership. The ten-minute wake-up path recovered its middle stage, but now starts with a march. Check by ear whether it feels gradual. The quiet sleep path still skips its middle stage even without Likes.
 
 ```bash
 uv run tonepath eval path "我很焦虑，想二十分钟后平静下来" --compare-request "我很焦虑，想二十分钟后平静下来，不要压抑"

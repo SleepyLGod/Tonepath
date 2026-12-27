@@ -86,7 +86,7 @@ See the [User Guide](user-guide.md) for commands, controls and privacy boundarie
 
 ### Phase 1: Profile Learning and Feedback Visibility
 
-Implemented. The player can adjust the loaded path without creating a lasting rule. With history enabled, saved feedback can also support suggestions. A Like gives a fixed bonus; Dislike hides a track from new selections until cleared.
+Implemented. The player can adjust the loaded path without creating a lasting rule. With history enabled, saved feedback can also support suggestions. A Like favors close matches; Dislike hides a track from new selections until cleared.
 
 - Review local or opt-in AI suggestions with `profile inspect`. Apply or dismiss each suggestion explicitly. Active rules can be removed individually.
 - Compare a real queue with and without Likes and rules using `eval path --compare-preferences`. Both versions respect Dislikes.
@@ -235,13 +235,18 @@ Engineering rules:
 - Do not let profile learning silently rewrite user state.
 - Keep privacy tests near every new evidence pack.
 
-## Immediate Next Step
+## Recommendation Trust and Path Quality
 
-**Check recommendation trust (Phase E)** before adding models or new interfaces:
+**Phase E: Recommendation trust**
 
 1. **E1 complete: Explain trade-offs accurately.** Up Next, Why and `explain current` distinguish ordinary adjustments, uncertain vocals and request conflicts without changing scores or order.
 2. **E2 complete: Check explicit constraints.** `eval path --compare-request` separates parsed constraints, scoring changes and queue changes on the same local library.
 3. **E3 complete: Honor explicit constraints.** “不要压抑” lowers scores for darker mood estimates without changing the destination. Smart parsing keeps locally recognized constraints when the provider omits them.
 4. **E4 complete: Measure repetition.** `eval repetition` separates repeated openers from queue overlap and compares nearby alternatives with Likes and rules switched independently. No ranking change.
+
+**Phase F: Path quality**
+
+1. **F1 complete: Calibrate Likes.** A Like can tip a close score without overriding a full point of stage fit. Existing saved paths keep their original order and explanations.
+2. **Next: Check short paths.** When a middle stage disappears, check whether a similarly suitable opening song would leave room for it. Do not force a poor match just to fill a stage.
 
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.
