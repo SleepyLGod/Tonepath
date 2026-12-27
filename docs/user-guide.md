@@ -483,7 +483,11 @@ uv run tonepath profile apply <suggestion-id>
 
 Memory-derived suggestions are advisory until applied. `profile delete --all` clears profile rules, stable track reactions, sessions, feedback, profile Markdown/evidence, and pending suggestions, but it does not delete raw memory logs or `memory/profile.md`; those are private user-authored context.
 
-In the TUI, press `Ctrl+O` to open the Memory panel. This means Control + the letter o, not the number 0. Hiding the panel keeps the draft. `Ctrl+S` saves the draft to the local log only. `Ctrl+Enter` saves and updates the Markdown profile when AI Assist is enabled. `Ctrl+P` shows the profile, and `Ctrl+G` shows pending suggestions. Applying a suggestion affects future requests only; it does not stop playback or rewrite the current queue.
+In the TUI, press `Ctrl+O` to write a note. An **Unsaved draft** survives switching panels, but not quitting.
+
+- **Keep it local:** `Ctrl+S` saves the note without calling AI or changing the profile.
+- **Update the summary:** `Ctrl+Enter` saves first, then asks AI Assist to summarize saved notes. With an empty editor it retries previously saved notes. If AI is unavailable, your saved notes stay local. If your terminal doesn't send this shortcut, save locally and use the consolidate command above.
+- **Read or change preferences:** `Ctrl+P` separates the summary (context only) from active preferences. From the rules, press `Shift+Tab` to read the summary and `PgUp/PgDn` to scroll. `Ctrl+G` opens suggestions locally; `g` requests new ones with AI. Only applying a suggestion changes future recommendations. Playback and the current queue stay intact.
 
 Optional LLM prompt parsing:
 

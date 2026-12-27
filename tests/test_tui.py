@@ -1243,6 +1243,61 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(summary["sessions"], 0)
                 self.assertEqual(summary["profile_rules"], 0)
 
+    async def test_memory_draft_and_ai_errors_stay_with_their_panel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            config.write_config(config.preset_config("private"))
+            save_suggestions({"run_id": "saved"}, [
+                {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "Keep it calm."}
+            ], "deterministic")
+            app = TonepathApp()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.press("ctrl+o", "a")
+                editor = app.query_one("#memory-input", TextArea)
+                notice = app.query_one("#memory-notice", Static)
+                self.assertIn("Unsaved", str(editor.border_subtitle))
+                await pilot.press("ctrl+s")
+                self.assertIn("saved locally", notice.render().plain)
+                await pilot.press("b", "ctrl+g")
+                self.assertNotIn("saved locally", notice.render().plain)
+                self.assertNotIn("No pending", notice.render().plain)
+                await pilot.press("g")
+                self.assertIn("AI Assist", notice.render().plain)
+                self.assertTrue(notice.display)
+                self.assertEqual(len(app.memory_suggestions), 1)
+                self.assertIn("Keep it calm", app.query_one("#preference-detail", Static).render().plain)
+                await pilot.press("ctrl+o")
+                self.assertEqual(editor.text, "b")
+                self.assertIn("Unsaved", str(editor.border_subtitle))
+                self.assertNotIn("AI Assist", notice.render().plain)
+                self.assertEqual(json.loads(memory_log_path().read_text())["body"], "a")
+                self.assertEqual(app.store.list_profile_rules(), [])
+
+    async def test_suggestion_failure_is_visible_without_replacing_local_choices(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            config.write_config(config.preset_config("private"))
+            save_suggestions({"run_id": "local"}, [
+                {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "Keep it calm. " * 12}
+            ], "deterministic")
+            app = TonepathApp()
+            with patch.object(app, "llm_ready", return_value=True), patch(
+                "tonepath.tui.memory_suggestions_from_llm", side_effect=RuntimeError("Provider offline")
+            ):
+                async with app.run_test(size=(104, 24)) as pilot:
+                    await pilot.press("ctrl+g", "g")
+                    await self.wait_for_memory_idle(app, pilot)
+                    await pilot.pause()
+                    table = app.query_one("#memory-suggestions", DataTable)
+                    self.assertGreater(table.scrollable_content_region.height, 0)
+                    self.assertLessEqual(app.query_one("#preference-actions").region.bottom, app.query_one("#event-log").region.y)
+                    notice = app.query_one("#memory-notice", Static)
+                    self.assertTrue(notice.display)
+                    self.assertIn("Provider offline", notice.render().plain)
+                    self.assertEqual(len(app.memory_suggestions), 1)
+                    self.assertEqual(app.store.list_profile_rules(), [])
+                    await pilot.press("ctrl+p")
+                    self.assertFalse(notice.display)
+                    self.assertIn("No summary", app.query_one("#memory-profile", Static).render().plain)
+
     async def test_tui_memory_save_and_learn_updates_profile_when_ai_ready(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -1284,7 +1339,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(memory_log_path().exists())
                     self.assertFalse(memory_profile_path().exists())
                     self.assertIn("AI Assist is not ready", app.memory_status_message)
-                    self.assertIn("AI Assist is not ready", str(app.query_one("#memory-input", TextArea).border_subtitle))
+                    self.assertIn("AI Assist is not ready", app.query_one("#memory-notice", Static).render().plain)
                     await pilot.press("ctrl+q")
 
     async def test_tui_memory_learn_stops_when_nonempty_draft_fails_to_save(self) -> None:
@@ -1305,7 +1360,8 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         app.action_save_and_learn_memory()
                     worker.assert_not_called()
                     self.assertIn("disk full", app.memory_status_message)
-                    self.assertIn("disk full", str(app.query_one("#memory-input", TextArea).border_subtitle))
+                    self.assertIn("disk full", app.query_one("#memory-notice", Static).render().plain)
+                    self.assertIn("Unsaved", str(app.query_one("#memory-input", TextArea).border_subtitle))
                     await pilot.press("ctrl+q")
 
     async def test_tui_memory_learn_allows_empty_draft_with_existing_logs(self) -> None:
@@ -1378,19 +1434,26 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
                 memory_profile_path().parent.mkdir(parents=True)
-                memory_profile_path().write_text("# Tonepath Memory Profile\n\nKeep coding calm.\n", encoding="utf-8")
+                memory_profile_path().write_text(
+                    "# Tonepath Memory Profile\n\n" + "Keep coding calm.\n" * 24 + "## Last Consolidated Sequence: 1\n",
+                    encoding="utf-8",
+                )
                 store = TonepathStore()
                 self.add_ready_track(store, tmp, "a.mp3")
                 store.close()
 
                 app = TonepathApp()
-                async with app.run_test() as pilot:
-                    app.action_toggle_memory()
+                async with app.run_test(size=(80, 24)) as pilot:
+                    await pilot.press("ctrl+o")
                     app.query_one("#memory-input", TextArea).load_text("draft survives")
                     await pilot.press("ctrl+p")
                     self.assertEqual(app.right_panel, "memory_profile")
-                    self.assertIn("Keep coding calm", app.query_one("#memory-profile", Static).render().plain)
-                    app.action_toggle_memory()
+                    profile = app.query_one("#memory-profile", Static).render().plain
+                    self.assertIn("Keep coding calm", profile)
+                    self.assertNotIn("Last Consolidated", profile)
+                    await pilot.press("pagedown")
+                    self.assertGreater(app.query_one("#profile-scroll").scroll_y, 0)
+                    await pilot.press("ctrl+o")
                     self.assertEqual(app.query_one("#memory-input", TextArea).text, "draft survives")
                     await pilot.press("ctrl+q")
 
@@ -1606,6 +1669,21 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertEqual(app.query_one("#memory-input", TextArea).text, "n/")
 
+    async def test_memory_save_follows_buffered_typing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            config.write_config(config.preset_config("private"))
+            app = TonepathApp()
+            async with app.run_test() as pilot:
+                await pilot.press("ctrl+o")
+                for note, shortcut in (("abc", "ctrl+s"), ("xyz", "ctrl+enter")):
+                    for letter in note:
+                        app.post_message(events.Key(letter, letter))
+                    app.post_message(events.Key(shortcut, None))
+                    await pilot.pause()
+                    self.assertEqual(app.query_one("#memory-input", TextArea).text, "")
+                logs = memory_log_path().read_text().splitlines()
+                self.assertEqual([json.loads(row)["body"] for row in logs], ["abc", "xyz"])
+
     async def test_only_memory_editor_can_save_or_learn_a_draft(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
             store = TonepathStore()
@@ -1621,14 +1699,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     app.query_one("#prompt-input", Input).focus()
                     await pilot.press("ctrl+s", "ctrl+enter")
                     bar = app.query_one("#command-bar", Static)
-                    self.assertNotIn("Save+Learn", bar.render().plain)
+                    self.assertNotIn("Ctrl+Enter", bar.render().plain)
                     start.assert_not_called()
                     self.assertFalse(memory_log_path().exists())
                     editor = app.query_one("#memory-input", TextArea)
                     self.assertEqual(editor.text, "ab")
                     editor.focus()
                     await pilot.press("ctrl+s")
-                    self.assertIn("Save+Learn", bar.render().plain)
+                    self.assertIn("AI summary", bar.render().plain)
                     self.assertEqual(json.loads(memory_log_path().read_text())["body"], "ab")
                     await pilot.press("ctrl+enter")
                     start.assert_called_once()
@@ -1679,11 +1757,15 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("already running", app.memory_status_message)
                         await pilot.press("m")
                         self.assertEqual(app.playback_mode, "Continue Path")
+                        await pilot.press("ctrl+o", "a")
                         release.set()
                         await self.wait_for_memory_idle(app, pilot)
                         self.assertEqual(call_count, 1)
                         self.assertTrue(app.memory_suggestions)
-                        await pilot.press("q")
+                        await pilot.press("b")
+                        self.assertEqual(app.query_one("#memory-input", TextArea).text, "ab")
+                        self.assertFalse(app.query_one("#memory-notice").display)
+                        await pilot.press("ctrl+q")
 
     async def test_tui_continue_path_starts_next_track_on_finish(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

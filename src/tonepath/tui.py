@@ -20,6 +20,8 @@ from tonepath.explanation import PREFERENCES_HEADING, fit_caution, phase_summary
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
 from tonepath.memory import (
+    DEFAULT_MEMORY_PROFILE,
+    LAST_CONSOLIDATED_SEQUENCE_RE,
     add_memory_log,
     build_memory_evidence,
     consolidate_memory_with_llm,
@@ -84,15 +86,6 @@ PLAYBACK_MODES = ("Manual", "Continue Path", "Repeat One", "Repeat Path")
 
 
 @dataclass(frozen=True)
-class MemoryWorkerResult:
-    """Result payload returned from a background memory task."""
-
-    kind: str
-    status_message: str
-    event_message: str
-
-
-@dataclass(frozen=True)
 class RequestWorkerResult:
     """Intent plan returned from a background Smart request."""
 
@@ -126,6 +119,18 @@ class PreferenceTable(DataTable):
             detail.scroll_page_up(animate=False)
         else:
             super().action_page_up()
+
+
+class MemoryEditor(TextArea):
+    """Handle save in the editor so it cannot overtake buffered text input."""
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "ctrl+s":
+            event.stop()
+            self.app.action_save_memory()
+        elif event.key == "ctrl+enter":
+            event.stop()
+            self.app.action_save_and_learn_memory()
 
 
 class SuggestionTable(PreferenceTable):
@@ -180,7 +185,11 @@ class RemovePreferenceModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="remove-dialog"):
-            yield Static(Text(f"Remove this preference?\n\n{self.description}\n\nOnly future Requests change. Notes, reactions and this path stay intact."))
+            yield Static(Text(
+                f"Remove this preference?\n\n{self.description}\n\n"
+                "Only future Requests change. Notes, reactions and this path stay intact. "
+                "The original suggestion may reappear, but stays off until you apply it again."
+            ))
             with Horizontal():
                 yield Button("Cancel", id="cancel-remove")
                 yield Button("Remove", id="confirm-remove", variant="warning")
@@ -253,7 +262,7 @@ class TonepathApp(App[None]):
     #now-playing,
     #why-panel,
     #memory-input,
-    #memory-profile,
+    #profile-scroll,
     #memory-suggestions {
         padding: 1 2;
         background: $panel;
@@ -312,7 +321,7 @@ class TonepathApp(App[None]):
 
     #why-panel,
     #memory-input,
-    #memory-profile,
+    #profile-scroll,
     #memory-suggestions {
         height: 1fr;
         border-title-color: $secondary;
@@ -323,14 +332,16 @@ class TonepathApp(App[None]):
         border-title-color: $accent;
     }
 
-    #memory-suggestions, #memory-profile {
+    #memory-suggestions, #profile-scroll {
         padding: 0 1;
         overflow-y: auto;
     }
-    #memory-suggestions, #profile-rules {
+    #memory-suggestions, #profile-rules, #memory-input, #profile-scroll {
         border-subtitle-color: $text-muted;
     }
-    #memory-profile { min-height: 3; }
+    #profile-scroll, #memory-suggestions { min-height: 3; }
+    #memory-notice { height: auto; max-height: 3; padding: 0 1; }
+    #memory-links { height: 1; padding: 0 1; }
     #profile-rules {
         height: auto;
         max-height: 6;
@@ -375,6 +386,9 @@ class TonepathApp(App[None]):
     .compact-review #profile-rules { height: 3; }
     .compact-review #review-scroll { max-height: 3; }
     .compact-review #review-scroll.review { max-height: 55%; }
+    .compact-review #memory-notice { max-height: 2; }
+    .compact-review #review-scroll.with-notice { max-height: 1; }
+    .compact-review #review-scroll.review.with-notice { max-height: 4; }
     .compact-review #preference-actions { height: 1; }
     .compact-review #preference-actions Button { height: 1; border: none; }
 
@@ -408,8 +422,6 @@ class TonepathApp(App[None]):
         Binding("c", "setup", "Setup", key_display="c", show=False),
         Binding("ctrl+o", "toggle_memory", "Memory", key_display="Ctrl+O", show=False, priority=True),
         Binding("shift+m", "toggle_memory", "Memory", key_display="M", show=False, priority=True),
-        Binding("ctrl+s", "save_memory", "Save memory", show=False, priority=True),
-        Binding("ctrl+enter", "save_and_learn_memory", "Save + learn", show=False, priority=True),
         Binding("ctrl+p", "memory_profile", "Memory profile", show=False, priority=True),
         Binding("ctrl+g", "memory_suggestions", "Memory suggestions", show=False, priority=True),
         Binding("g", "generate_suggestions", "Generate with AI", show=False),
@@ -459,6 +471,7 @@ class TonepathApp(App[None]):
         self.memory_busy = False
         self.memory_worker_kind: str | None = None
         self.memory_status_message = ""
+        self.memory_status_panel = ""
         self.memory_suggestions: list[dict[str, object]] = []
         self.selected_memory_suggestion_index = 0
         self.selected_profile_rule_id: int | None = None
@@ -490,18 +503,21 @@ class TonepathApp(App[None]):
                 yield Static("", id="why-heading")
                 with VerticalScroll(id="why-panel"):
                     yield Static("", id="why-text")
-                yield TextArea(
+                yield MemoryEditor(
                     "",
                     id="memory-input",
                     soft_wrap=True,
                     show_line_numbers=False,
                     placeholder="Write a private note, rant, monologue, or listening context... / 可以写吐槽、独白、心情和偏好",
                 )
-                yield Static("", id="memory-profile")
+                with VerticalScroll(id="profile-scroll"):
+                    yield Static("", id="memory-profile")
                 yield SuggestionTable(id="memory-suggestions")
                 yield PreferenceTable(id="profile-rules")
                 with VerticalScroll(id="review-scroll", can_focus=False):
                     yield Static("", id="preference-detail")
+                yield Static("", id="memory-notice")
+                yield Static("", id="memory-links")
                 with Horizontal(id="preference-actions"):
                     yield Button("Apply", id="apply-suggestion")
                     yield Button("Dismiss", id="dismiss-suggestion")
@@ -594,8 +610,6 @@ class TonepathApp(App[None]):
             return False
         if action in {"focus_prompt", "new_prompt"} and isinstance(self.focused, (Input, TextArea)):
             return False
-        if action in {"save_memory", "save_and_learn_memory"}:
-            return self.right_panel == "memory" and getattr(self.focused, "id", None) == "memory-input"
         return super().check_action(action, parameters)
 
     @on(events.DescendantFocus)
@@ -817,6 +831,12 @@ class TonepathApp(App[None]):
         if isinstance(focused, TextArea):
             getattr(focused, f"action_cursor_{direction}")()
             return True
+        if focused is not None and focused.id == "profile-scroll":
+            if direction == "up":
+                focused.scroll_up(animate=False)
+            elif direction == "down":
+                focused.scroll_down(animate=False)
+            return True
         if isinstance(focused, DataTable) and focused.id in {"memory-suggestions", "profile-rules"}:
             if direction in {"up", "down"}:
                 getattr(focused, f"action_cursor_{direction}")()
@@ -924,6 +944,7 @@ class TonepathApp(App[None]):
             self.right_panel = "why"
         else:
             self.right_panel = "memory"
+            self.memory_status_panel = ""
         self.refresh_session_view()
         if self.right_panel == "memory":
             # Widget.focus() defers the change, so buffered typing can reach the player.
@@ -1059,6 +1080,7 @@ class TonepathApp(App[None]):
         if memory_cleared:
             self.memory_draft = ""
             self.memory_status_message = "Memory was deleted from Tonepath active storage."
+            self.memory_status_panel = ""
             self.query_one("#memory-input", TextArea).load_text("")
             if self.right_panel in {"memory", "memory_profile"}:
                 self.right_panel = "why"
@@ -1145,11 +1167,8 @@ class TonepathApp(App[None]):
     def action_save_memory(self) -> None:
         """Save the current memory draft to the local memory log only."""
 
-        if not self.save_memory_draft():
-            return
-        self.memory_status_message = "Memory saved locally. Use Ctrl+Enter when you want to update the profile."
-        self.right_panel = "memory"
-        self.refresh_session_view()
+        if self.save_memory_draft():
+            self.report_memory("memory", "Memory saved locally. No AI used. Profile unchanged.")
 
     def action_save_and_learn_memory(self) -> None:
         """Save the current memory draft and consolidate new logs with explicit AI Assist."""
@@ -1157,27 +1176,10 @@ class TonepathApp(App[None]):
         if self.memory_busy:
             self.show_memory_task_busy("memory")
             return
-        self.sync_memory_draft()
-        had_draft = bool(self.memory_draft.strip())
-        saved = self.save_memory_draft(allow_empty=True)
-        if had_draft and not saved:
+        has_draft = bool(self.query_one("#memory-input", TextArea).text.strip())
+        if has_draft and not self.save_memory_draft():
             return
-        settings = config.load_config()
-        if not self.llm_ready(settings):
-            if saved:
-                self.memory_status_message = "Memory saved locally. AI Assist is not ready, so profile was not updated."
-            else:
-                self.memory_status_message = "AI Assist is not ready. Run setup smart with send-to-llm, then try again."
-            self.right_panel = "memory"
-            self.log_event(self.memory_status_message)
-            self.refresh_session_view()
-            return
-        if self.store is None:
-            self.memory_status_message = "Local store is unavailable."
-            self.right_panel = "memory"
-            self.refresh_session_view()
-            return
-        self.start_memory_worker("consolidate", "memory", self.consolidate_memory_job)
+        self.start_memory_worker("consolidate", saved=has_draft)
 
     def action_memory_profile(self) -> None:
         """Show the consolidated memory profile without clearing the memory draft."""
@@ -1186,9 +1188,11 @@ class TonepathApp(App[None]):
             return
         self.sync_memory_draft()
         self.right_panel = "memory_profile"
+        self.memory_status_panel = ""
         self.refresh_session_view()
-        if self.displayed_rules:
-            self.set_focus(self.query_one("#profile-rules", DataTable))
+        profile = self.query_one("#profile-scroll", VerticalScroll)
+        profile.scroll_home(animate=False)
+        self.set_focus(self.query_one("#profile-rules", DataTable) if self.displayed_rules else profile)
 
     def action_memory_suggestions(self) -> None:
         """Open local suggestions without sending any text."""
@@ -1196,8 +1200,7 @@ class TonepathApp(App[None]):
         if self.tool_screen_is_open():
             return
         self.sync_memory_draft()
-        if not self.memory_busy:
-            self.memory_status_message = "No pending suggestions. Press g to generate with AI."
+        self.memory_status_panel = ""
         self.load_memory_suggestions()
         self.right_panel = "memory_suggestions"
         self.refresh_session_view()
@@ -1213,31 +1216,34 @@ class TonepathApp(App[None]):
         if self.memory_busy:
             self.show_memory_task_busy("memory_suggestions")
             return
-        self.sync_memory_draft()
-        settings = config.load_config()
-        if not self.llm_ready(settings):
-            self.memory_status_message = "AI Assist is not ready. Run `uv run tonepath setup --preset smart --send-to-llm`."
-            self.right_panel = "memory_suggestions"
-            self.refresh_session_view()
-            return
-        if self.store is None:
-            self.memory_status_message = "Local store is unavailable."
-            self.right_panel = "memory_suggestions"
-            self.refresh_session_view()
-            return
-        self.start_memory_worker("suggestions", "memory_suggestions", self.memory_suggestions_job)
+        self.start_memory_worker("suggestions")
 
-    def start_memory_worker(self, kind: str, panel: str, work: Any) -> None:
+    def report_memory(self, panel: str, message: str) -> None:
+        """Keep the result in Events, but only show inline feedback where it belongs."""
+
+        self.memory_status_panel = panel
+        self.memory_status_message = message
+        self.log_event(message)
+        self.refresh_memory_notice()
+
+    def start_memory_worker(self, kind: str, *, saved: bool = False) -> None:
         """Start one background memory task without blocking playback controls."""
 
+        learning = kind == "consolidate"
+        panel = "memory" if learning else "memory_suggestions"
+        prefix = "Note saved locally. " if saved else ""
+        if not self.llm_ready(config.load_config()):
+            self.report_memory(panel, prefix + "AI Assist is not ready. Esc, then i for setup.")
+            return
+        if self.store is None:
+            self.report_memory(panel, prefix + "Local store is unavailable.")
+            return
         self.memory_busy = True
         self.memory_worker_kind = kind
-        self.right_panel = panel
-        self.memory_status_message = "Memory learning in background... playback continues."
-        self.refresh_session_view()
-        self.log_event(self.memory_status_message)
+        action = "Updating profile" if learning else "Generating suggestions"
+        self.report_memory(panel, f"{prefix}{action} with AI in the background…")
         self.run_worker(
-            work,
+            self.consolidate_memory_job if learning else self.memory_suggestions_job,
             name=f"memory-{kind}",
             group="memory",
             description=self.memory_status_message,
@@ -1249,11 +1255,9 @@ class TonepathApp(App[None]):
     def show_memory_task_busy(self, panel: str) -> None:
         """Tell the user an existing memory task is still running."""
 
-        self.right_panel = panel
-        self.memory_status_message = "Memory task already running. Playback continues."
-        self.refresh_session_view()
+        self.report_memory(panel, "Memory task already running. No new task started.")
 
-    def consolidate_memory_job(self) -> MemoryWorkerResult:
+    def consolidate_memory_job(self) -> str:
         """Build evidence and consolidate memory profile off the TUI thread."""
 
         store = TonepathStore()
@@ -1261,46 +1265,26 @@ class TonepathApp(App[None]):
             evidence = build_memory_evidence(store)
             new_logs = evidence.get("new_memory_logs", [])
             if not isinstance(new_logs, list) or not new_logs:
-                return MemoryWorkerResult(
-                    kind="consolidate",
-                    status_message="No new memory logs to consolidate.",
-                    event_message="No new memory logs to consolidate. Current queue is unchanged.",
-                )
-            evidence_path = write_memory_evidence(evidence)
+                return "No new saved notes to summarize."
+            write_memory_evidence(evidence)
             profile_markdown = consolidate_memory_with_llm(evidence)
             save_consolidated_memory_profile(store, evidence, profile_markdown)
-            return MemoryWorkerResult(
-                kind="consolidate",
-                status_message="Memory profile updated. Suggestions are still advisory until applied.",
-                event_message=f"Memory profile updated from {evidence_path}. Current queue is unchanged.",
-            )
-        except RuntimeError as exc:
-            message = f"Memory saved, but profile update failed: {exc}"
-            return MemoryWorkerResult(kind="consolidate", status_message=message, event_message=message)
+            return "Memory profile updated. Ctrl+P to read it. Preferences unchanged."
         finally:
             store.close()
 
-    def memory_suggestions_job(self) -> MemoryWorkerResult:
+    def memory_suggestions_job(self) -> str:
         """Generate pending memory suggestions off the TUI thread."""
 
         store = TonepathStore()
         try:
             evidence = build_memory_evidence(store)
-            evidence_path = write_memory_evidence(evidence)
+            write_memory_evidence(evidence)
             suggestions = memory_suggestions_from_llm(evidence)
             save_suggestions(evidence, suggestions, source="memory-llm")
-            if suggestions:
-                status = f"Generated {len(suggestions)} pending memory suggestion(s)."
-            else:
-                status = "No memory suggestions yet; more evidence is needed."
-            return MemoryWorkerResult(
-                kind="suggestions",
-                status_message=status,
-                event_message=f"Memory suggestions checked: {evidence_path}. Current queue is unchanged.",
-            )
-        except RuntimeError as exc:
-            message = f"Memory suggestions failed: {exc}"
-            return MemoryWorkerResult(kind="suggestions", status_message=message, event_message=message)
+            if not suggestions:
+                return "AI returned no new suggestions. Preferences unchanged."
+            return "Suggestions ready. Nothing applied."
         finally:
             store.close()
 
@@ -1322,32 +1306,23 @@ class TonepathApp(App[None]):
             return
         if worker.group != "memory":
             return
+        learning = self.memory_worker_kind == "consolidate"
+        panel = "memory" if learning else "memory_suggestions"
         self.memory_busy = False
         self.memory_worker_kind = None
-        focus_suggestions = False
         if event.state == WorkerState.SUCCESS:
-            result = worker.result
-            if isinstance(result, MemoryWorkerResult):
-                self.memory_status_message = result.status_message
-                if result.kind == "suggestions":
-                    self.load_memory_suggestions()
-                    focus_suggestions = True
-                self.log_event(result.event_message)
-            else:
-                self.memory_status_message = "Memory task finished, but returned an unreadable result."
-                self.log_event(self.memory_status_message)
+            message = worker.result
+            if not learning:
+                self.load_memory_suggestions()
         elif event.state == WorkerState.ERROR:
-            self.memory_status_message = f"Memory task failed: {worker.error}. Try the CLI memory command as a fallback."
-            self.log_event(self.memory_status_message)
+            action = "Profile update" if learning else "Suggestion generation"
+            retry = "Ctrl+Enter" if learning else "g"
+            message = f"{action} failed. Saved notes kept. Retry: {retry}. {worker.error}"
         else:
-            self.memory_status_message = "Memory task was cancelled. Current queue is unchanged."
-            self.log_event(self.memory_status_message)
-        self.refresh_session_view()
-        if (
-            focus_suggestions and self.right_panel == "memory_suggestions"
-            and not self.tool_screen_is_open() and not isinstance(self.focused, Input)
-        ):
-            self.set_focus(self.query_one("#memory-suggestions", DataTable))
+            message = "Memory task cancelled. Saved notes kept."
+        self.report_memory(panel, message)
+        if self.right_panel in {panel, "memory_profile"}:
+            self.refresh_right_panel()
 
     def finish_setup_preparation_worker(self, worker: Worker[Any], state: WorkerState) -> None:
         """Apply completed preparation without replacing the active path."""
@@ -1409,20 +1384,23 @@ class TonepathApp(App[None]):
         if self.right_panel != "memory_suggestions" or self.store is None or self.tool_screen_is_open():
             return
         if not self.memory_suggestions:
-            self.memory_status_message = "No pending memory suggestions to apply."
-            self.refresh_memory_suggestions()
+            self.report_memory("memory_suggestions", "No pending suggestions. Press g to generate with AI.")
             return
         item = self.memory_suggestions[self.selected_memory_suggestion_index]
         try:
             result = apply_suggestion_group(self.store, str(item["group_id"]))
             count = len(result["applied"])
             noun = "change" if count == 1 else "changes"
-            self.memory_status_message = f"Applied {count} {noun} for future requests. Rerun Request to use them."
+            message = (
+                f"Applied {count} {noun} for future requests. Ctrl+P to review."
+                if count else "Already active. No preferences changed."
+            )
         except RuntimeError as exc:
-            self.memory_status_message = f"{exc} Please review the refreshed list."
+            message = f"{exc} Please review the refreshed list."
         self.load_memory_suggestions()
-        self.log_event(self.memory_status_message)
-        self.refresh_session_view()
+        self.report_memory("memory_suggestions", message)
+        self.refresh_right_panel()
+        self.set_focus(self.query_one("#memory-suggestions", DataTable))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Keep preference controls local to the visible review panel."""
@@ -1438,12 +1416,13 @@ class TonepathApp(App[None]):
             item = items[min(self.selected_memory_suggestion_index, len(items) - 1)]
             try:
                 dismiss_suggestion_group(str(item["group_id"]))
-                self.memory_status_message = "Dismissed this suggestion. No preferences or playback changed."
+                message = "Dismissed for this batch. Preferences unchanged."
             except (RuntimeError, OSError, ValueError) as exc:
-                self.memory_status_message = f"Could not dismiss: {exc}"
+                message = f"Could not dismiss: {exc}"
             self.load_memory_suggestions()
-            self.log_event(self.memory_status_message)
-            self.refresh_session_view()
+            self.report_memory("memory_suggestions", message)
+            self.refresh_right_panel()
+            self.set_focus(self.query_one("#memory-suggestions", DataTable))
         elif event.button.id == "remove-preference" and self.right_panel == "memory_profile" and self.store is not None:
             rule = self.displayed_rules.get(self.selected_profile_rule_id)
             if rule is None:
@@ -1462,14 +1441,15 @@ class TonepathApp(App[None]):
             return
         try:
             removed = self.store.delete_profile_rule(rule)
-            self.memory_status_message = (
-                "Preference removed; only future Requests change."
+            message = (
+                "Preference removed. The suggestion may reappear for review."
                 if removed else "Preference changed or was removed. Review the refreshed list."
             )
         except sqlite3.Error as exc:
-            self.memory_status_message = f"Could not remove preference: {exc}"
-        self.log_event(self.memory_status_message)
+            message = f"Could not remove preference: {exc}"
+        self.report_memory("memory_profile", message)
         self.refresh_session_view()
+        self.set_focus(self.query_one("#profile-rules" if self.displayed_rules else "#profile-scroll"))
 
     def action_toggle_events(self) -> None:
         """Expand or collapse the event log panel."""
@@ -2311,16 +2291,6 @@ class TonepathApp(App[None]):
                 "c          Setup / Getting Started",
                 "Ctrl+L     listening history",
                 "d          Data & Privacy (outside Request or Memory input)",
-                "Ctrl+O     memory notes panel (Control + letter o, not zero)",
-                "Ctrl+S     save memory locally",
-                "Ctrl+Enter save memory and update profile",
-                "Ctrl+P     show memory profile",
-                "Ctrl+G     view local suggestions",
-                "g          generate with AI in Suggestions",
-                "j / k      move suggestion selection",
-                "Enter      apply selected suggestion",
-                "Tab        focus Apply / Dismiss buttons; Enter activates",
-                "Profile    active preferences below notes; Remove... asks confirmation",
                 "i          AI Assist status",
                 "e          expand/collapse events",
                 "w          show full selection evidence",
@@ -2329,6 +2299,17 @@ class TonepathApp(App[None]):
                 "a / r      Codex audit / rerank preview",
                 "/ / n      prompt / new request",
                 "Esc        finish prompt editing without submitting, or return to the queue",
+                "Memory",
+                "Ctrl+O     memory notes panel (Control + letter o, not zero)",
+                "Ctrl+S     save locally without AI; drafts last until you quit",
+                "Ctrl+Enter save and summarize with AI, or summarize saved notes",
+                "Ctrl+P     read your profile and manage active preferences",
+                "Ctrl+G     review suggestions locally; g generates with AI",
+                "j / k      select a suggestion group",
+                "Enter      apply the group to future Requests only",
+                "Tab        focus Apply / Dismiss / Remove; Shift+Tab from rules to read profile",
+                "Dismiss    hide this batch's suggestion; preferences stay active",
+                "Remove     stop using one preference; the note stays saved",
                 "Theme",
                 "t          cycle Warmline / Midnight / High Contrast / Solarized / Catppuccin / Dracula / Jukebox",
                 "q          quit when prompt is not focused",
@@ -2357,7 +2338,7 @@ class TonepathApp(App[None]):
                 f"Provider: {provider_text}",
                 f"Key: {key_text}",
                 f"Will call LLM: {will_call}",
-                "What it does: parse your listening intent.",
+                "What it does: parse your listening intent. Memory only uses AI when you request a summary or suggestions.",
                 "What it will not do: invent BPM, vocalness, tags, or track facts.",
                 "Enable:",
                 "uv run tonepath setup --preset smart --send-to-llm",
@@ -2383,7 +2364,7 @@ class TonepathApp(App[None]):
                 style = f"bold {self.palette.accent}"
             elif line in {"EVIDENCE", "SCORING NOTES"}:
                 style = f"bold {self.palette.secondary}"
-            elif line in {"Playback", "Feedback", "Tools", "Theme"}:
+            elif line in {"Playback", "Feedback", "Tools", "Memory", "Theme"}:
                 style = f"bold {self.palette.primary}"
             elif line.startswith("! "):
                 style = self.palette.warning
@@ -2517,16 +2498,20 @@ class TonepathApp(App[None]):
             commands.insert(0, ("c", "Setup"))
         if self.store is not None and self.store.list_track_reactions("disliked"):
             commands.insert(5, ("h", "Disliked"))
-        if self.check_action("save_memory", ()):
-            commands.insert(0, ("Ctrl+S", "Save"))
-            commands.insert(1, ("Ctrl+Enter", "Save+Learn"))
-            commands.insert(2, ("Ctrl+O", "Memory"))
+        editing_note = isinstance(self.focused, MemoryEditor)
+        if editing_note:
+            commands = [("Ctrl+S", "Save locally"), ("Ctrl+Enter", "Save + AI summary"), ("Ctrl+O", "Hide Memory")]
+        elif isinstance(self.focused, Button) and self.right_panel in {"memory_profile", "memory_suggestions"}:
+            commands = [("Enter", self.focused.label.plain), ("Tab", "Next action"), ("Esc", "Back")]
+        elif self.right_panel == "memory_profile":
+            commands[:0] = [("Ctrl+O", "Memory"), ("Ctrl+G", "Suggestions"), ("PgUp/PgDn", "Scroll")]
+            if getattr(self.focused, "id", None) == "profile-rules":
+                commands[:0] = [("Tab", "Remove…"), ("Shift+Tab", "Profile")]
         elif self.right_panel == "memory_suggestions":
-            if isinstance(self.focused, DataTable) and self.focused.id == "memory-suggestions":
-                if self.memory_suggestions:
-                    commands.insert(0, ("Enter", self.query_one("#apply-suggestion", Button).label.plain))
-                commands.insert(1, ("j/k", "Move"))
-            commands.insert(0, ("Tab", "Review controls"))
+            commands[:0] = [("Ctrl+P", "Profile"), ("Ctrl+O", "Memory")]
+            if getattr(self.focused, "id", None) == "memory-suggestions" and self.memory_suggestions:
+                commands[:0] = [("Enter", self.query_one("#apply-suggestion", Button).label.plain),
+                                ("j/k", "Move"), ("Tab", "Actions")]
         if getattr(self.focused, "id", None) == "prompt-input":
             commands.insert(0, ("Enter", "Submit"))
             commands.insert(1, ("Esc", "Done"))
@@ -2535,6 +2520,8 @@ class TonepathApp(App[None]):
         palette = self.palette
         text = Text(no_wrap=True, overflow="ellipsis")
         help_key = Text.assemble(("?  ", f"bold {palette.secondary}"), ("Help ", palette.text))
+        if editing_note:
+            help_key = Text()
         for key, label in dict(commands).items():
             width = len(key) + len(label) + 3 + bool(text)
             if text.cell_len + width + 1 + help_key.cell_len > self.size.width:
@@ -2656,8 +2643,9 @@ class TonepathApp(App[None]):
         self.query_one("#why-panel").border_title = titles.get(self.right_panel, "Why")
         memory_input = self.query_one("#memory-input", TextArea)
         memory_input.border_title = "Memory"
-        memory_input.border_subtitle = self.memory_status_message if self.right_panel == "memory" else ""
-        self.query_one("#memory-profile", Static).border_title = "Memory Profile"
+        profile = self.query_one("#profile-scroll", VerticalScroll)
+        profile.border_title = "Memory Profile"
+        profile.border_subtitle = "Context only"
         self.query_one("#memory-suggestions", DataTable).border_title = "Suggestions · g Generate with AI"
         self.query_one("#event-log").border_title = "Events · e Close"
         self.query_one("#prompt-input", Input).border_title = "Request"
@@ -2673,7 +2661,9 @@ class TonepathApp(App[None]):
         self.query_one("#why-heading").display = self.right_panel == "why"
         self.query_one("#why-panel").display = self.right_panel in {"why", "details", "help", "ai_assist"}
         memory_input.display = self.right_panel == "memory"
-        self.query_one("#memory-profile", Static).display = self.right_panel == "memory_profile"
+        self.query_one("#profile-scroll", VerticalScroll).display = self.right_panel == "memory_profile"
+        self.query_one("#memory-links", Static).display = self.right_panel == "memory"
+        self.refresh_memory_notice()
         self.query_one("#memory-suggestions", DataTable).display = self.right_panel == "memory_suggestions"
         profile = self.right_panel == "memory_profile"
         suggestions = self.right_panel == "memory_suggestions"
@@ -2695,47 +2685,73 @@ class TonepathApp(App[None]):
             self.query_one("#why-text", Static).update(self.why_panel_renderable())
         elif self.right_panel == "memory":
             memory_input = self.query_one("#memory-input", TextArea)
-            if bool(getattr(memory_input, "has_focus", False)):
-                self.memory_draft = memory_input.text
-            elif memory_input.text != self.memory_draft:
-                memory_input.load_text(self.memory_draft)
+            self.query_one("#memory-links", Static).update(Text.assemble(
+                ("Ctrl+P", f"bold {self.palette.secondary}"), " Profile    ",
+                ("Ctrl+G", f"bold {self.palette.secondary}"), " Suggestions",
+            ))
+            self.update_draft_label(memory_input)
         elif self.right_panel == "memory_profile":
-            self.query_one("#memory-profile", Static).update(Text(memory_profile_text()))
+            profile = memory_profile_text()
+            if profile == DEFAULT_MEMORY_PROFILE:
+                profile = "No summary yet. Use Ctrl+O to write a note and Ctrl+Enter to summarize with AI."
+            else:
+                profile = LAST_CONSOLIDATED_SEQUENCE_RE.sub("", profile).removeprefix("# Tonepath Memory Profile").strip()
+            self.query_one("#memory-profile", Static).update(Text(profile))
             self.refresh_profile_rules()
         elif self.right_panel == "memory_suggestions":
             self.refresh_memory_suggestions()
 
+    def refresh_memory_notice(self) -> None:
+        """Show progress or the current panel's last result, never as a selectable row."""
+
+        notice = self.query_one("#memory-notice", Static)
+        message = self.memory_status_message if self.memory_status_panel == self.right_panel else ""
+        if not message and self.memory_busy:
+            if self.memory_worker_kind == "consolidate" and self.right_panel in {"memory", "memory_profile"}:
+                message = "Updating profile with AI…"
+            elif self.memory_worker_kind == "suggestions" and self.right_panel == "memory_suggestions":
+                message = "Generating suggestions with AI…"
+        self.query_one("#review-scroll").set_class(bool(message), "with-notice")
+        notice.display = bool(message)
+        notice.update(Text(message, style=self.palette.primary))
+
+    @on(TextArea.Changed, "#memory-input")
+    def on_memory_changed(self, event: TextArea.Changed) -> None:
+        """Editing a new draft makes any previous save receipt obsolete."""
+
+        self.update_draft_label(event.text_area)
+        if event.text_area.text != self.memory_draft and self.memory_status_panel == "memory":
+            self.memory_status_panel = ""
+            self.refresh_memory_notice()
+        self.memory_draft = event.text_area.text
+
+    def update_draft_label(self, editor: TextArea) -> None:
+        """Keep draft status separate from AI work on previously saved notes."""
+
+        editor.border_subtitle = "Unsaved draft" if editor.text else "New note"
+
     def sync_memory_draft(self) -> None:
-        """Copy the current memory text area content into app state."""
+        """Read the editor directly, including edits queued just before a shortcut."""
 
-        try:
-            self.memory_draft = self.query_one("#memory-input", TextArea).text
-        except Exception:
-            return
+        editor = self.query_one("#memory-input", TextArea)
+        self.memory_draft = editor.text
+        self.update_draft_label(editor)
 
-    def save_memory_draft(self, allow_empty: bool = False) -> bool:
+    def save_memory_draft(self) -> bool:
         """Persist the current memory draft to local memory logs."""
 
         self.sync_memory_draft()
         body = self.memory_draft.strip()
         if not body:
-            if not allow_empty:
-                self.memory_status_message = "Tree-hole draft is empty."
-                self.right_panel = "memory"
-                self.log_event(self.memory_status_message)
-                self.refresh_session_view()
+            self.report_memory("memory", "Write a note before saving.")
             return False
         try:
-            record = add_memory_log(body, source="tui")
+            add_memory_log(body, source="tui")
         except (OSError, ValueError) as exc:
-            self.memory_status_message = str(exc)
-            self.right_panel = "memory"
-            self.log_event(self.memory_status_message)
-            self.refresh_session_view()
+            self.report_memory("memory", f"Could not save. Draft kept. {exc}")
             return False
         self.memory_draft = ""
         self.query_one("#memory-input", TextArea).load_text("")
-        self.log_event(f"Memory saved: {record['id']}. Current queue is unchanged.")
         return True
 
     def llm_ready(self, settings: config.TonepathConfig) -> bool:
@@ -2794,7 +2810,7 @@ class TonepathApp(App[None]):
         detail = self.query_one("#preference-detail", Static)
         self.query_one("#review-scroll", VerticalScroll).scroll_home(animate=False)
         if not changes:
-            detail.update("No active preferences. Memory notes do not directly control recommendations.")
+            detail.update("No active preferences.")
             return
         palette = self.palette
         text = Text()
@@ -2844,8 +2860,8 @@ class TonepathApp(App[None]):
         self.query_one("#dismiss-suggestion", Button).disabled = not items
         self.refresh_preference_detail()
         if not items:
-            message = self.memory_status_message or "No pending memory suggestions."
-            table.add_row(Text(message, style=self.palette.muted), height=None)
+            table.add_row(Text("No pending suggestions.", style=self.palette.muted), height=None)
+            self.query_one("#command-bar", Static).update(self.command_bar_renderable())
             return
         for item in items:
             summary = " · ".join(preference_effect(change, short=True) for change in item["changes"])

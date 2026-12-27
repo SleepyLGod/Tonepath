@@ -1804,7 +1804,7 @@ def memory_add(
         record = add_memory_log(body, source="cli-stdin" if use_stdin else "cli")
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    console.print(f"Memory saved: {record['id']}")
+    console.print(f"Memory saved: {record['id']} · Local only. Profile unchanged.")
     console.print("Run `uv run tonepath memory consolidate --llm --confirm` when you want to update the editable profile.")
 
 
@@ -1859,6 +1859,7 @@ def memory_consolidate(
         store.close()
     console.print(f"Memory evidence: {evidence_path}")
     console.print(f"Memory profile updated: {profile_path}")
+    console.print("Preferences unchanged. Read the summary with `uv run tonepath memory show`.")
 
 
 @memory_app.command("suggest")
