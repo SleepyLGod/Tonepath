@@ -247,6 +247,6 @@ Engineering rules:
 **Phase F: Path quality**
 
 1. **F1 complete: Calibrate Likes.** A Like can tip a close score without overriding a full point of stage fit. Existing saved paths keep their original order and explanations.
-2. **Next: Check short paths.** When a middle stage disappears, check whether a similarly suitable opening song would leave room for it. Do not force a poor match just to fill a stage.
+2. **F2 complete: Preserve short transitions.** Keep the opening and total duration. Use an already selected song for a missed middle stage only when it fits and leaves time for the destination.
 
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

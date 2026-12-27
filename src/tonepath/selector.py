@@ -88,13 +88,16 @@ def select_path(
         else:
             timed = False
     remaining = {canonical_track_key(track) for track in tracks}
+    transition: list[CandidateScore] = []
     for phase in plan.phases:
         last = phase.label == plan.phases[-1].label
-        capacity = len(remaining)
+        slots = len(remaining)
         if remaining_slots is not None:
-            capacity = min(capacity, remaining_slots.get(phase.label, 0))
-        if not capacity:
+            slots = min(slots, remaining_slots.get(phase.label, 0))
+        if not slots:
             continue
+        # On a rebuild, provisionally include the unused transition slot.
+        capacity = slots + 1 if last and transition and slots < len(remaining) else slots
         if timed and not last and (len(remaining) <= 1 or elapsed_sec >= phase.end_sec):
             continue
         candidates = [
@@ -122,6 +125,8 @@ def select_path(
             # Leave a song for the destination even in a very small library.
             capacity = min(capacity, len(remaining) - int(not last))
         options = list(ranked.values())
+        start = len(selected)
+        time_left = plan.request.duration_sec - elapsed_sec
         for index in range(capacity):
             if timed and not landing:
                 gap = phase.end_sec - elapsed_sec
@@ -130,6 +135,11 @@ def select_path(
                     internal=phase.end_sec < plan.request.duration_sec,
                 )
                 if choice is None:
+                    if (
+                        index == 0 and elapsed_sec > 0 and plan.request.time_mode == "duration"
+                        and len(plan.phases) == 3 and phase == plan.phases[1]
+                    ):
+                        transition = options
                     break
             else:
                 choice = 0
@@ -141,7 +151,33 @@ def select_path(
             selected.append(candidate)
             remaining.remove(canonical_track_key(candidate.track))
             elapsed_sec += candidate.track.duration or 0
+        if last and transition:
+            bridged = _bridge_transition(selected, start, transition, time_left)
+            if not bridged and len(selected) - start > slots:
+                selected.pop()
     return selected
+
+
+def _bridge_transition(
+    queue: list[CandidateScore], start: int, options: list[CandidateScore], time_left: float,
+) -> bool:
+    """Use a close middle-phase match already queued, leaving time for the destination."""
+
+    tail = queue[start:]
+    if len(tail) < 2 or any(item.request_conflict for item in tail):
+        return False
+    # At most swap adjacent songs, and reserve at least half the tail for the goal.
+    positions = {item.track.id: i for i, item in enumerate(tail[:2], start)}
+    budget = min(time_left, sum(item.track.duration or 0 for item in tail)) / 2
+    for candidate in options:
+        if candidate.request_conflict or candidate.score < options[0].score - TIMING_SCORE_WINDOW:
+            break
+        position = positions.get(candidate.track.id)
+        if position is not None and (candidate.track.duration or 0) <= budget:
+            queue.pop(position)
+            queue.insert(start, candidate)
+            return True
+    return False
 
 
 def _next_whole_track(

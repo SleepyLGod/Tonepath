@@ -13,6 +13,9 @@ Use these questions to investigate a listening problem before tuning the selecto
 5. **F1 complete. Like strength.** The former 1.5-point bonus exceeded the full 1-point timing window. A 0.05-point edge is enough to offset a small energy mismatch, not a whole feature. On the same library with one Like and two rules, distinct openers went from two to five and same-start pairs from 55 to 46 of 105. Mean song overlap rose from 28.5% to 29.1%. Ten paths still started with the same two songs.
 
    Compared with rules alone, the calibrated Like moved the song earlier in four paths without changing membership. The ten-minute wake-up path recovered its middle stage, but now starts with a march. Check by ear whether it feels gradual. The quiet sleep path still skips its middle stage even without Likes.
+6. **F2 complete. Short transitions.** On the 20-minute sleep path, the opening left just 76 seconds before the planned handoff. The selector skipped the middle stage, then chose the same 4:33 track for the destination. It now scores that track as a transition. The five songs still play in the same order for 20:42.
+
+   Across six requests (sleep, coding, calming down, waking up, gentle uplift and quiet work) at every whole minute from 2 to 40, paths missing a stage fell from 90 to 54 of 234. All kept their opener, songs and duration. Of the 36 recovered transitions, 16 swapped adjacent tracks and 20 kept playback order. Of the remaining 54, 39 had fewer than three songs, five had already passed the handoff and ten lacked a close fit within budget. Stage coverage alone is not evidence of a smoother listen.
 
 ```bash
 uv run tonepath eval path "我很焦虑，想二十分钟后平静下来" --compare-request "我很焦虑，想二十分钟后平静下来，不要压抑"

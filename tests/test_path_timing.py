@@ -16,7 +16,7 @@ from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
 from tonepath.models import TrackFeatures
 from tonepath.planner import parse_request, plan_session
-from tonepath.selector import select_path
+from tonepath.selector import score_track, select_path
 from tonepath.session import SessionRunner
 from tonepath.tui import TonepathApp
 from tests.test_reactions import add_track
@@ -85,6 +85,70 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
         replay = prepare_replay(self.store, runner.session_id)
         self.assertEqual(replay.plan.request.time_mode, "arrival")
         self.assertEqual(list(replay.candidates), runner.queue)
+
+    def test_short_transition_uses_a_whole_song_without_extending_the_path(self) -> None:
+        # At six minutes the first song leaves only 30s before the planned handoff.
+        runner = SessionRunner(self.store, "focus for 6 minutes")
+        self.assertEqual([c.phase.label for c in runner.queue], ["decompress", "stabilize", "focus"])
+        self.assertEqual([c.track.id for c in runner.queue], [1, 2, 3])
+        middle = runner.queue[1]
+        self.assertEqual(middle, score_track(self.store, middle.track, runner.base_plan.phases[1]))
+        self.assertEqual(list(prepare_replay(self.store, runner.session_id).candidates), runner.queue)
+        original = list(runner.queue)
+        runner.apply_feedback("skip")
+        self.assertEqual(runner.queue, original)
+        self.assertEqual(runner.current(), middle)
+
+    def test_transition_prefers_a_better_bridge_already_in_the_queue(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy = .6")
+            self.store.conn.execute("UPDATE track_features SET energy = .35 WHERE track_id = 1")
+            self.store.conn.execute("UPDATE track_features SET energy = .5 WHERE track_id = 2")
+            self.store.conn.execute("UPDATE track_features SET energy = .45 WHERE track_id = 3")
+        queue = select_path(self.store, plan_session("focus for 6 minutes"))
+        self.assertEqual([(c.phase.label, c.track.id) for c in queue],
+                         [("decompress", 1), ("stabilize", 3), ("focus", 2)])
+
+    def test_short_path_keeps_the_destination_instead_of_forcing_a_bridge(self) -> None:
+        queue = select_path(self.store, plan_session("focus for 5 minutes"))
+        self.assertEqual([c.phase.label for c in queue], ["decompress", "focus"])
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy = .8 WHERE track_id > 1")
+        queue = select_path(self.store, plan_session("focus for 6 minutes"))
+        self.assertEqual([c.phase.label for c in queue], ["decompress", "focus", "focus"])
+
+    def test_transition_cannot_borrow_from_a_queue_overrun(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 130")
+        queue = select_path(self.store, plan_session("focus for 6 minutes"))
+        self.assertEqual([c.phase.label for c in queue], ["decompress", "focus", "focus"])
+
+    def test_transition_rejects_conflicts_even_when_destination_fit_is_good(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = .8 WHERE track_id > 1")
+        plan = plan_session("focus for 6 minutes")
+        queue = select_path(self.store, plan)
+        self.assertTrue(score_track(self.store, queue[1].track, plan.phases[1]).request_conflict)
+        self.assertFalse(any(c.request_conflict for c in queue))
+        self.assertEqual([c.phase.label for c in queue], ["decompress", "focus", "focus"])
+
+    def test_rebuild_drops_unused_slot_if_the_transition_now_conflicts(self) -> None:
+        runner = SessionRunner(self.store, "focus for 6 minutes")
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy = .8 WHERE track_id > 1")
+        runner.apply_feedback("skip")
+        self.assertEqual([c.phase.label for c in runner.queue], ["decompress", "focus"])
+
+    def test_transition_does_not_reach_past_the_next_two_tracks(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 180")
+            self.store.conn.execute("UPDATE track_features SET energy = .6")
+            self.store.conn.execute("UPDATE track_features SET energy = .35 WHERE track_id = 1")
+            self.store.conn.execute("UPDATE track_features SET energy = .5 WHERE track_id IN (2, 3)")
+            self.store.conn.execute("UPDATE track_features SET energy = .45 WHERE track_id = 4")
+        queue = select_path(self.store, plan_session("focus for 12 minutes"))
+        self.assertEqual([c.track.id for c in queue], [1, 2, 3, 4])
+        self.assertEqual(queue[1].phase.label, "stabilize")
 
     def test_internal_boundary_does_not_trade_a_better_fit_for_one_second(self) -> None:
         # The same two-minute gap is an internal handoff, an end, or an arrival.

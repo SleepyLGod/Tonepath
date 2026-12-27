@@ -183,6 +183,8 @@ uv run tonepath start "from irritated to focused in 30 minutes, no vocals" --dry
 
 Tonepath uses whole songs. If a better fit runs a little past an internal transition, Tonepath can keep it rather than pick a weaker match to save a few seconds. Your requested end or arrival time takes priority over those internal transitions.
 
+For a short listening duration, one of the next two songs can bridge the opening and the goal if it fits the middle stage and leaves enough time for the goal. Otherwise you may hear fewer stages. Tonepath won't add a song just to fill the gap.
+
 This is a plan for continuous listening, not a timer. Tonepath never repeats music to pad a short library. It uses tracks with known lengths for timed paths. If none are measured, it falls back to track counts and shows `Queue unknown`. Skips, pauses and repeat modes change your actual listening time. Feedback adjusts only the remaining part of the path; exact History replay keeps the saved order.
 
 Run playback in the background and stop only Tonepath-managed `mpv` later:
