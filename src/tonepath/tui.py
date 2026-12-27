@@ -14,9 +14,9 @@ from rich.text import Text
 
 from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
-from tonepath.display import display_artist, fallback_track_label, queue_seconds
+from tonepath.display import display_artist, fallback_track_label
 from tonepath.experience import smart_plan_session
-from tonepath.explanation import PREFERENCES_HEADING, fit_caution, phase_summary, preference_notes
+from tonepath.explanation import PREFERENCES_HEADING, explain_candidate, fit_caution, phase_summary, preference_notes
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
 from tonepath.memory import (
@@ -2013,7 +2013,7 @@ class TonepathApp(App[None]):
             self.log_event("Track ended. Manual mode stops after each track.")
         else:
             self.playback_status = "Finished"
-            self.log_event("Path complete. Playback stopped at the end of the queue.")
+            self.log_event("Playback stopped at the end of the queue.")
         self.refresh_session_view()
 
     def read_playback_state_job(self, generation: int) -> PlaybackPollResult:
@@ -2167,6 +2167,16 @@ class TonepathApp(App[None]):
             return None
         return self.store.get_track_reaction(track_id)
 
+    def reaction_badge(self, track_id: int | None) -> Text:
+        """Show the same saved reaction during playback and at the end."""
+
+        reaction = self.track_reaction(track_id)
+        if reaction == "liked":
+            return Text("♥ Liked", style=f"bold {self.palette.accent}")
+        if reaction == "disliked":
+            return Text("× Disliked", style=f"bold {self.palette.warning}")
+        return Text()
+
     def now_playing_renderable(self) -> Text:
         """Keep the track identity, reaction and transport visible at any player width."""
 
@@ -2176,21 +2186,16 @@ class TonepathApp(App[None]):
         palette = self.palette
         width = self.size.width - 6
         if self.playback_status == "Finished" and self.runner.queue:
-            queue = self.runner.queue
-            duration = queue_seconds(queue)
-            summary = "1 track" if len(queue) == 1 else f"{len(queue)} tracks"
-            if duration is not None:
-                summary += f"  ·  Queue {format_clock(round(duration))}"
             # A final Skip exhausts the queue without finishing the last track.
-            heading = "✓ Path complete" if candidate else "End of path"
-            last = queue[-1].track
-            label = fallback_track_label(last.title, last.path.name)
+            last = self.runner.queue[-1].track
+            heading, color = ("✓ Path complete", palette.success) if candidate else ("End of path", palette.text)
+            label = "Last track" if candidate else "Skipped"
+            title = Text(label.ljust(13), style=palette.muted)
+            title.append(truncate(fallback_track_label(last.title, last.path.name), width), style=f"bold {palette.text}")
             return Text.assemble(
-                spaced(Text(heading, style=f"bold {palette.success}"), Text(summary, style=palette.muted), width),
-                ("\nLast track   ", palette.muted), (truncate(label, width - 13), palette.text),
-                "\n\n", ("Space", f"bold {palette.primary}"), "  Replay path     ",
-                ("/", f"bold {palette.secondary}"), "  Edit Request     ",
-                ("n", f"bold {palette.secondary}"), "  New Request",
+                (heading, f"bold {color}"), "\n\n",
+                spaced(title, self.reaction_badge(last.id), width),
+                ("\n" + " " * 13 + truncate(display_artist(last), width - 13), palette.muted),
                 no_wrap=True, overflow="ellipsis",
             )
         if candidate is None:
@@ -2203,12 +2208,9 @@ class TonepathApp(App[None]):
         indent = max(13, cell_len(status) + 2)
         title = Text(status.ljust(indent), style=f"bold {palette.primary}")
         title.append(truncate(fallback_track_label(track.title, track.path.name), width), style=f"bold {palette.text}")
-        badge = Text()
-        reaction = self.track_reaction(track.id)
-        if reaction == "liked":
-            badge.append("♥ Liked   ", style=f"bold {palette.accent}")
-        elif reaction == "disliked":
-            badge.append("× Disliked   ", style=f"bold {palette.warning}")
+        badge = self.reaction_badge(track.id)
+        if badge:
+            badge.append("   ")
         badge.append(f"{self.runner.current_index + 1:02} / {len(self.runner.queue):02}", style=palette.muted)
 
         artist = Text(" " * indent + truncate(display_artist(track), width), style=palette.muted)
@@ -2257,6 +2259,16 @@ class TonepathApp(App[None]):
         volume = self.live_playback_state.volume
         return "--" if volume is None else f"{volume:.0f}%"
 
+    def explained_track(self) -> CandidateScore | None:
+        """Keep the last pick inspectable even after Skip moved past the queue."""
+
+        if self.runner is None:
+            return None
+        candidate = self.runner.current()
+        if candidate is None and self.playback_status == "Finished" and self.runner.queue:
+            return self.runner.queue[-1]
+        return candidate
+
     def why_panel_text(self) -> str:
         """Return a compact explanation preview for the right panel."""
 
@@ -2264,15 +2276,17 @@ class TonepathApp(App[None]):
             return self.help_panel_text()
         if self.right_panel == "ai_assist":
             return self.ai_assist_panel_text()
-        if self.right_panel == "details" and self.runner is not None:
-            return self.runner.current_explanation()
+        if self.right_panel == "details" and self.store is not None:
+            candidate = self.explained_track()
+            if candidate is not None:
+                return explain_candidate(self.store, candidate)
         return self.track_summary().plain
 
     def track_summary(self) -> Text:
         """Lead with the trade-off; leave the full scoring evidence to w."""
 
         palette = self.palette
-        candidate = self.runner.current() if self.runner else None
+        candidate = self.explained_track()
         if candidate is None:
             return Text("Choose a path to see why a track was picked.", style=palette.muted)
         fit = phase_summary(candidate)
@@ -2523,7 +2537,8 @@ class TonepathApp(App[None]):
         """Return the persistent player command bar."""
 
         if self.playback_status == "Finished":
-            commands = [("Space", "Replay path"), ("/", "Edit Request"), ("n", "New Request")]
+            edit = "Edit" if self.size.width < 104 else "Edit Request"
+            commands = [("Space", "Replay path"), ("/", edit), ("n", "New Request")]
             if self.runner and self.runner.current_index < len(self.runner.queue):
                 commands.extend([("l", "Like"), ("u", "Dislike"), ("w", "Why")])
         else:

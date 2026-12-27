@@ -1018,6 +1018,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(app.runner.current())
                     self.assertEqual(app.playback_status, "Finished")
                     self.assertIn("End of path", app.now_playing_text())
+                    self.assertIn("Skipped", app.now_playing_text())
+                    self.assertNotIn("Path complete", app.now_playing_text())
+                    self.assertNotIn("▶", app.timeline_text())
+                    self.assertIn("○ " + app.runner.queue[-1].phase.label.capitalize(), app.timeline_text())
+                    self.assertNotIn("Choose a path", app.why_panel_text())
+                    self.assertNotIn("Like", app.command_bar_renderable().plain)
+                    await pilot.press("w")
+                    self.assertIn(app.runner.queue[-1].track.title, app.why_panel_text())
                     self.assertIsNone(app.playback.process)
                     await pilot.press("space")
                     self.assertEqual(app.runner.current_index, 0)
@@ -1792,7 +1800,13 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(start.call_count, 2)
                     self.assertIsNone(app.playback.process)
                     self.assertIn("Path complete", app.now_playing_text())
-                    self.assertIn("2 tracks", app.now_playing_text())
+                    self.assertIn("Last track", app.now_playing_text())
+                    self.assertIn(paths[-1].name, app.now_playing_text())
+                    self.assertIn("artist", app.now_playing_text())
+                    self.assertNotIn("2 tracks", app.now_playing_text())
+                    self.assertNotIn("Replay path", app.now_playing_text())
+                    self.assertIn("2 tracks", app.query_one("#queue-heading").render().plain)
+                    self.assertIn("Queue unknown", app.timeline_text())
                     self.assertNotIn("--:--", app.now_playing_text())
                     self.assertNotIn("▶", app.timeline_text())
                     self.assertIn("Replay path", app.command_bar_renderable().plain)
@@ -1809,6 +1823,33 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.store.profile_summary()["sessions"], 1)
                     self.assertEqual(app.store.profile_summary()["plays"], 3)
                     self.assertEqual(app.store.profile_summary()["feedback"], 0)
+
+    async def test_finished_path_keeps_last_reaction_visible_without_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "雨后" * 40 + ".mp3")
+            store.close()
+            settings = config.load_config()
+            config.write_config(replace(settings, privacy=replace(settings.privacy, store_play_history=False)))
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FinishedProcess()) as start:
+                async with app.run_test(size=(80, 24)) as pilot:
+                    queue = list(app.runner.queue)
+                    await pilot.press("space")
+                    app.poll_playback_finished()
+                    self.assertIn("Dislike", app.command_bar_renderable().plain)
+                    for key, expected in (("l", "♥ Liked"), ("u", "× Disliked"), ("u", "")):
+                        await pilot.press(key)
+                        now = app.query_one("#now-playing").render()
+                        self.assertIn("雨后", now.plain)
+                        if expected:
+                            self.assertIn(expected, now.plain)
+                        else:
+                            self.assertNotIn("Disliked", now.plain)
+                        self.assertTrue(all(line.cell_length <= 74 for line in now.split("\n")))
+                    self.assertEqual(app.runner.queue, queue)
+                    self.assertEqual(app.store.profile_summary()["plays"], 0)
+                    start.assert_called_once()
 
     async def test_manual_finish_replays_current_and_stop_never_advances(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
@@ -2121,7 +2162,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         app.poll_playback_finished()
                         self.assertIn("✓", app.timeline_text())
                         self.assertNotIn("▶", app.timeline_text())
-                        self.assertIn("1 track  ·  Queue 3:00", app.now_playing_text())
+                        self.assertIn("1 track", app.query_one("#queue-heading").render().plain)
+                        self.assertIn("Queue 3m", app.timeline_text())
+                        self.assertNotIn("Queue", app.now_playing_text())
                         await pilot.press("q")
 
                 store = TonepathStore()

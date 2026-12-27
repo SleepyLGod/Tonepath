@@ -92,7 +92,11 @@ def render_path(
     heading.append(f"{request.source_state} → {request.target_state}", style=palette.muted)
     if not queue or (not finished and index >= len(queue)):
         return heading
-    if finished:
+    # A final Skip leaves the cursor past the queue, not a completed last track.
+    skipped_last = finished and index >= len(queue)
+    if skipped_last:
+        index, position = len(queue) - 1, None
+    elif finished:
         index = len(queue)
 
     # Group adjacent picks, so missing tracks in replay never create phantom phases.
@@ -120,8 +124,9 @@ def render_path(
         active = first <= index < last
         color = phase_color(i, palette)
         following = phase_color(i + 1, palette)
-        symbol = "▶" if active else "✓" if last <= index else "○"
-        name = Text(f"{symbol} {label.capitalize()}", style=f"bold {color}" if active else palette.muted)
+        playing = active and not finished
+        symbol = "▶" if playing else "✓" if last <= index else "○"
+        name = Text(f"{symbol} {label.capitalize()}", style=f"bold {color}" if playing else palette.muted)
         if total:
             name.append(f"  {format_clock(round(start))}", style=palette.muted)
         name.truncate(size, overflow="ellipsis", pad=True)
@@ -133,7 +138,7 @@ def render_path(
             offset = index - first
             within = min(position or 0, weights[offset]) if total else 0
             fraction = (sum(weights[:offset]) + within) / duration
-            bars.append(rail(size, fraction, "◆", color, following, palette.muted))
+            bars.append(rail(size, fraction, "○" if skipped_last else "◆", color, following, palette.muted))
         elif last <= index:
             bars.append(gradient("━" * size, color, following))
         else:

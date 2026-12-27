@@ -159,7 +159,7 @@ Repeat One     replay the current track
 Repeat Path    loop the generated path from the beginning
 ```
 
-At **Path complete**, Space replays the loaded queue from the first track without selecting new music. The queue length is not time spent listening. Use `/` to edit the Request or `n` to start a new one. Stopping with `x` keeps your place in the queue; Space restarts that track.
+At **Path complete**, you can still like or dislike the last track with `l` or `u`. Skipping the last track shows **End of path** instead. In either case, Space replays the loaded queue from the first track without selecting new music. The queue length is not time spent listening. Use `/` to edit the Request or `n` to start a new one. Stopping with `x` keeps your place in the queue; Space restarts that track.
 
 Use `>` when you simply want to hear the next candidate. Use `s` when the track is wrong for this moment and Tonepath should rebuild the rest of this path. Use `l` for a stable Like. Use `u` for a stable Dislike: the current queue keeps playing unchanged, but future Requests hide that track.
 
