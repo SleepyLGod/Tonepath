@@ -82,14 +82,18 @@ def render_path(
     position: float | None,
     width: int,
     palette: TonepathPalette,
+    *,
+    finished: bool = False,
 ) -> Text:
     """Show the position in the actual queue, not time spent listening or a mood estimate."""
 
     request = plan.request
     heading = Text("PATH  ", style=f"bold {palette.text}")
     heading.append(f"{request.source_state} → {request.target_state}", style=palette.muted)
-    if not queue or index >= len(queue):
+    if not queue or (not finished and index >= len(queue)):
         return heading
+    if finished:
+        index = len(queue)
 
     # Group adjacent picks, so missing tracks in replay never create phantom phases.
     groups = [(label, list(items)) for label, items in groupby(queue, lambda item: item.phase.label)]

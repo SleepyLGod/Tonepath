@@ -34,9 +34,10 @@ from textual.widgets import DataTable, Input, Static, TextArea
 
 class FakeProcess:
     pid = 9876
+    returncode: int | None = None
 
     def poll(self) -> int | None:
-        return None
+        return self.returncode
 
     def terminate(self) -> None:
         return None
@@ -625,8 +626,8 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("✓ Model Missing", app.privacy_text())
                         self.assertIn("✓ Codex", app.privacy_text())
                         self.assertEqual(len(app.privacy_text().splitlines()), 5)
-                        self.assertIn("Manual", app.status_bar_text())
-                        self.assertNotIn("Mode Manual", app.status_bar_text())
+                        self.assertIn("Continue Path", app.status_bar_text())
+                        self.assertNotIn("Mode Continue Path", app.status_bar_text())
                         self.assertFalse(app.status_bar_text().startswith(" "))
                         command_bar = app.command_bar_renderable().plain
                         self.assertIn("Space", command_bar)
@@ -1006,7 +1007,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
             self.add_ready_track(store, tmp, "b.mp3")
             store.close()
             app = TonepathApp("focus")
-            with patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess()]) as start:
+            with patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess(), FakeProcess()]) as start:
                 async with app.run_test() as pilot:
                     await pilot.press("space", "space", "s")
                     self.assertEqual(app.playback_status, "Ready")
@@ -1018,6 +1019,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.playback_status, "Finished")
                     self.assertIn("End of path", app.now_playing_text())
                     self.assertIsNone(app.playback.process)
+                    await pilot.press("space")
+                    self.assertEqual(app.runner.current_index, 0)
+                    self.assertEqual(app.playback_status, "Playing")
                     self.assertEqual(len(app.store.session_feedback_rows(app.runner.session_id)), 2)
 
     async def test_tui_next_and_previous_do_not_record_feedback(self) -> None:
@@ -1084,11 +1088,10 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
                 async with app.run_test() as pilot:
-                    self.assertEqual(app.playback_mode, "Manual")
-                    await pilot.press("m")
                     self.assertEqual(app.playback_mode, "Continue Path")
-                    await pilot.press("m")
-                    self.assertEqual(app.playback_mode, "Repeat One")
+                    for mode in ("Manual", "Repeat One", "Repeat Path", "Continue Path"):
+                        await pilot.press("m")
+                        self.assertEqual(app.playback_mode, mode)
                     await pilot.press("?")
                     self.assertEqual(app.right_panel, "help")
                     self.assertIn("Playback", app.why_panel_text())
@@ -1119,15 +1122,15 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
                 async with app.run_test() as pilot:
-                    self.assertEqual(app.playback_mode, "Manual")
+                    self.assertEqual(app.playback_mode, "Continue Path")
                     self.assertEqual(app.right_panel, "why")
 
                     await pilot.press("m")
-                    self.assertEqual(app.playback_mode, "Continue Path")
+                    self.assertEqual(app.playback_mode, "Manual")
                     self.assertEqual(app.right_panel, "why")
 
                     await pilot.press("ctrl+o")
-                    self.assertEqual(app.playback_mode, "Continue Path")
+                    self.assertEqual(app.playback_mode, "Manual")
                     self.assertEqual(app.right_panel, "memory")
 
                     command_bar = app.command_bar_renderable().plain
@@ -1424,7 +1427,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         await pilot.press("ctrl+o")
                         self.assertEqual(app.right_panel, "why")
                         await pilot.press("m")
-                        self.assertEqual(app.playback_mode, "Continue Path")
+                        self.assertEqual(app.playback_mode, "Manual")
                         release.set()
                         await self.wait_for_memory_idle(app, pilot)
                         self.assertIn("Memory profile updated", app.memory_status_message)
@@ -1620,7 +1623,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(app.store.session_feedback_rows(runner.session_id), [])
                         self.assertIs(app.runner, runner)
                         self.assertEqual(runner.queue, queue)
-                        self.assertEqual(app.playback_mode, "Manual")
+                        self.assertEqual(app.playback_mode, "Continue Path")
                         self.assertEqual(app.right_panel, "why")
                     await pilot.press("escape")
 
@@ -1639,7 +1642,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.query_one("#memory-input", TextArea).text, "lums")
                 self.assertEqual(app.store.list_track_reactions(), [])
                 await pilot.press("ctrl+o", "ctrl+l", "escape", "m")
-                self.assertEqual(app.playback_mode, "Continue Path")
+                self.assertEqual(app.playback_mode, "Manual")
                 await pilot.press("ctrl+o")
                 self.assertEqual(app.query_one("#memory-input", TextArea).text, "lums")
 
@@ -1657,7 +1660,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         app.post_message(events.Key(letter, letter))
                     await pilot.pause()
                     self.assertIn("lums", prompt.value)
-                    self.assertEqual(app.playback_mode, "Manual")
+                    self.assertEqual(app.playback_mode, "Continue Path")
                     self.assertEqual(app.store.list_track_reactions(), [])
                     await pilot.press("escape")
                 await pilot.press("/", "end", "n")
@@ -1756,7 +1759,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(call_count, 1)
                         self.assertIn("already running", app.memory_status_message)
                         await pilot.press("m")
-                        self.assertEqual(app.playback_mode, "Continue Path")
+                        self.assertEqual(app.playback_mode, "Manual")
                         await pilot.press("ctrl+o", "a")
                         release.set()
                         await self.wait_for_memory_idle(app, pilot)
@@ -1767,7 +1770,85 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(app.query_one("#memory-notice").display)
                         await pilot.press("ctrl+q")
 
-    async def test_tui_continue_path_starts_next_track_on_finish(self) -> None:
+    async def test_default_path_stops_at_end_and_replays_the_same_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            for name in ("first.mp3", "second.mp3"):
+                self.add_ready_track(store, tmp, name)
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", side_effect=lambda *args, **kwargs: FakeProcess()) as start:
+                async with app.run_test(size=(80, 24)) as pilot:
+                    runner = app.runner
+                    paths = [item.track.path for item in runner.queue]
+                    self.assertEqual(len(paths), 2)
+                    start.assert_not_called()
+                    await pilot.press("space")
+                    for path in paths:
+                        self.assertEqual(start.call_args.args[0], [path])
+                        app.playback.process.returncode = 0
+                        app.poll_playback_finished()
+                    app.poll_playback_finished()
+                    self.assertEqual(start.call_count, 2)
+                    self.assertIsNone(app.playback.process)
+                    self.assertIn("Path complete", app.now_playing_text())
+                    self.assertIn("2 tracks", app.now_playing_text())
+                    self.assertNotIn("--:--", app.now_playing_text())
+                    self.assertNotIn("▶", app.timeline_text())
+                    self.assertIn("Replay path", app.command_bar_renderable().plain)
+                    self.assertNotIn("Skip", app.command_bar_renderable().plain)
+                    self.assertEqual(app.query_one("#queue", DataTable).row_count, 2)
+                    await pilot.press("x")
+                    self.assertIn("Path complete", app.now_playing_text())
+                    await pilot.press("/", "space")
+                    self.assertTrue(app.query_one("#prompt-input", Input).has_focus)
+                    self.assertEqual(start.call_count, 2)
+                    await pilot.press("escape", "space")
+                    self.assertEqual(start.call_args.args[0], [paths[0]])
+                    self.assertIs(app.runner, runner)
+                    self.assertEqual(app.store.profile_summary()["sessions"], 1)
+                    self.assertEqual(app.store.profile_summary()["plays"], 3)
+                    self.assertEqual(app.store.profile_summary()["feedback"], 0)
+
+    async def test_manual_finish_replays_current_and_stop_never_advances(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess()]) as start:
+                async with app.run_test() as pilot:
+                    await pilot.press("m", "space")
+                    app.playback.process.returncode = 0
+                    app.poll_playback_finished()
+                    self.assertEqual(app.runner.current_index, 0)
+                    self.assertIn(f"Track ended  {app.runner.current().track.title}", app.now_playing_text())
+                    await pilot.press("p", "x")
+                    app.poll_playback_finished()
+                    self.assertEqual(start.call_count, 2)
+                    self.assertEqual(start.call_args_list[0].args, start.call_args_list[1].args)
+                    self.assertIn("Stopped", app.now_playing_text())
+
+    async def test_failed_mpv_exit_does_not_continue_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            self.add_ready_track(store, tmp, "b.mp3")
+            store.close()
+            app = TonepathApp("focus")
+            with patch.object(MpvAdapter, "start", return_value=FakeProcess()) as start:
+                async with app.run_test() as pilot:
+                    await pilot.press("space")
+                    app.playback.process.returncode = 2
+                    app.poll_playback_finished()
+                    self.assertIsNone(app.playback.process)
+                    self.assertEqual(start.call_count, 1)
+                    self.assertEqual(app.runner.current_index, 0)
+                    self.assertIn("Stopped", app.now_playing_text())
+                    self.assertIn("mpv", app.query_one("#event-summary", Static).render().plain)
+
+    async def test_auto_advance_stops_if_next_track_cannot_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
                 store = TonepathStore()
@@ -1776,16 +1857,16 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 store.close()
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
-                with patch.object(MpvAdapter, "start", return_value=FinishedProcess()) as start:
+                with patch.object(MpvAdapter, "start", side_effect=[FinishedProcess(), RuntimeError("missing file")]) as start:
                     async with app.run_test() as pilot:
-                        await pilot.press("m")
                         self.assertEqual(app.playback_mode, "Continue Path")
                         await pilot.press("space")
                         app.poll_playback_finished()
-                        self.assertEqual(app.playback_status, "Playing")
-                        self.assertEqual(app.runner.current_index if app.runner is not None else -1, 1)
+                        self.assertEqual(app.playback_status, "Stopped")
+                        self.assertIn("missing file", app.query_one("#event-summary", Static).render().plain)
+                        self.assertEqual(app.runner.current_index, 1)
                         await pilot.press("q")
-                self.assertGreaterEqual(start.call_count, 2)
+                self.assertEqual(start.call_count, 2)
 
     async def test_tui_command_bar_stays_visible_when_prompt_is_focused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2038,7 +2119,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     async with app.run_test() as pilot:
                         await pilot.press("space")
                         app.poll_playback_finished()
-                        self.assertTrue(app.timeline_text().endswith("◆"))
+                        self.assertIn("✓", app.timeline_text())
+                        self.assertNotIn("▶", app.timeline_text())
+                        self.assertIn("1 track  ·  Queue 3:00", app.now_playing_text())
                         await pilot.press("q")
 
                 store = TonepathStore()

@@ -176,13 +176,15 @@ class PlaybackController:
         self.clear(mark_skipped=mark_skipped)
         return stopped
 
-    def finish_if_exited(self) -> bool:
-        """Clear playback state when the managed process has naturally exited."""
+    def poll_exit(self) -> int | None:
+        """Reap a finished player once; only exit code zero permits auto-advance."""
 
-        if self.process is None or self.process.poll() is None:
-            return False
-        self.clear()
-        return True
+        if self.process is None:
+            return None
+        code = self.process.poll()
+        if code is not None:
+            self.clear()
+        return code
 
     def current_pid(self) -> int | None:
         """Return the recorded Tonepath mpv PID if it is valid."""

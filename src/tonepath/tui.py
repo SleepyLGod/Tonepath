@@ -14,7 +14,7 @@ from rich.text import Text
 
 from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
-from tonepath.display import display_artist, fallback_track_label
+from tonepath.display import display_artist, fallback_track_label, queue_seconds
 from tonepath.experience import smart_plan_session
 from tonepath.explanation import PREFERENCES_HEADING, fit_caution, phase_summary, preference_notes
 from tonepath.evaluation import evaluate_rerank
@@ -82,7 +82,7 @@ from tonepath.tui_setup import SetupOutcome, SetupScreen
 
 
 PROMPT_PLACEHOLDER = "我现在很烦，想半小时后进入写代码状态，不要人声"
-PLAYBACK_MODES = ("Manual", "Continue Path", "Repeat One", "Repeat Path")
+PLAYBACK_MODES = ("Continue Path", "Manual", "Repeat One", "Repeat Path")
 
 
 @dataclass(frozen=True)
@@ -463,7 +463,7 @@ class TonepathApp(App[None]):
         self.readiness = "Needs setup"
         self.readiness_action = "Run `uv run tonepath setup --preset private`."
         self.intent_note: str | None = None
-        self.playback_mode = "Manual"
+        self.playback_mode = PLAYBACK_MODES[0]
         self.events_expanded = False
         self.focus_before_events: Widget | None = None
         self.right_panel = "why"
@@ -736,6 +736,8 @@ class TonepathApp(App[None]):
             self.log_event("Paused playback." if paused else "Resumed playback.")
             self.refresh_session_view()
             return
+        if self.playback_status == "Finished":
+            self.runner.move_to_start()
         self.start_current_playback()
 
     def action_seek_backward(self) -> None:
@@ -867,6 +869,9 @@ class TonepathApp(App[None]):
             stopped = self.playback.stop_current(include_recorded=True)
         except PlaybackControlError as exc:
             self.log_event(str(exc))
+            return
+        if not stopped and self.playback_status in {"Finished", "Track ended"}:
+            self.log_event("Playback has already ended.")
             return
         self.playback_generation += 1
         self.playback_state_busy = False
@@ -1926,7 +1931,9 @@ class TonepathApp(App[None]):
             )
         except RuntimeError as exc:
             self.log_event(str(exc))
-            if mark_previous_skipped:
+            if self.playback_status != "Ready":
+                self.playback_status = "Stopped"
+                self.live_playback_state = PlaybackState(False, False, None, None, None)
                 self.refresh_session_view()
             return
         self.playback_generation += 1
@@ -1954,7 +1961,8 @@ class TonepathApp(App[None]):
 
         if self.playback is None:
             return
-        if not self.playback.finish_if_exited():
+        exit_code = self.playback.poll_exit()
+        if exit_code is None:
             if (
                 self.playback_status in {"Playing", "Paused"}
                 and self.runner is not None
@@ -1972,13 +1980,19 @@ class TonepathApp(App[None]):
                     thread=True,
                 )
             return
+        self.live_playback_state = PlaybackState(False, False, None, None, None)
+        self.pulse_tick = 0
         if self.reaction_preview_track_id is not None:
             self.reaction_preview_track_id = None
             self.playback_status = "Ready" if self.runner is not None else "Stopped"
-            self.live_playback_state = PlaybackState(False, False, None, None, None)
-            self.pulse_tick = 0
             if isinstance(self.screen, DislikedTracksScreen):
-                self.screen.set_preview_status(None, "Preview finished. The original path is still loaded.")
+                result = "Preview stopped" if exit_code else "Preview finished"
+                self.screen.set_preview_status(None, f"{result}. The original path is still loaded.")
+            self.refresh_session_view()
+            return
+        if exit_code:
+            self.playback_status = "Stopped"
+            self.log_event(f"Playback stopped (mpv exit {exit_code}). Space to retry.")
             self.refresh_session_view()
             return
         if self.runner is not None and self.playback_mode == "Repeat One":
@@ -1994,10 +2008,12 @@ class TonepathApp(App[None]):
                 self.log_event("Repeating path from the first track.")
                 self.start_current_playback()
                 return
-        self.playback_status = "Finished"
-        self.live_playback_state = PlaybackState(False, False, None, None, None)
-        self.pulse_tick = 0
-        self.log_event("Playback finished.")
+        if self.playback_mode == "Manual":
+            self.playback_status = "Track ended"
+            self.log_event("Track ended. Manual mode stops after each track.")
+        else:
+            self.playback_status = "Finished"
+            self.log_event("Path complete. Playback stopped at the end of the queue.")
         self.refresh_session_view()
 
     def read_playback_state_job(self, generation: int) -> PlaybackPollResult:
@@ -2064,12 +2080,14 @@ class TonepathApp(App[None]):
         table.column_budget = table.size.width
         table.clear(columns=True)
         palette = self.palette
-        count = max(0, len(self.runner.queue) - self.runner.current_index - 1) if self.runner else 0
+        finished = self.playback_status == "Finished"
+        start = self.runner.current_index + 1 if self.runner and not finished else 0
+        count = max(0, len(self.runner.queue) - start) if self.runner else 0
         caption = "1 track" if count == 1 else f"{count} tracks"
         if not count:
             caption = "End of path" if self.runner and self.runner.queue else ""
         self.query_one("#queue-heading", Static).update(Text.assemble(
-            ("UP NEXT", f"bold {palette.primary}"), (f"  {caption}", palette.muted)
+            ("REPLAY ORDER" if finished else "UP NEXT", f"bold {palette.primary}"), (f"  {caption}", palette.muted)
         ))
         if not self.runner or not count:
             return
@@ -2092,7 +2110,7 @@ class TonepathApp(App[None]):
             if label != previous:
                 phase_index += 1
                 previous = label
-            if number <= self.runner.current_index + 1:
+            if number <= start:
                 continue
             color = phase_color(phase_index, palette)
             track = candidate.track
@@ -2130,9 +2148,12 @@ class TonepathApp(App[None]):
         queue = self.runner.queue
         index = self.runner.current_index
         position = self.live_playback_state.position_sec
-        if self.playback_status == "Finished" and index < len(queue):
+        if self.playback_status == "Track ended" and index < len(queue):
             position = queue[index].track.duration
-        return render_path(self.runner.active_plan(), queue, index, position, self.size.width - 6, self.palette)
+        return render_path(
+            self.runner.active_plan(), queue, index, position, self.size.width - 6, self.palette,
+            finished=self.playback_status == "Finished",
+        )
 
     def now_playing_text(self) -> str:
         """Return the same text as the styled player."""
@@ -2152,16 +2173,35 @@ class TonepathApp(App[None]):
         if self.runner is None:
             return Text("No active session.")
         candidate = self.runner.current()
+        palette = self.palette
+        width = self.size.width - 6
+        if self.playback_status == "Finished" and self.runner.queue:
+            queue = self.runner.queue
+            duration = queue_seconds(queue)
+            summary = "1 track" if len(queue) == 1 else f"{len(queue)} tracks"
+            if duration is not None:
+                summary += f"  ·  Queue {format_clock(round(duration))}"
+            # A final Skip exhausts the queue without finishing the last track.
+            heading = "✓ Path complete" if candidate else "End of path"
+            last = queue[-1].track
+            label = fallback_track_label(last.title, last.path.name)
+            return Text.assemble(
+                spaced(Text(heading, style=f"bold {palette.success}"), Text(summary, style=palette.muted), width),
+                ("\nLast track   ", palette.muted), (truncate(label, width - 13), palette.text),
+                "\n\n", ("Space", f"bold {palette.primary}"), "  Replay path     ",
+                ("/", f"bold {palette.secondary}"), "  Edit Request     ",
+                ("n", f"bold {palette.secondary}"), "  New Request",
+                no_wrap=True, overflow="ellipsis",
+            )
         if candidate is None:
             if self.runner.queue:
                 return Text("End of path. Press < to go back or / for a new Request.")
             return Text(empty_path_guidance(self.store) if self.store is not None else "Queue is empty.")
 
         track = candidate.track
-        palette = self.palette
-        width = self.size.width - 6
         status = f"{playback_symbol(self.playback_status)} {self.playback_status}"
-        title = Text(f"{status:<13}", style=f"bold {palette.primary}")
+        indent = max(13, cell_len(status) + 2)
+        title = Text(status.ljust(indent), style=f"bold {palette.primary}")
         title.append(truncate(fallback_track_label(track.title, track.path.name), width), style=f"bold {palette.text}")
         badge = Text()
         reaction = self.track_reaction(track.id)
@@ -2171,7 +2211,7 @@ class TonepathApp(App[None]):
             badge.append("× Disliked   ", style=f"bold {palette.warning}")
         badge.append(f"{self.runner.current_index + 1:02} / {len(self.runner.queue):02}", style=palette.muted)
 
-        artist = Text(" " * 13 + truncate(display_artist(track), width), style=palette.muted)
+        artist = Text(" " * indent + truncate(display_artist(track), width), style=palette.muted)
         features = self.store.get_features(track.id) if self.store is not None and track.id else None
         pulse = Text()
         pulse_width = min(26, width - artist.cell_len - 3, width // 5)
@@ -2192,6 +2232,8 @@ class TonepathApp(App[None]):
     def progress_renderable(self) -> Text:
         """Keep an unknown clock distinct from the beginning of a track."""
 
+        if self.playback_status == "Track ended":
+            return Text("Space  Replay track", style=self.palette.secondary)
         duration = self.live_playback_state.duration_sec
         elapsed = self.live_playback_state.position_sec
         fraction = None
@@ -2272,13 +2314,13 @@ class TonepathApp(App[None]):
             [
                 "Help",
                 "Playback",
-                "Space / p  play / pause / resume",
+                "Space / p  play / pause / resume; replay the path when complete",
                 "Left/Right seek back / forward 10 seconds",
                 "Up/Down    volume up / down 5%",
                 ">          next track, no feedback",
                 "<          previous track, no feedback",
                 "x          stop playback",
-                "m          playback mode",
+                "m          Continue Path (default) / Manual / Repeat One / Repeat Path",
                 "Feedback",
                 "s          not right now; adjusts this path, not future Requests",
                 "l          like / clear like; affects future Requests",
@@ -2467,33 +2509,37 @@ class TonepathApp(App[None]):
             brand.append("   " + ("Enter to plan" if self.library_count() else "Setup required"), style=palette.primary)
         settings = config.load_config()
         state = Text(settings.experience.mode.title(), style=f"bold {palette.secondary}")
-        state.append(f"  ·  {self.playback_mode}", style=palette.text)
+        separator = " · " if self.size.width < 104 else "  ·  "
+        state.append(separator + self.playback_mode, style=palette.text)
         ai = self.status_ai_label(settings)
         if self.size.width >= 104:
-            state.append(f"  ·  {self.library_count()} tracks", style=palette.muted)
-        if brand.cell_len + state.cell_len + len(ai) + 6 > self.size.width - 6:
+            state.append(f"{separator}{self.library_count()} tracks", style=palette.muted)
+        if brand.cell_len + state.cell_len + len(ai) + len(separator) + 1 > self.size.width - 6:
             ai = ai.partition(":")[0]
-        state.append(f"  ·  {ai}", style=palette.muted)
+        state.append(separator + ai, style=palette.muted)
         return spaced(brand, state, self.size.width - 6)
 
     def command_bar_renderable(self) -> Text:
         """Return the persistent player command bar."""
 
-        commands = [
-            ("Space", {"Playing": "Pause", "Paused": "Resume"}.get(self.playback_status, "Play")),
-            (">", "Next"),
-            ("s", "Skip"),
-            ("l", "Like"),
-            ("u", "Dislike"),
-            ("w", "Why"),
-            ("<", "Prev"),
-            ("/", "Request"),
+        if self.playback_status == "Finished":
+            commands = [("Space", "Replay path"), ("/", "Edit Request"), ("n", "New Request")]
+            if self.runner and self.runner.current_index < len(self.runner.queue):
+                commands.extend([("l", "Like"), ("u", "Dislike"), ("w", "Why")])
+        else:
+            transport = {"Playing": "Pause", "Paused": "Resume", "Track ended": "Replay track"}
+            commands = [
+                ("Space", transport.get(self.playback_status, "Play")),
+                (">", "Next"), ("s", "Skip"), ("l", "Like"), ("u", "Dislike"),
+                ("w", "Why"), ("<", "Prev"), ("/", "Request"),
+            ]
+        commands.extend([
             ("m", "Mode"),
             ("Ctrl+L", "History"),
             ("d", "Data"),
             ("Ctrl+O", "Memory"),
             ("t", "Theme"),
-        ]
+        ])
         if not config.config_path().exists() or readiness_blocks_session(self.readiness):
             commands.insert(0, ("c", "Setup"))
         if self.store is not None and self.store.list_track_reactions("disliked"):
@@ -2905,7 +2951,7 @@ def playback_symbol(status: str) -> str:
         return "●"
     if status == "Paused":
         return "Ⅱ"
-    if status in {"Stopped", "Finished"}:
+    if status in {"Stopped", "Finished", "Track ended"}:
         return "■"
     if status.startswith("Need") or status == "No tracks":
         return "!"

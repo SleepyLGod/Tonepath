@@ -356,7 +356,7 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                             app.start_request_planning("duplicate request")
                             self.assertEqual(call_count, 1)
                             await pilot.press("m")
-                            self.assertEqual(app.playback_mode, "Continue Path")
+                            self.assertEqual(app.playback_mode, "Manual")
                             release.set()
                             await self.wait_for_request_idle(app, pilot)
 

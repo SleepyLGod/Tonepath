@@ -267,18 +267,19 @@ class PlaybackControllerTest(unittest.TestCase):
             self.assertIsNone(store.get_app_state(CURRENT_PLAY_ID_KEY))
             store.close()
 
-    def test_finish_if_exited_clears_play_lifecycle(self) -> None:
+    def test_poll_exit_clears_play_lifecycle_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
             track_id = self.add_track(store, tmp)
             adapter = FakeAdapter()
             controller = PlaybackController(store, adapter=adapter)  # type: ignore[arg-type]
             process = controller.start([Path(tmp) / "song.mp3"], session_id=None, track_id=track_id)
+            self.assertIsNone(controller.poll_exit())
             process.returncode = 0
-            finished = controller.finish_if_exited()
+            self.assertEqual(controller.poll_exit(), 0)
+            self.assertIsNone(controller.poll_exit())
             play_id = store.get_app_state(CURRENT_PLAY_ID_KEY)
             row = store.conn.execute("SELECT ended_at, skipped FROM plays").fetchone()
-            self.assertTrue(finished)
             self.assertIsNone(play_id)
             self.assertIsNone(store.get_app_state(CURRENT_MPV_PID_KEY))
             self.assertIsNotNone(row["ended_at"])
@@ -297,7 +298,7 @@ class PlaybackControllerTest(unittest.TestCase):
                 process = controller.start([Path("/tmp/a.mp3")])
                 process.returncode = 0
 
-                self.assertTrue(controller.finish_if_exited())
+                self.assertEqual(controller.poll_exit(), 0)
                 self.assertFalse(ipc_path.exists())
                 store.close()
 

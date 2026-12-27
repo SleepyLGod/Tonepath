@@ -150,14 +150,16 @@ Ctrl+Q     stop playback and quit at any time
 
 Arrow keys remain text-editing controls while the Request or Memory editor is focused, and navigate rows inside Setup, Listening History, Disliked Tracks, or Data & Privacy. Typed `c`, `d`, `h`, `l`, and `u` remain ordinary text while either editor is focused. Volume is preserved while Tonepath switches tracks in the current TUI process, but Player Core v1 does not persist it across app restarts.
 
-Playback modes are TUI-local:
+Press **Space** once to play the loaded path through to the end. Planning a Request or loading History still waits for you to start playback. Press `m` to cycle through these TUI-only modes:
 
 ```text
-Manual         play the current track and stop when it ends
-Continue Path  automatically continue through the generated path
+Continue Path  play through the queue once (default)
+Manual         stop after each track; Space replays it, > selects the next
 Repeat One     replay the current track
 Repeat Path    loop the generated path from the beginning
 ```
+
+At **Path complete**, Space replays the loaded queue from the first track without selecting new music. The queue length is not time spent listening. Use `/` to edit the Request or `n` to start a new one. Stopping with `x` keeps your place in the queue; Space restarts that track.
 
 Use `>` when you simply want to hear the next candidate. Use `s` when the track is wrong for this moment and Tonepath should rebuild the rest of this path. Use `l` for a stable Like. Use `u` for a stable Dislike: the current queue keeps playing unchanged, but future Requests hide that track.
 
