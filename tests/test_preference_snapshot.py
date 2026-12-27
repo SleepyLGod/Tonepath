@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -139,14 +140,52 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
     async def test_reaction_badge_is_live_but_why_describes_selection_time(self) -> None:
         config.write_config(config.preset_config("private", music_dir=config.app_home().parent))
         self.store.set_track_reaction(self.ids[10], "liked")
+        rule_id = self.prefer(10)
         app = TonepathApp("focus")
         async with app.run_test(size=(130, 45)) as pilot:
+            original = list(app.runner.queue)
+            self.remove_rule(rule_id)
             await pilot.press("l")
             self.assertNotIn("Liked", app.now_playing_text())
-            self.assertIn("At selection: you liked this track", app.why_panel_text())
+            summary = app.why_panel_text()
+            self.assertIn("YOUR PREFERENCES · at selection", summary)
+            self.assertIn("Your Like raised the score", summary)
+            self.assertIn("prior preference 10", summary)
+            self.assertLess(summary.index("YOUR PREFERENCES"), summary.index("EVIDENCE"))
+            await pilot.resize_terminal(80, 24)
+            await pilot.press("w")
+            frame = "\n".join(row.text for row in app.screen._compositor.render_strips())
+            self.assertIn("Your Like raised the score", frame)
+            self.assertIn("prior preference 10", frame)
+            self.assertEqual(app.runner.queue, original)
             self.store.delete_personalization_data()
-            self.assertNotIn("you liked this track", app.why_panel_text())
+            self.assertNotIn("YOUR PREFERENCES", app.why_panel_text())
+            self.assertNotIn("prior preference", app.why_panel_text())
+            await pilot.press("escape")
+            self.assertNotIn("YOUR PREFERENCES", app.why_panel_text())
             self.assertEqual(app.runner.current().track.id, self.ids[10])
+
+    async def test_why_compacts_only_the_preview_and_keeps_all_rule_text_in_details(self) -> None:
+        app = TonepathApp("focus")
+        async with app.run_test(size=(120, 36)) as pilot:
+            self.assertNotIn("YOUR PREFERENCES", app.why_panel_text())
+            await pilot.press("l")
+            self.assertIn("Liked", app.now_playing_text())
+            self.assertNotIn("YOUR PREFERENCES", app.why_panel_text())
+            current = app.runner.current()
+            rationale = "写作时，希望音乐有一点节奏，但人声太多会让我很难集中精力，尤其是写代码的时候。"
+            app.runner.queue[0] = replace(current, reasons=(
+                *current.reasons, "profile rule: " + rationale, "profile rule: Less bass",
+                "profile rule: Prefer quieter tracks",
+            ))
+            summary = app.why_panel_text()
+            self.assertIn("写作时", summary)
+            self.assertNotIn(rationale, summary)
+            self.assertIn("+1 more", summary)
+            await pilot.press("w")
+            details = app.why_panel_renderable().plain
+            self.assertIn(rationale, details)
+            self.assertEqual(details.count("Prefer quieter tracks"), 1)
 
     async def test_smart_request_freezes_choices_before_planning_returns(self) -> None:
         config.write_config(config.preset_config("smart", music_dir=config.app_home().parent, send_to_llm=True))

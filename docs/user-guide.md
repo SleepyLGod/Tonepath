@@ -95,7 +95,9 @@ These palettes are fixed local Tonepath palettes inspired by mature terminal col
 
 **Up Next** lists only the songs after the current one. If Now shows `03 / 07`, the list starts at `04`. Each song uses its phase color from the Path bar. `♥` and `×` mark likes and dislikes. `!` flags a possible mismatch or uncertainty about vocals.
 
-**Why This Track** explains the current choice and shows the available audio estimates. At 80×24, Up Next uses the full width. At any size, press `w` for the full evidence or `?` for all shortcuts, then `Esc` to return. The bottom bar prioritizes the current action. Press `e` to expand the latest event into a scrollable log.
+**Why This Track** starts with the fit or trade-off for this stage. **Your Preferences** appears only when the saved score includes personal input. A Like raised the score; a rule may have raised or lowered it. Neither proves the song would have been left out otherwise. For example, if you undo a Like now, the heart in Now disappears but Why still shows the bonus used when the song was picked.
+
+At 80×24, Up Next uses the full width. At any size, press `w` for every recorded preference, audio estimates and scoring notes, or `?` for all shortcuts. Use `PgUp`/`PgDn` to scroll and `Esc` to return. Press `e` to expand the latest event into a scrollable log.
 
 **Path** shows the whole queue. Each phase is labeled with its planned start time from the first song. For example, `Focus 28:39` means the first focus track starts 28 minutes and 39 seconds into the queue. The diamond marks your position, not time spent listening. Skipping a song moves it forward. If track lengths are missing, the path uses track order and omits the timestamps.
 

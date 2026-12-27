@@ -8,6 +8,40 @@ from tonepath.models import CandidateScore, SessionPhase, Track, TrackFeatures
 
 
 class ExplanationTest(unittest.TestCase):
+    def test_preference_text_is_not_an_audio_claim_or_a_guaranteed_boost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            self.addCleanup(store.close)
+            track = Track(None, Path("test.wav"), "hash", 1, "Test", "Artist", None, None, None, "wav")
+            phase = SessionPhase("focus", 0, 600, 0.5, 0.6, 0.5)
+            rule = "Avoid the penalty if vocalness feature supports no-vocals."
+            candidate = CandidateScore(track, phase, 1, "low", (f"profile rule: {rule}",))
+            text = explain_candidate(store, candidate)
+            self.assertIn("limited evidence", text)
+            self.assertNotIn("raised the score", text)
+            self.assertNotIn("too intense", text)
+            self.assertNotIn("fewer distractions", text)
+            self.assertEqual(text.count(rule), 1)
+            self.assertIn("Rule", text)
+
+    def test_fallback_and_historical_feedback_are_distinct_from_saved_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            self.addCleanup(store.close)
+            track = Track(None, Path("test.wav"), "hash", 1, "Test", "Artist", None, None, None, "wav")
+            phase = SessionPhase("focus", 0, 600, 0.5, 0.6, 0.5, "avoid")
+            candidate = CandidateScore(track, phase, 1, "low", (
+                "vocalness feature conflicts with no-vocals constraint",
+                "fallback: no remaining track without a known conflict for this phase",
+                "previous local feedback adjusted the score",
+            ))
+            text = explain_candidate(store, candidate)
+            self.assertIn("vocals may be more prominent", text)
+            self.assertIn("No remaining track", text)
+            self.assertIn("Past feedback", text)
+            self.assertNotIn("Rule", text)
+            self.assertNotIn("Your Like", text)
+
     def test_explanation_marks_unknown_bpm_without_inventing_number(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")

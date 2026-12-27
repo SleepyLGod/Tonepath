@@ -16,6 +16,7 @@ from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
 from tonepath.display import display_artist, fallback_track_label
 from tonepath.experience import smart_plan_session
+from tonepath.explanation import PREFERENCES_HEADING, fit_caution, phase_summary, preference_notes
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
 from tonepath.memory import (
@@ -28,7 +29,7 @@ from tonepath.memory import (
     write_memory_evidence,
 )
 from tonepath.model_runtime import model_runtime_status
-from tonepath.models import PREFERENCE_REASON_PREFIXES, CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, TrackReaction
+from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, TrackReaction
 from tonepath.playback import PlaybackControlError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
@@ -44,7 +45,7 @@ from tonepath.profile import (
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
 from tonepath.tui_path import format_clock, gradient, phase_color, queue_changes, rail, render_path, spaced
-from tonepath.selector import empty_path_guidance, sleep_calm_risk_label
+from tonepath.selector import empty_path_guidance
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES, TonepathPalette, next_theme, normalize_theme
 
 try:
@@ -2192,21 +2193,22 @@ class TonepathApp(App[None]):
         candidate = self.runner.current() if self.runner else None
         if candidate is None:
             return Text("Choose a path to see why a track was picked.", style=palette.muted)
-        caution = fit_caution(candidate)
+        fit = phase_summary(candidate)
         summary = Text()
-        if caution:
-            summary.append(f"! {candidate.phase.label.capitalize()}: {caution}", style=palette.warning)
-        else:
-            summary.append(self.human_fit_text(candidate), style=palette.text)
-        for reason in candidate.reasons:
-            if reason.startswith(PREFERENCE_REASON_PREFIXES):
-                summary.append(f"\nAt selection: {reason}", style=palette.muted)
+        summary.append(fit, style=palette.warning if fit.startswith("!") else palette.text)
+        notes = preference_notes(candidate)
+        if notes:
+            summary.append(f"\n\n{PREFERENCES_HEADING}", style=f"bold {palette.accent}")
+            for note in notes[:2]:
+                summary.append("\n" + truncate(note, 68), style=palette.text)
+            if len(notes) > 2:
+                summary.append(f"\n+{len(notes) - 2} more · w Details", style=palette.muted)
 
+        summary.append("\n\nEVIDENCE", style=f"bold {palette.secondary}")
         features = self.store.get_features(candidate.track.id) if self.store and candidate.track.id else None
         if features is None:
-            summary.append("\n\nNo audio measurements available.", style=palette.muted)
+            summary.append("\nNo audio measurements available.", style=palette.muted)
             return summary
-        summary.append("\n")
         for label, value, color in (
             ("Vocals", features.vocalness, palette.secondary),
             ("Energy", features.energy, palette.primary),
@@ -2222,21 +2224,6 @@ class TonepathApp(App[None]):
         summary.append(f"\n{tempo}  ·  {level}", style=palette.muted)
         summary.append(f"\nConfidence: {candidate.confidence}", style=palette.muted)
         return summary
-
-    def human_fit_text(self, candidate: CandidateScore) -> str:
-        """Explain the strongest relevant signal without promising a perfect fit."""
-
-        phase = candidate.phase.label.capitalize()
-        reasons = candidate.reasons
-        if any("vocalness feature supports" in r for r in reasons):
-            return f"{phase}: a low vocal score suggests fewer distractions from voices."
-        if any("uplift phase valence fit" in r for r in reasons):
-            return f"{phase}: a brighter mood for a gentle lift."
-        if "energy feature contributes to phase fit" in reasons:
-            return f"{phase}: the selection favors tracks near {candidate.phase.target_energy:.2f} energy."
-        if "genre fits a lower-energy phase" in reasons:
-            return f"{phase}: the genre suggests a quieter track."
-        return f"{phase}: limited evidence for this selection."
 
     def help_panel_text(self) -> str:
         """Return the full TUI keyboard help text."""
@@ -2324,17 +2311,23 @@ class TonepathApp(App[None]):
 
         if self.right_panel == "why":
             return self.track_summary()
-        if self.right_panel == "details":
-            return Text(self.why_panel_text(), style=self.palette.text)
 
         text = Text()
         for line in self.why_panel_text().splitlines():
-            if line in {"Help", "AI Assist"}:
+            if self.right_panel != "details" and line in {"Help", "AI Assist"}:
                 continue
             if text:
                 text.append("\n")
-            heading = line in {"Playback", "Feedback", "Tools", "Theme"}
-            text.append(line, style=f"bold {self.palette.primary}" if heading else self.palette.text)
+            style = self.palette.text
+            if line == PREFERENCES_HEADING:
+                style = f"bold {self.palette.accent}"
+            elif line in {"EVIDENCE", "SCORING NOTES"}:
+                style = f"bold {self.palette.secondary}"
+            elif line in {"Playback", "Feedback", "Tools", "Theme"}:
+                style = f"bold {self.palette.primary}"
+            elif line.startswith("! "):
+                style = self.palette.warning
+            text.append(line, style=style)
         return text
 
     def render_intake(self) -> None:
@@ -2817,27 +2810,6 @@ def truncate(value: str, limit: int) -> str:
     if cell_len(value) <= limit:
         return value
     return set_cell_size(value, max(limit - 1, 0)).rstrip() + "…"
-
-
-def fit_caution(candidate: CandidateScore) -> str | None:
-    """Use one explanation for both the queue warning and the current track."""
-
-    for reason in candidate.reasons:
-        if reason.startswith("semantic risk: "):
-            risk = reason.removeprefix("semantic risk: ").partition(" for ")[0]
-            return f"local tags suggest {sleep_calm_risk_label(risk)} music, which may be distracting."
-    signals = " ".join(r for r in candidate.reasons if not r.startswith(PREFERENCE_REASON_PREFIXES))
-    if "conflicts with no-vocals" in signals or "vocal-heavy" in signals:
-        return "vocals may be more prominent than you wanted."
-    if "valence is low" in signals or "sad/dark/tension" in signals:
-        return "the mood may stay low instead of lifting."
-    if "penalty" in signals or "overstimulating" in signals:
-        return "this track may be too intense for this stage."
-    if "inconclusive" in signals or "vocalness is unknown" in signals:
-        return "the analysis can't rule out vocals."
-    if "fallback:" in signals:
-        return "none of the remaining tracks fully matched this stage."
-    return None
 
 
 def playback_symbol(status: str) -> str:
