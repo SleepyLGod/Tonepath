@@ -322,16 +322,20 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("ctrl+q")
 
     def setUp(self) -> None:
-        self.ipc_ready = patch.object(MpvAdapter, "wait_for_ipc")
-        self.ipc_ready.start()
-        self.addCleanup(self.ipc_ready.stop)
         self.mpv_properties: dict[str, object] = {
-            "pause": False,
             "time-pos": 12.0,
             "duration": 180.0,
             "volume": 100.0,
         }
         self.mpv_commands: list[list[object]] = []
+
+        def ipc_ready(_ipc_path: Path, _process: FakeProcess) -> None:
+            # Pause belongs to the mpv process, not the whole listening session.
+            self.mpv_properties["pause"] = False
+
+        self.ipc_ready = patch.object(MpvAdapter, "wait_for_ipc", side_effect=ipc_ready)
+        self.ipc_ready.start()
+        self.addCleanup(self.ipc_ready.stop)
 
         def send_command(_adapter: MpvAdapter, _ipc_path: Path, command: list[object]) -> object:
             self.mpv_commands.append(command)
@@ -1034,6 +1038,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(app.playback.process)
                     await pilot.press("space")
                     self.assertEqual(start.call_args.args[0], [app.runner.current().track.path])
+                    self.assertFalse(app.live_playback_state.paused)
                     await pilot.press("s", "s")
                     self.assertIsNone(app.runner.current())
                     self.assertEqual(app.playback_status, "Finished")
@@ -1049,6 +1054,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(app.playback.process)
                     await pilot.press("space")
                     self.assertEqual(app.runner.current_index, 0)
+                    self.assertFalse(app.live_playback_state.paused)
                     self.assertEqual(app.playback_status, "Playing")
                     self.assertEqual(len(app.store.session_feedback_rows(app.runner.session_id)), 2)
 
