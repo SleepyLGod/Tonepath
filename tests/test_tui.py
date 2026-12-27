@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -23,7 +24,6 @@ from tonepath.tui import (
     fit_cell,
     format_clock,
     playback_symbol,
-    progress_bar,
     profile_learning_hint,
     pulse_meter,
     queue_marker,
@@ -58,13 +58,61 @@ class FinishedProcess(FakeProcess):
 
 
 class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
+    async def test_path_uses_queued_music_and_follows_the_live_playhead(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            store = TonepathStore()
+            for i in range(4):
+                self.add_ready_track(store, tmp, f"{i}.mp3")
+            store.close()
+            app = TonepathApp("我现在很烦，想半小时后进入写代码状态，不要人声")
+            async with app.run_test(size=(120, 36)) as pilot:
+                runner = app.runner
+                phases = runner.active_plan().phases
+                # Use deliberately uneven spans, unrelated to the planner's target times.
+                runner.queue = [
+                    replace(item, phase=phases[phase], track=replace(item.track, duration=duration))
+                    for item, phase, duration in zip(runner.queue, (0, 0, 1, 2), (60, 120, 300, 30), strict=True)
+                ]
+                app.refresh_session_view()
+                timeline = app.query_one("#timeline", Static)
+                ready = timeline.render().plain
+                self.assertIn("▶ Decompress", ready)
+                self.assertIn("Stabilize  3:00", ready)
+                self.assertIn("Focus  8:00", ready)
+                self.assertIn("Goal at 30m", ready)
+                self.assertIn("Queue 8:30", ready)
+                await pilot.press(">")
+                second = timeline.render().plain
+                self.assertGreater(second.index("◆"), ready.index("◆"))
+                app.live_playback_state = PlaybackState(True, True, 60, 120, 55)
+                app.playback_status = "Paused"
+                app.refresh_playback_surfaces()
+                paused = timeline.render().plain
+                self.assertGreater(paused.index("◆"), second.index("◆"))
+                self.assertIn("Paused", app.now_playing_text())
+                self.assertIn("●", app.progress_text())
+                app.refresh_playback_surfaces()
+                self.assertEqual(paused, timeline.render().plain)
+                await pilot.press(">")
+                self.assertIn("▶ Stabilize", timeline.render().plain)
+                await pilot.press("<")
+                self.assertEqual(timeline.render().plain, second)
+                runner.queue = [replace(runner.queue[0], track=replace(runner.queue[0].track, duration=None)), runner.queue[-1]]
+                app.refresh_session_view()
+                unknown = timeline.render().plain
+                self.assertIn("Queue unknown", unknown)
+                self.assertIn("▶ Focus", unknown)
+                self.assertNotIn("8:00", unknown)
+                self.assertNotIn("Stabilize", unknown)
+                self.assertNotIn("●", app.progress_text())
+
     async def test_player_reflows_without_clipping_or_replacing_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
             store = TonepathStore()
             for i in range(9):
                 self.add_ready_track(store, tmp, f"{i}.mp3")
             store.conn.execute(
-                "UPDATE tracks SET title = ?, artist = ?, duration = 240",
+                "UPDATE tracks SET title = ? || id, artist = ?, duration = 240",
                 ("春天里的音乐" * 12, "A very long artist name " * 4),
             )
             store.conn.commit()
@@ -86,6 +134,9 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("1:32", frame)
                         self.assertIn("4:00", frame)
                         self.assertIn("65%", frame)
+                        self.assertIn(f"▶ {runner.current().phase.label.capitalize()}", frame)
+                        self.assertIn("◆", frame)
+                        self.assertIn("Paused", frame)
                         self.assertIn("Help", frame.splitlines()[-1])
                         self.assertIn("Queue", frame)
                         self.assertGreaterEqual(table.content_size.height, 6)
@@ -94,7 +145,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual("Why this track" in frame, width >= 120)
                         self.assertEqual("Artist" in frame, width >= 160)
                         self.assertIn("Time", frame)
-                        self.assertIn("4:00", next(row for row in frame.splitlines() if "▶" in row))
+                        self.assertIn("4:00", next(row for row in frame.splitlines() if "▶" in row and "春天" in row))
                         self.assertIs(app.runner, runner)
                         self.assertEqual(app.runner.queue, queue)
                         self.assertEqual(app.runner.current_index, 0)
@@ -515,9 +566,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 store.close()
 
                 app = TonepathApp()
-                async with app.run_test() as pilot:
+                async with app.run_test(size=(80, 36)) as pilot:
                     renderable = app.query_one("#now-playing").render()
                     self.assertIn("models setup essentia-tf", renderable.plain)
+                    frame = "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+                    self.assertIn("models setup essentia-tf", frame)
+                    self.assertNotIn("Example:", frame)
                     await pilot.press("q")
 
     async def test_tui_launches_session_screen_with_prompt(self) -> None:
@@ -532,7 +586,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 with patch.object(MpvAdapter, "start", return_value=FakeProcess()) as start:
                     async with app.run_test() as pilot:
                         self.assertIsNotNone(app.query_one("#timeline"))
-                        self.assertEqual(app.query_one("#timeline", Static).border_title, "Path")
+                        self.assertIn("PATH", app.timeline_text())
                         self.assertIsNotNone(app.query_one("#queue"))
                         self.assertIsNotNone(app.query_one("#why-panel"))
                         self.assertIsNotNone(app.query_one("#event-log"))
@@ -543,8 +597,8 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertIn("Why", app.why_panel_text())
                         self.assertIn("Evidence", app.why_panel_text())
                         self.assertIn("Missing evidence", app.why_panel_text())
-                        self.assertIn("◇", app.timeline_text())
-                        self.assertIn("◇", app.timeline_renderable().plain)
+                        self.assertIn("irritated → focus", app.timeline_text())
+                        self.assertIn("▶", app.timeline_renderable().plain)
                         self.assertIn("✓ Private", app.privacy_text())
                         self.assertIn("✓ AI Assist Off", app.privacy_text())
                         self.assertIn("✓ Model Missing", app.privacy_text())
@@ -590,7 +644,6 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(energy_meter(None), "▯▯▯▯▯")
                     self.assertEqual(energy_meter(0.42), "▮▮▯▯▯")
                     self.assertEqual(format_clock(64.9), "1:04")
-                    self.assertEqual(progress_bar(60.0, 180.0), "━━━━────────")
                     self.assertEqual(playback_symbol("Paused"), "Ⅱ")
                     self.assertNotEqual(pulse_meter(0.5, 0), pulse_meter(0.5, 1))
                     self.assertEqual(queue_marker("now"), "▶")
@@ -1622,7 +1675,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                         stop.assert_called_once()
                         await pilot.press("q")
 
-    async def test_tui_now_panel_keeps_progress_visible_in_five_lines(self) -> None:
+    async def test_tui_now_panel_keeps_identity_and_progress_visible(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
                 store = TonepathStore()
@@ -1638,11 +1691,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 async with app.run_test() as pilot:
                     app.live_playback_state = PlaybackState(True, False, 64.0, 180.0, 75.0)
                     lines = app.now_playing_text().splitlines()
-                    self.assertEqual(len(lines), 5)
-                    self.assertIn("E 0.50", lines[3])
-                    self.assertIn("1:04", lines[4])
-                    self.assertIn("vol 75%", lines[4])
-                    self.assertEqual(lines[2], "An intentionally very long artist and orchestra display name")
+                    self.assertIn("a.mp3", lines[0])
+                    self.assertIn("01 / 01", lines[0])
+                    self.assertEqual(app.timeline_text().count("◆"), 1)
+                    self.assertNotIn("○", app.timeline_text())
+                    self.assertIn("An intentionally very long artist and orchestra display name", lines[1])
+                    self.assertIn("1:04", lines[-1])
+                    self.assertIn("vol 75%", lines[-1])
+                    self.assertIn("Energy 0.50", app.why_panel_text())
                     await pilot.press("q")
 
     async def test_tui_repeat_one_restarts_same_track_on_finish(self) -> None:
@@ -1713,6 +1769,8 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}):
                 store = TonepathStore()
                 self.add_ready_track(store, tmp, "a.mp3")
+                store.conn.execute("UPDATE tracks SET duration = 180")
+                store.conn.commit()
                 store.close()
 
                 app = TonepathApp("from irritated to focus in 30 minutes")
@@ -1720,6 +1778,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     async with app.run_test() as pilot:
                         await pilot.press("space")
                         app.poll_playback_finished()
+                        self.assertTrue(app.timeline_text().endswith("◆"))
                         await pilot.press("q")
 
                 store = TonepathStore()

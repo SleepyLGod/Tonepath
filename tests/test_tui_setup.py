@@ -306,6 +306,7 @@ class TuiSetupTest(unittest.IsolatedAsyncioTestCase):
                     plan = plan_session("我想安静工作二十分钟")
                     runner = SimpleNamespace(
                         queue=["current"],
+                        current_index=1,
                         active_plan=lambda: plan,
                         current=lambda: None,
                         upcoming=lambda: (),

@@ -1,0 +1,111 @@
+"""Terminal rails for the selected listening path and the currently playing track."""
+
+from __future__ import annotations
+
+from itertools import groupby
+
+from rich.text import Text
+from textual.color import Color
+
+from tonepath.display import measure_path
+from tonepath.models import CandidateScore, SessionPlan
+from tonepath.tui_theme import TonepathPalette
+
+
+def format_clock(seconds: float) -> str:
+    """Return a compact m:ss clock label."""
+
+    minutes, remainder = divmod(max(int(seconds), 0), 60)
+    return f"{minutes}:{remainder:02d}"
+
+
+def spaced(left: Text, right: Text, width: int) -> Text:
+    """Align a pair of labels without wrapping a long title onto the next row."""
+
+    left.truncate(max(0, width - right.cell_len - 1), overflow="ellipsis")
+    return Text.assemble(left, " " * max(0, width - left.cell_len - right.cell_len), right)
+
+
+def gradient(value: str, start: str, end: str) -> Text:
+    """Color single-cell meter glyphs in a bounded number of terminal spans."""
+
+    text = Text(value)
+    first, last = Color.parse(start), Color.parse(end)
+    steps = min(len(value), 8)
+    for i in range(steps):
+        color = first.blend(last, i / max(1, steps - 1))
+        text.stylize(color.hex, i * len(value) // steps, (i + 1) * len(value) // steps)
+    return text
+
+
+def rail(width: int, fraction: float | None, marker: str, start: str, end: str, muted: str) -> Text:
+    """Draw a live position or an unfilled rail when the position is unknown."""
+
+    if fraction is None:
+        return Text("─" * width, style=muted)
+    pos = round(min(1.0, max(0.0, fraction)) * (width - 1))
+    return Text.assemble(gradient("━" * pos + marker, start, end), ("─" * (width - pos - 1), muted))
+
+
+def render_path(
+    plan: SessionPlan,
+    queue: list[CandidateScore],
+    index: int,
+    position: float | None,
+    width: int,
+    palette: TonepathPalette,
+) -> Text:
+    """Show the position in the actual queue, not time spent listening or a mood estimate."""
+
+    request = plan.request
+    heading = Text("PATH  ", style=f"bold {palette.text}")
+    heading.append(f"{request.source_state} → {request.target_state}", style=palette.muted)
+    if not queue or index >= len(queue):
+        return heading
+
+    # Group adjacent picks, so missing tracks in replay never create phantom phases.
+    groups = [(label, list(items)) for label, items in groupby(queue, lambda item: item.phase.label)]
+    timing = measure_path(plan, queue)
+    total = timing.queue_sec
+    # The final phase start already appears on the rail.
+    caption = timing.describe(plan.phases[-1].label, show_arrival=False)
+    summary = spaced(heading, Text(caption, style=palette.muted), width)
+    labels, bars = Text(), Text()
+    colors = (palette.primary, palette.secondary, palette.success)
+    usable = width - 2 * (len(groups) - 1)
+    # Reserve readable labels even for a very short final phase.
+    minimum = min(20 if total else 13, usable // len(groups))
+    if minimum < 4:
+        return summary
+    start, first, used = 0.0, 0, 0
+    for i, (label, items) in enumerate(groups):
+        weights = [item.track.duration or 0 for item in items] if total else [1] * len(items)
+        duration = sum(weights)
+        end = start + duration
+        last = first + len(items)
+        ideal = round(usable * end / (total or len(queue))) - used
+        size = min(max(minimum, ideal), usable - used - minimum * (len(groups) - i - 1))
+        used += size
+        active = first <= index < last
+        color = colors[min(i, len(colors) - 1)]
+        following = colors[min(i + 1, len(colors) - 1)]
+        symbol = "▶" if active else "✓" if last <= index else "○"
+        name = Text(f"{symbol} {label.capitalize()}", style=f"bold {color}" if active else palette.muted)
+        if total:
+            name.append(f"  {format_clock(round(start))}", style=palette.muted)
+        name.truncate(size, overflow="ellipsis", pad=True)
+        if i:
+            labels.append("  ")
+            bars.append("  ")
+        labels.append(name)
+        if active:
+            offset = index - first
+            within = min(position or 0, weights[offset]) if total else 0
+            fraction = (sum(weights[:offset]) + within) / duration
+            bars.append(rail(size, fraction, "◆", color, following, palette.muted))
+        elif last <= index:
+            bars.append(gradient("━" * size, color, following))
+        else:
+            bars.append("─" * size, style=palette.muted)
+        first, start = last, end
+    return Text.assemble(summary, "\n", labels, "\n", bars, no_wrap=True, overflow="ellipsis")

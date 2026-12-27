@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 from dataclasses import dataclass
 from functools import partial
+from math import pi, sin
 from typing import Any
 
 from rich.cells import cell_len, set_cell_size
@@ -13,7 +14,7 @@ from rich.text import Text
 
 from tonepath import config, preparation as tonepath_preparation
 from tonepath.db import TonepathStore
-from tonepath.display import display_artist, fallback_track_label, path_timing
+from tonepath.display import display_artist, fallback_track_label
 from tonepath.experience import smart_plan_session
 from tonepath.evaluation import evaluate_rerank
 from tonepath.llm import provider_config
@@ -42,6 +43,7 @@ from tonepath.profile import (
 )
 from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
 from tonepath.session import SessionRunner
+from tonepath.tui_path import format_clock, gradient, rail, render_path, spaced
 from tonepath.selector import empty_path_guidance
 from tonepath.tui_theme import PALETTE_BY_KEY, PALETTES, TonepathPalette, next_theme, normalize_theme
 
@@ -168,8 +170,7 @@ class TonepathApp(App[None]):
 
     #status-bar {
         height: 1;
-        padding: 0 2;
-        text-style: bold;
+        padding: 0 3;
         background: $surface;
         color: $primary;
     }
@@ -191,15 +192,9 @@ class TonepathApp(App[None]):
     }
 
     #timeline {
-        height: 3;
+        height: 5;
         margin: 0 1;
-        padding: 0 2;
-        text-style: bold;
-        background: $panel;
-        border: round $primary;
-        border-title-color: $primary;
-        border-title-align: right;
-        color: $primary;
+        padding: 1 2;
     }
 
     #body {
@@ -225,11 +220,12 @@ class TonepathApp(App[None]):
     }
 
     #now-playing {
-        height: 7;
+        height: 6;
         margin: 0 1;
-        padding: 0 2;
+        padding: 1 2 1 1;
+        border: none;
         border-left: heavy $primary;
-        border-title-color: $primary;
+        margin-bottom: 1;
     }
 
     #queue {
@@ -321,7 +317,8 @@ class TonepathApp(App[None]):
     .narrow #body.reading #queue { display: none; }
     .narrow #body.reading #right-pane { display: block; }
 
-    .short #timeline { height: 1; border: none; padding: 0 1; }
+    .short #timeline { height: 3; padding: 0 2; }
+    .short #now-playing { height: 5; padding: 0 2 0 1; margin: 0 1; }
     .short #event-log.expanded { height: 6; }
     .short #why-panel, .short #memory-input { padding: 0 1; }
 
@@ -505,6 +502,7 @@ class TonepathApp(App[None]):
         """Recalculate text budgets after Textual has accepted the terminal size."""
 
         self.update_layout_classes()
+        self.query_one("#status-bar", Static).update(self.status_renderable())
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())
         if self.runner is not None:
             self.query_one("#timeline", Static).update(self.timeline_renderable())
@@ -963,7 +961,7 @@ class TonepathApp(App[None]):
         if self.runner is None:
             self.render_intake()
         else:
-            self.query_one("#status-bar", Static).update(self.status_bar_text(extra="Preparing library"))
+            self.query_one("#status-bar", Static).update(self.status_renderable())
 
     def on_privacy_data_deleted(self, event: PrivacyDataDeleted) -> None:
         """Reconcile in-memory player state with components actually deleted."""
@@ -1934,8 +1932,9 @@ class TonepathApp(App[None]):
     def refresh_playback_surfaces(self) -> None:
         """Refresh only widgets driven by live playback telemetry."""
 
+        if self.runner is not None and self.reaction_preview_track_id is None:
+            self.query_one("#timeline", Static).update(self.timeline_renderable())
         self.query_one("#now-playing", Static).update(self.now_playing_renderable())
-        self.query_one("#status-bar", Static).update(self.status_bar_text())
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())
 
     def refresh_session_view(self) -> None:
@@ -1946,7 +1945,7 @@ class TonepathApp(App[None]):
             return
 
         self.apply_panel_titles()
-        self.query_one("#status-bar", Static).update(self.status_bar_text())
+        self.query_one("#status-bar", Static).update(self.status_renderable())
         self.query_one("#timeline", Static).update(self.timeline_renderable())
         self.query_one("#now-playing", Static).update(self.now_playing_renderable())
         self.refresh_right_panel()
@@ -2008,64 +2007,21 @@ class TonepathApp(App[None]):
         return self.timeline_renderable().plain
 
     def timeline_renderable(self) -> Text:
-        """Return a styled path timeline with subtle phase color transitions."""
+        """Return the path through the queue, independent of wall time."""
 
         if self.runner is None:
             return Text("Tonepath", style=f"bold {self.palette.primary}")
-        plan = self.runner.active_plan()
-        request = plan.request
-        labels = [phase.label for phase in plan.phases]
-        if labels and labels[-1] == request.target_state:
-            labels = labels[:-1]
-        parts = [request.source_state, *labels, request.target_state]
-        text = Text()
-        styles = [self.palette.warning, self.palette.primary, self.palette.secondary, self.palette.success]
-        for index, part in enumerate(parts):
-            if index:
-                text.append("  ◇  ", style=self.palette.muted)
-            text.append(part, style=f"bold {styles[min(index, len(styles) - 1)]}")
-        if self.runner.current() is not None:
-            timing = path_timing(plan, self.runner.queue)
-            if text.cell_len + cell_len(timing) + 3 > self.size.width - 8:
-                # The current phase stays visible in Now when only the endpoints fit.
-                text = Text(request.source_state, style=f"bold {self.palette.warning}", no_wrap=True, overflow="ellipsis")
-                text.append(" ◇ ", style=self.palette.muted)
-                text.append(request.target_state, style=f"bold {self.palette.success}")
-            text.append(f" · {timing}", style=f"bold {self.palette.primary}")
-        return text
+        queue = self.runner.queue
+        index = self.runner.current_index
+        position = self.live_playback_state.position_sec
+        if self.playback_status == "Finished" and index < len(queue):
+            position = queue[index].track.duration
+        return render_path(self.runner.active_plan(), queue, index, position, self.size.width - 6, self.palette)
 
     def now_playing_text(self) -> str:
-        """Return the now-playing panel text."""
+        """Return the same text as the styled player."""
 
-        if self.runner is None:
-            return "No active session."
-        candidate = self.runner.current()
-        if candidate is None:
-            if self.runner.queue:
-                return "End of path. Press < to go back or / for a new Request."
-            return empty_path_guidance(self.store) if self.store is not None else "Queue is empty."
-        features = self.store.get_features(candidate.track.id) if self.store is not None and candidate.track.id else None
-        energy = "--" if features is None or features.energy is None else f"{features.energy:.2f}"
-        loudness = "--" if features is None or features.loudness is None else f"{features.loudness:.1f} dBFS"
-        bpm = bpm_text(features.bpm if features is not None else None)
-        reaction = self.track_reaction(candidate.track.id)
-        reaction_label = ""
-        if reaction == "liked":
-            reaction_label = " · ♥ Liked"
-        elif reaction == "disliked":
-            reaction_label = " · × Disliked"
-        return "\n".join(
-            [
-                f"{self.playback_status} · {candidate.phase.label}{reaction_label}",
-                truncate(fallback_track_label(candidate.track.title, candidate.track.path.name), self.size.width - 8),
-                truncate(display_artist(candidate.track), self.size.width - 8),
-                (
-                    f"{self.pulse_text(features.energy if features is not None else None, features.arousal_estimate if features is not None else None)}"
-                    f" · E {energy} · {bpm} BPM · {loudness}"
-                ),
-                f"{self.progress_text()} · vol {self.volume_text()}",
-            ]
-        )
+        return self.now_playing_renderable().plain
 
     def track_reaction(self, track_id: int | None) -> TrackReaction | None:
         """Return one visible track reaction when local state is available."""
@@ -2075,56 +2031,73 @@ class TonepathApp(App[None]):
         return self.store.get_track_reaction(track_id)
 
     def now_playing_renderable(self) -> Text:
-        """Return styled now-playing content."""
+        """Keep the track identity, reaction and transport visible at any player width."""
 
-        lines = self.now_playing_text().splitlines()
-        text = Text()
-        if not lines:
-            return text
-        text.append(playback_symbol(self.playback_status), style=f"bold {self.palette.primary}")
-        text.append(" ", style=self.palette.primary)
-        text.append(lines[0], style=f"bold {self.palette.primary}")
-        for index, line in enumerate(lines[1:], start=1):
-            text.append("\n")
-            if index == 1:
-                text.append(line, style=f"bold {self.palette.text}")
-            elif index == 2:
-                text.append(line, style=self.palette.muted)
-            elif "▮" in line or "▯" in line or "━" in line:
-                text.append(line, style=self.palette.primary)
-            else:
-                text.append(line, style=self.palette.muted)
-        return text
+        if self.runner is None:
+            return Text("No active session.")
+        candidate = self.runner.current()
+        if candidate is None:
+            if self.runner.queue:
+                return Text("End of path. Press < to go back or / for a new Request.")
+            return Text(empty_path_guidance(self.store) if self.store is not None else "Queue is empty.")
+
+        track = candidate.track
+        palette = self.palette
+        width = self.size.width - 6
+        status = f"{playback_symbol(self.playback_status)} {self.playback_status}"
+        title = Text(f"{status:<13}", style=f"bold {palette.primary}")
+        title.append(truncate(fallback_track_label(track.title, track.path.name), width), style=f"bold {palette.text}")
+        badge = Text()
+        reaction = self.track_reaction(track.id)
+        if reaction == "liked":
+            badge.append("♥ Liked   ", style=f"bold {palette.accent}")
+        elif reaction == "disliked":
+            badge.append("× Disliked   ", style=f"bold {palette.warning}")
+        badge.append(f"{self.runner.current_index + 1:02} / {len(self.runner.queue):02}", style=palette.muted)
+
+        artist = Text(" " * 13 + truncate(display_artist(track), width), style=palette.muted)
+        features = self.store.get_features(track.id) if self.store is not None and track.id else None
+        pulse = Text()
+        pulse_width = min(26, width - artist.cell_len - 3, width // 5)
+        if features is not None and self.playback_status == "Playing" and pulse_width >= 8:
+            energy = features.energy if features.energy is not None else features.arousal_estimate
+            if energy is not None:
+                pulse = gradient(pulse_meter(energy, self.pulse_tick, pulse_width), palette.primary, palette.secondary)
+        return Text.assemble(
+            spaced(title, badge, width), "\n", spaced(artist, pulse, width),
+            "\n\n", self.progress_renderable(), no_wrap=True, overflow="ellipsis",
+        )
 
     def progress_text(self) -> str:
-        """Return the progress reported by the managed mpv process."""
+        """Return the current track progress with no style information."""
+
+        return self.progress_renderable().plain
+
+    def progress_renderable(self) -> Text:
+        """Keep an unknown clock distinct from the beginning of a track."""
 
         duration = self.live_playback_state.duration_sec
         elapsed = self.live_playback_state.position_sec
-        if duration is None or duration <= 0 or elapsed is None:
-            elapsed = duration = 0.0
-            start = end = "--:--"
-        else:
+        fraction = None
+        start = end = "--:--"
+        if duration is not None and duration > 0 and elapsed is not None:
             elapsed = min(max(elapsed, 0.0), duration)
             start, end = format_clock(elapsed), format_clock(duration)
-        # Reserve the Now margins, border, padding, both clocks and the volume.
-        width = max(4, self.size.width - 8 - len(f"{start}  {end} · vol {self.volume_text()}"))
-        return f"{start} {progress_bar(elapsed, duration, width)} {end}"
+            fraction = elapsed / duration
+        palette = self.palette
+        right = f"  {end}  ·  vol {self.volume_text()}"
+        width = max(4, self.size.width - 6 - len(start) - 2 - len(right))
+        return Text.assemble(
+            (start + "  ", f"bold {palette.primary}"),
+            rail(width, fraction, "●", palette.primary, palette.secondary, palette.muted),
+            (right, palette.text),
+        )
 
     def volume_text(self) -> str:
         """Return the volume reported by the managed mpv process."""
 
         volume = self.live_playback_state.volume
         return "--" if volume is None else f"{volume:.0f}%"
-
-    def pulse_text(self, energy: float | None, arousal: float | None = None) -> str:
-        """Return a decorative energy pulse, not a real-time audio spectrum."""
-
-        base = energy if energy is not None else arousal
-        if base is None:
-            return "▁▁▁▁▁▁▁▁"
-        level = min(max(base, 0.0), 1.0)
-        return pulse_meter(level, self.pulse_tick if self.playback_status == "Playing" else 0)
 
     def why_panel_text(self) -> str:
         """Return a compact explanation preview for the right panel."""
@@ -2308,15 +2281,13 @@ class TonepathApp(App[None]):
         else:
             guidance = "Ready for playback. How are you feeling? What should music help you become?"
         self.apply_panel_titles()
-        self.query_one("#status-bar", Static).update(self.status_bar_text(extra="Enter to plan"))
-        self.query_one("#timeline", Static).update("No session yet · feeling → path → feedback → memory")
+        self.query_one("#status-bar", Static).update(self.status_renderable())
+        self.query_one("#timeline", Static).update("PATH  ·  Waiting for a Request")
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())
         self.query_one("#now-playing", Static).update(
             Text.assemble(
-                ("● No session yet\n", f"bold {self.palette.primary}"),
-                (f"{guidance}\n", self.palette.text),
-                ("Example:\n", self.palette.muted),
-                (PROMPT_PLACEHOLDER, self.palette.primary),
+                ("○ No session yet\n", f"bold {self.palette.primary}"),
+                (guidance, self.palette.text),
             )
         )
         self.refresh_right_panel()
@@ -2398,27 +2369,33 @@ class TonepathApp(App[None]):
             return "AI Assist Provider Invalid"
         return f"AI Assist Ready: {provider.provider}" if provider.configured else f"AI Assist Missing Key: {provider.provider}"
 
-    def status_bar_text(self, extra: str | None = None) -> str:
-        """Return a compact session status line."""
+    def status_bar_text(self) -> str:
+        """Return the visible player status without styles."""
 
-        settings = config.load_config()
-        llm_state = self.status_ai_label(settings)
-        model_state = "Model ✓" if self.model_runtime_ready else "Model missing"
+        return self.status_renderable().plain
+
+    def status_renderable(self) -> Text:
+        """Keep player mode and privacy visible while background work is in progress."""
+
+        palette = self.palette
+        brand = gradient("▂▅█▃", palette.primary, palette.secondary)
+        brand.append("  TONEPATH", style=f"bold {palette.text}")
         if self.setup_prepare_busy:
-            extra = "Preparing library"
+            brand.append("   Preparing library", style=palette.primary)
         elif self.request_busy:
-            extra = "Planning next path"
-        parts = [
-            "TONEPATH",
-            self.playback_mode,
-            self.experience_label(),
-            model_state,
-            llm_state,
-            f"{self.library_count()} tracks",
-        ]
-        if extra:
-            parts.insert(3, extra)
-        return " · ".join(parts)
+            brand.append("   Planning next path", style=palette.primary)
+        elif self.runner is None:
+            brand.append("   " + ("Enter to plan" if self.library_count() else "Setup required"), style=palette.primary)
+        settings = config.load_config()
+        state = Text(settings.experience.mode.title(), style=f"bold {palette.secondary}")
+        state.append(f"  ·  {self.playback_mode}", style=palette.text)
+        ai = self.status_ai_label(settings)
+        if self.size.width >= 104:
+            state.append(f"  ·  {self.library_count()} tracks", style=palette.muted)
+        if brand.cell_len + state.cell_len + len(ai) + 6 > self.size.width - 6:
+            ai = ai.partition(":")[0]
+        state.append(f"  ·  {ai}", style=palette.muted)
+        return spaced(brand, state, self.size.width - 6)
 
     def command_bar_renderable(self) -> Text:
         """Return the persistent player command bar."""
@@ -2547,7 +2524,7 @@ class TonepathApp(App[None]):
 
         self.query_one("#timeline", Static).update("Tonepath: setup required")
         self.playback_status = "No tracks"
-        self.query_one("#status-bar", Static).update(self.status_bar_text(extra="setup required"))
+        self.query_one("#status-bar", Static).update(self.status_renderable())
         self.query_one("#prompt-input", Input).value = ""
         self.query_one("#now-playing", Static).update(
             "No tracks in the current library.\n\nPress c to check music folders in Setup, then choose Prepare Library."
@@ -2567,7 +2544,6 @@ class TonepathApp(App[None]):
     def apply_panel_titles(self) -> None:
         """Apply stable panel titles to the TUI widgets."""
 
-        self.query_one("#now-playing", Static).border_title = "Now"
         self.query_one("#queue", DataTable).border_title = "Queue"
         titles = {"why": "Why this track · w Details", "details": "Why · Esc Back", "help": "Help · Esc Back", "ai_assist": "AI Assist · Esc Back"}
         self.query_one("#why-panel").border_title = titles.get(self.right_panel, "Why")
@@ -2578,7 +2554,6 @@ class TonepathApp(App[None]):
         self.query_one("#memory-suggestions", DataTable).border_title = "Suggestions · g Generate with AI"
         self.query_one("#event-log").border_title = "Events · e Close"
         self.query_one("#prompt-input", Input).border_title = "Request"
-        self.query_one("#timeline", Static).border_title = "Path"
 
     def show_right_panel(self) -> None:
         """Show only the widget backing the active right-panel mode."""
@@ -2871,35 +2846,16 @@ def playback_symbol(status: str) -> str:
     return "○"
 
 
-def format_clock(seconds: float) -> str:
-    """Return a compact m:ss clock label."""
-
-    total = max(int(seconds), 0)
-    minutes, remainder = divmod(total, 60)
-    return f"{minutes}:{remainder:02d}"
-
-
-def progress_bar(elapsed: float, duration: float, width: int = 12) -> str:
-    """Return a fixed-width progress bar for reported playback progress."""
-
-    if duration <= 0:
-        return "─" * width
-    ratio = min(max(elapsed / duration, 0.0), 1.0)
-    filled = min(max(round(ratio * width), 0), width)
-    return "━" * filled + "─" * (width - filled)
-
-
 def pulse_meter(level: float, tick: int, width: int = 8) -> str:
     """Return a subtle animated energy pulse indicator."""
 
     glyphs = ("▁", "▂", "▃", "▄", "▅", "▆")
     bounded = min(max(level, 0.0), 1.0)
-    peak = min(max(round(bounded * (len(glyphs) - 1)), 1), len(glyphs) - 1)
     values = []
     for index in range(width):
-        wave = (index + tick) % 4
-        offset = 1 if wave in {1, 2} else 0
-        values.append(glyphs[min(peak + offset, len(glyphs) - 1)])
+        envelope = sin(pi * (index + 1) / (width + 1))
+        wave = 0.65 + 0.2 * sin(index * 0.7 + tick) + 0.15 * sin(index * 2.4 - tick)
+        values.append(glyphs[round((2 + 3 * bounded) * envelope * wave)])
     return "".join(values)
 
 

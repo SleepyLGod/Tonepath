@@ -37,7 +37,7 @@ class PathTiming:
     arrival_sec: float | None
     difference_sec: int | None
 
-    def describe(self, final_phase: str) -> str:
+    def describe(self, final_phase: str, *, show_arrival: bool = True) -> str:
         """Describe planned audio, never elapsed wall time or a promised mood change."""
 
         arrival = self.time_mode == "arrival"
@@ -47,7 +47,7 @@ class PathTiming:
             parts.append(f"{label} {format_length(self.target_sec)}")
         if self.queue_sec is None:
             return " · ".join([*parts, "Queue unknown"])
-        if arrival:
+        if arrival and (show_arrival or self.arrival_sec is None):
             parts.append(f"{final_phase} at {format_length(self.arrival_sec)}" if self.arrival_sec is not None else "Goal missing")
         parts.append(f"Queue {format_length(self.queue_sec)}")
         if self.difference_sec:

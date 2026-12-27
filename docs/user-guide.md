@@ -95,7 +95,9 @@ These palettes are fixed local Tonepath palettes inspired by mature terminal col
 
 At 80×24, the queue uses the full width. Press `w` for the current track’s selection evidence or `?` for all shortcuts, then `Esc` to return. Wider windows show the queue and explanation side by side. The bottom bar shows the shortcuts that fit, and `e` expands the latest event into a scrollable log.
 
-The Now panel reads position, duration, pause state, and volume from the managed `mpv` process. The pulse meter is a decorative energy visual derived from local features; it is not a real-time audio spectrum.
+**Path** shows the whole queue. Each phase is labeled with its planned start time from the first song. For example, `Focus 28:39` means the first focus track starts 28 minutes and 39 seconds into the queue. The diamond marks your position, not time spent listening. Skipping a song moves it forward. If track lengths are missing, the path uses track order and omits the timestamps.
+
+**Now** shows just the current song. The dot follows its playback position, including when you seek. The clock, pause state and volume come from `mpv`. The small pulse beside the artist reflects estimated energy, not a live audio spectrum. Press `w` for the track's audio evidence.
 
 TUI keys:
 
