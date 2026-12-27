@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from tonepath.db import TonepathStore
-from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track
-from tonepath.planner import parse_timing
+from tonepath.models import CandidateScore, SessionPhase, SessionPlan, Track
+from tonepath.planner import parse_request
 
 
 @dataclass(frozen=True)
@@ -144,12 +144,11 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
     candidates, omitted = _resolve_queue(store, record)
     if not candidates:
         raise RuntimeError(f"No playable tracks remain for session {session_id}.")
-    request = SessionRequest(
-        prompt=record.session.prompt,
+    request = replace(
+        parse_request(record.session.prompt),
         source_state=record.session.source_state,
         target_state=record.session.target_state,
         duration_sec=record.session.duration_sec,
-        time_mode=parse_timing(record.session.prompt)[1],
         no_vocals=any(phase.vocal_policy == "avoid" for phase in record.phases),
     )
     return ReplayPreparation(

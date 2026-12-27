@@ -96,7 +96,10 @@ def select_path(
         if timed and not last and (len(remaining) <= 1 or elapsed_sec >= phase.end_sec):
             continue
         candidates = [
-            score_track(store, track, phase, profile_enabled=profile_enabled, preferences=preferences)
+            score_track(
+                store, track, phase, profile_enabled=profile_enabled,
+                preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
+            )
             for track in tracks
             if canonical_track_key(track) in remaining
         ]
@@ -185,6 +188,7 @@ def score_track(
     profile_enabled: bool = True,
     *,
     preferences: PreferenceSnapshot | None = None,
+    avoid_gloom: bool = False,
 ) -> CandidateScore:
     """Score one track against one phase using explainable components."""
 
@@ -253,6 +257,11 @@ def score_track(
     if affect_delta:
         score += affect_delta
     reasons.extend(affect_reasons)
+    if avoid_gloom:
+        penalty = gloom_penalty(features, affect_profile)
+        if penalty:
+            score -= penalty
+            reasons.append("estimated mood may be darker than requested")
     uplift_delta, uplift_reasons = gentle_uplift_adjustment(features, phase, semantic_risks, affect_profile)
     if uplift_delta:
         score += uplift_delta
@@ -436,6 +445,16 @@ def sleep_calm_risk_label(risk: str) -> str:
     """Return a user-readable semantic risk label for sleep/calm reasons."""
 
     return SLEEP_CALM_RISK_LABELS.get(risk, risk)
+
+
+def gloom_penalty(features: TrackFeatures | None, profile: Mapping[str, float]) -> float:
+    """Scale evidence past the neutral midpoint to a penalty of at most one point."""
+
+    # Darkness and sadness can both be derived from the same valence estimate.
+    risk = max(profile.get("darkness", 0.0), profile.get("sadness", 0.0))
+    if features and features.valence_estimate is not None and 0 <= features.valence_estimate <= 1:
+        risk = max(risk, 1 - features.valence_estimate)
+    return max(0.0, 2 * risk - 1)
 
 
 def gentle_uplift_adjustment(

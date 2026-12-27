@@ -324,6 +324,8 @@ That safety layer demotes candidates that look risky for calm listening even whe
 
 For "sad -> gently uplifting" requests, Tonepath uses a `hold -> stabilize -> lift` path. The final `lift` phase gives a small bonus to tracks with higher valence, warmth, or uplift evidence, but only when they are still low-stimulation safe. High energy, high loudness, high vocalness, or semantic-risk candidates do not get this bonus. This is meant to make the path slightly brighter without turning it into a loud or forced happy playlist.
 
+"Calm, but not gloomy" (`平静下来，不要压抑`) keeps the calm path. The `avoid_gloom` constraint lowers scores for tracks that sound sad or dark according to local estimates. It doesn't reward louder or happier songs. Missing mood evidence has no effect, and the same songs can still win. The word "gloomy" alone doesn't request a lift or a filter.
+
 CLAP and `hybrid` remain evaluation tools. They help test whether music-text retrieval can improve semantic ordering, but they do not drive normal `listen` results. The default recommendation path still uses the local selector first because it can enforce no-vocals, low-stimulation, evidence quality, and state-transition constraints more predictably.
 
 ## Evaluation and Audit
@@ -362,6 +364,7 @@ Even in Smart mode, evaluation parses locally by default. To evaluate a single r
 
 ```bash
 uv run tonepath eval path "focus for 45 minutes" --compare-request "focus for 45 minutes, no vocals"
+uv run tonepath eval path "calm down" --compare-request "calm down without making it gloomy"
 ```
 
 Look for three things: did Tonepath recognize the extra constraint, did it change scores or conflict flags, and did the actual queue change? The same songs can still win. A uniform score shift alone doesn't change the order. If the starting state, destination or timing changes, or the parser finds no single constraint difference, the report says `Not isolated` instead of attributing the changes to one phrase.

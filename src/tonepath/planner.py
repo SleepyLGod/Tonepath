@@ -23,16 +23,12 @@ TARGET_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "托起来",
         "被安慰",
         "安慰",
-        "不要压抑",
-        "不压抑",
         "cheer up",
         "gently uplifting",
         "uplifting",
         "lift my mood",
         "feel warmer",
         "warm",
-        "not gloomy",
-        "gloomy",
         "less sad",
     ),
     "energized": (
@@ -118,6 +114,12 @@ QUIET_KEYWORDS = (
     "not loud",
     "not too loud",
 )
+_AVOID_GLOOM = re.compile(
+    r"(?:不要|(?<!特)别|不想听|避免|不)(?:太|那么|很)?压抑|"
+    r"\b(?:not|no|nothing|avoid|without(?: making it)?|don['’]t want)\s+"
+    r"(?:(?:anything|something)\s+)?(?:too\s+)?gloomy\b",
+    re.IGNORECASE,
+)
 CHINESE_DIGITS: dict[str, int] = {
     "零": 0,
     "一": 1,
@@ -189,6 +191,7 @@ def parse_request(prompt: str) -> SessionRequest:
         no_vocals=no_vocals,
         quiet=quiet,
         time_mode=time_mode,
+        avoid_gloom=bool(_AVOID_GLOOM.search(prompt)),
     )
 
 
@@ -208,6 +211,8 @@ def request_constraints(request: SessionRequest) -> list[str]:
         constraints.append("avoid_vocals")
     if request.quiet:
         constraints.append("low_stimulation")
+    if request.avoid_gloom:
+        constraints.append("avoid_gloom")
     if request.target_state == "uplift" or contains_any(request.prompt, TARGET_STATE_KEYWORDS["uplift"]):
         constraints.append("gentle_uplift")
     return constraints

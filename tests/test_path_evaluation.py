@@ -17,9 +17,10 @@ from tonepath.benchmark import load_benchmark_scenarios
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.evaluation import clap_candidates, hybrid_candidates
+from tonepath.history import prepare_replay
 from tonepath.models import ProfileRule, TrackFeatures
 from tonepath.planner import plan_session
-from tonepath.selector import select_path
+from tonepath.selector import score_track, select_path
 from tonepath.session import SessionRunner
 
 
@@ -175,20 +176,17 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(before, self.store.path.read_bytes())
 
     def test_compare_request_distinguishes_recognition_from_scoring(self) -> None:
-        for track_id, darkness in ((1, .1), (2, .35)):
-            for record in affect_enrichment_records(track_id, {"darkness": darkness}):
-                self.store.upsert_enrichment(record)
         original = "我很焦虑，想二十分钟后平静下来"
         modified = original + "，不要压抑"
         before = self.store.path.read_bytes()
         pair = self.report(original, "--compare-request", modified)
         self.assertEqual(pair["baseline"], self.report(original))
         self.assertEqual(pair["comparison"], self.report(modified))
-        self.assertEqual(pair["added"], ["gentle_uplift"])
+        self.assertEqual(pair["added"], ["avoid_gloom"])
         self.assertEqual(pair["effect"], "no_scoring_change")
         self.assertFalse(pair["phases_changed"])
         self.assertEqual(pair["changes"], [])
-        self.assertEqual(pair["evidence"]["darkness"]["range"], [.1, .35])
+        self.assertIsNone(pair["evidence"]["darkness"]["range"])
         self.assertEqual(pair["evidence"]["tension"]["baseline"], {"count": 0, "mean": None})
         text = self.cli.invoke(app, ["eval", "path", original, "--compare-request", modified])
         self.assertEqual(text.exit_code, 0, text.output)
@@ -196,6 +194,53 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertIn("Same tracks", text.output)
         self.assertIn("unknown", text.output)
         self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_avoid_gloom_changes_close_choices_without_changing_the_goal(self) -> None:
+        for track_id in range(1, 19):
+            for record in affect_enrichment_records(track_id, {"darkness": .8 if track_id == 1 else .1}):
+                self.store.upsert_enrichment(record)
+        pair = self.report("calm down", "--compare-request", "calm down without making it gloomy")
+        self.assertEqual(pair["effect"], "scoring_changed")
+        self.assertFalse(pair["phases_changed"])
+        self.assertEqual([r["scores_changed"] for r in pair["scoring"]], [1, 1, 1])
+        self.assertEqual(pair["baseline"]["queue"][0]["track"]["id"], 1)
+        self.assertNotIn(1, [r["track"]["id"] for r in pair["comparison"]["queue"]])
+        self.assertEqual(pair["evidence"]["darkness"]["range"], [.1, .8])
+        self.assertEqual(pair["comparison"]["intent"]["target_state"], "calm")
+
+    def test_avoid_gloom_does_not_count_correlated_mood_signals_twice(self) -> None:
+        track = self.store.get_track(1)
+        phase = plan_session("calm").phases[0]
+        self.store.upsert_features(TrackFeatures(1, valence_estimate=.35))
+
+        def penalty() -> float:
+            plain = score_track(self.store, track, phase)
+            adjusted = score_track(self.store, track, phase, avoid_gloom=True)
+            return plain.score - adjusted.score
+
+        original = penalty()
+        self.assertGreater(original, 0)
+        for record in affect_enrichment_records(1, {"sadness": .6, "darkness": .65}):
+            self.store.upsert_enrichment(record)
+        self.assertAlmostEqual(penalty(), original)
+
+    def test_avoid_gloom_is_soft_and_survives_replay_feedback(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .35")
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .7 WHERE track_id = 18")
+        prompt = "calm, not gloomy"
+        pair = self.report("calm", "--compare-request", prompt)
+        for phase in pair["scoring"]:
+            self.assertEqual(phase["scores_changed"], 17)
+            self.assertEqual(phase["conflicts_changed"], 0)
+        runner = SessionRunner(self.store, prompt)
+        self.assertEqual(runner.current().track.id, 18)
+        replay = prepare_replay(self.store, runner.session_id)
+        resumed = SessionRunner(self.store, prompt, plan=replay.plan, initial_queue=replay.candidates)
+        self.assertEqual(resumed.queue, runner.queue)
+        resumed.apply_feedback("skip")
+        self.assertIn("darker than you wanted", resumed.current_explanation())
+        self.assertFalse(resumed.current().request_conflict)
 
     def test_compare_request_scores_alternatives_even_if_queue_is_unchanged(self) -> None:
         self.store.set_track_reaction(1, "disliked")

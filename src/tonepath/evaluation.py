@@ -817,7 +817,9 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
         for track in tracks:
             if track.id is None or preferences.reactions.get(track.id) == "disliked" or canonical_track_key(track) in used_keys:
                 continue
-            selector_pool.append(score_track(store, track, phase, preferences=preferences))
+            selector_pool.append(score_track(
+                store, track, phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
+            ))
         selector_pool.sort(key=lambda candidate: candidate.score, reverse=True)
 
         hybrid_pool = [
@@ -894,7 +896,7 @@ def clap_probe_for_phase(plan: SessionPlan, phase_label: str) -> str:
     if request.target_state == "uplift":
         parts.append("gentle uplifting warm calm music, not loud, not gloomy")
     elif request.target_state == "calm":
-        if "gentle_uplift" in constraints:
+        if "gentle_uplift" in constraints or "avoid_gloom" in constraints:
             parts.append("calm reassuring warm music, not dark, not tense")
         else:
             parts.append("calm relaxing low stimulation music")

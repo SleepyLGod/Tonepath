@@ -1,6 +1,7 @@
 import unittest
 
 from tonepath.evaluation import load_intent_cases
+from tonepath.experience import plan_from_llm_payload
 from tonepath.planner import parse_request, plan_session, request_constraints
 
 
@@ -54,7 +55,30 @@ class PlannerTest(unittest.TestCase):
         request = parse_request("我很焦虑，想二十分钟后平静下来，不要压抑")
 
         self.assertEqual(request.target_state, "calm")
-        self.assertEqual(request_constraints(request), ["gentle_uplift"])
+        self.assertEqual(request_constraints(request), ["avoid_gloom"])
+
+    def test_avoid_gloom_is_not_a_destination(self) -> None:
+        for phrase in ("不要压抑", "不压抑", "别太压抑", "not gloomy", "avoid gloomy music",
+                       "nothing too gloomy", "without making it gloomy"):
+            with self.subTest(phrase=phrase):
+                request = parse_request(phrase)
+                self.assertEqual(request.target_state, "steady")
+                self.assertEqual(request_constraints(request), ["avoid_gloom"])
+                self.assertEqual(plan_session(f"focus, {phrase}").phases, plan_session("focus").phases)
+        for prompt in ("I want gloomy music", "I feel gloomy", "想听压抑的音乐", "我很压抑", "最近心情特别压抑"):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertNotEqual(request.target_state, "uplift")
+                self.assertEqual(request_constraints(request), [])
+
+    def test_smart_parser_does_not_erase_explicit_constraints(self) -> None:
+        prompt = "我想专注写代码，不要人声，不要太吵，不要压抑"
+        plan = plan_from_llm_payload(prompt, {"target_state": "focus", "constraints": []})
+        self.assertEqual(plan, plan_session(prompt))
+        extra = plan_from_llm_payload("focus, 不要压抑", {"constraints": ["avoid_vocals"]})
+        self.assertEqual(request_constraints(extra.request), ["avoid_vocals", "avoid_gloom"])
+        inferred = plan_from_llm_payload("keep it light", {"constraints": ["avoid_gloom"]})
+        self.assertTrue(inferred.request.avoid_gloom)
 
     def test_quiet_focus_keeps_phase_labels_but_lowers_targets(self) -> None:
         normal = plan_session("我要写论文，四十五分钟").phases

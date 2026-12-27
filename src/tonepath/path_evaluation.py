@@ -109,6 +109,7 @@ def _compare_paths(baseline: dict[str, Any], personalized: dict[str, Any]) -> di
 _CONSTRAINT_AXES = {
     "avoid_vocals": ("vocalness",),
     "low_stimulation": ("energy", "loudness", "bpm"),
+    "avoid_gloom": ("darkness", "sadness", "tension", "valence"),
     "gentle_uplift": ("darkness", "tension", "warmth", "valence"),
 }
 
@@ -184,8 +185,8 @@ def compare_requests(
         deltas = []
         conflicts_changed = 0
         for track in tracks:
-            old = score_track(store, track, a, preferences=preferences)
-            new = score_track(store, track, b, preferences=preferences)
+            old = score_track(store, track, a, preferences=preferences, avoid_gloom=baseline.request.avoid_gloom)
+            new = score_track(store, track, b, preferences=preferences, avoid_gloom=comparison.request.avoid_gloom)
             deltas.append(round(new.score - old.score, 10))
             conflicts_changed += old.request_conflict != new.request_conflict
         scoring.append({

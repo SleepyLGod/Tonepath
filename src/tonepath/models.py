@@ -59,6 +59,7 @@ class SessionRequest:
     no_vocals: bool = False
     quiet: bool = False
     time_mode: TimeMode = "default"
+    avoid_gloom: bool = False
 
 
 @dataclass(frozen=True)

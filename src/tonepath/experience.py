@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 
 from tonepath import config
 from tonepath.llm import parse_prompt_with_llm, provider_config
-from tonepath.models import SessionPlan, SessionRequest
-from tonepath.planner import build_phases, plan_session
+from tonepath.models import SessionPlan
+from tonepath.planner import build_phases, parse_request, plan_session
 
 
 def setup_next_step(settings: config.TonepathConfig) -> str:
@@ -55,22 +56,22 @@ def smart_plan_session(prompt: str, settings: config.TonepathConfig) -> tuple[Se
 def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPlan:
     """Build a safe session plan from a validated LLM intent payload."""
 
-    fallback = plan_session(prompt)
-    source_state = safe_state(payload.get("source_state"), {fallback.request.source_state, "unspecified", "tired", "irritated", "low"})
+    fallback = parse_request(prompt)
+    source_state = safe_state(payload.get("source_state"), {fallback.source_state, "unspecified", "tired", "irritated", "low"})
     target_state = safe_state(payload.get("target_state"), {"energized", "calm", "steady", "focus"})
-    duration_sec = fallback.request.duration_sec
-    if fallback.request.time_mode == "default":
+    duration_sec = fallback.duration_sec
+    if fallback.time_mode == "default":
         duration_sec = max(1, safe_int(payload.get("duration_min"), duration_sec // 60)) * 60
     constraints = payload.get("constraints")
     constraint_labels = {str(item).lower() for item in constraints} if isinstance(constraints, list) else set()
-    request = SessionRequest(
-        prompt=prompt,
-        source_state=source_state or fallback.request.source_state,
-        target_state=target_state or fallback.request.target_state,
+    request = replace(
+        fallback,
+        source_state=source_state or fallback.source_state,
+        target_state=target_state or fallback.target_state,
         duration_sec=duration_sec,
-        time_mode=fallback.request.time_mode,
-        no_vocals=bool({"avoid_vocals", "no_vocals", "no vocals"} & constraint_labels),
-        quiet=bool({"low_stimulation", "quiet", "low stimulation"} & constraint_labels),
+        no_vocals=fallback.no_vocals or bool({"avoid_vocals", "no_vocals", "no vocals"} & constraint_labels),
+        quiet=fallback.quiet or bool({"low_stimulation", "quiet", "low stimulation"} & constraint_labels),
+        avoid_gloom=fallback.avoid_gloom or "avoid_gloom" in constraint_labels,
     )
     return SessionPlan(request=request, phases=tuple(build_phases(request)))
 
