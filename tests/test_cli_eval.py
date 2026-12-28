@@ -3,6 +3,7 @@ import os
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,7 +44,10 @@ class CliEvalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
                 store = TonepathStore()
-                hidden_id = store.upsert_track(track_for(Path(tmp) / "hidden.mp3", title="hidden", genre="ambient"))
+                hidden = track_for(Path(tmp) / "hidden.mp3", title="hidden", genre="ambient")
+                hidden_id = store.upsert_track(hidden)
+                copy = track_for(Path(tmp) / "copy.mp3", title="hidden", genre="ambient")
+                store.upsert_track(replace(copy, file_hash=hidden.file_hash))
                 visible_id = store.upsert_track(track_for(Path(tmp) / "visible.mp3", title="visible", genre="ambient"))
                 store.set_track_reaction(hidden_id, "disliked")
                 plan = one_phase_plan(no_vocals=False)
@@ -57,7 +61,6 @@ class CliEvalTest(unittest.TestCase):
                     for engine in (clap_candidates, hybrid_candidates):
                         self.assertEqual(engine(store, plan, 2), [])
                     store.clear_track_reaction(hidden_id)
-                    store.upsert_track(track_for(Path(tmp) / "copy.mp3", title="hidden", genre="ambient"))
                     for engine in (clap_candidates, hybrid_candidates):
                         self.assertEqual([item.track.title for item in engine(store, plan, 2)], ["hidden"])
                 store.close()

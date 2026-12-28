@@ -433,6 +433,8 @@ Without `TRACK_ID`, Like/Dislike/Clear target the song currently playing through
 
 Like gives a song a small edge when two songs fit a stage about equally well. It doesn't reserve the opening slot, and repeated Likes don't stack. Dislike excludes the song from future paths until cleared. Neither changes the current path or playback position.
 
+Dislike also hides byte-for-byte copies in your current library, even if another copy has a Like. Matching titles alone don't count. Only the tracks you explicitly Disliked appear in the list. Clear the Dislike on the listed track to restore its copies; any separate Likes are preserved. Exact History replay still uses the saved queue.
+
 Each Request uses the preferences in effect when you submit it. Reaction badges update immediately, but Skip, quieter, more energy, and no vocals rebuild the remaining path using the original preferences. The Why panel describes the choice at selection time. Exact replay loads the saved order; later adjustments use preferences from when you loaded it. Deleting Personalization clears those preferences even for a loaded path, without stopping playback.
 
 While a song is playing or paused, run `tonepath current` to see its session ID and `tonepath explain current` to see why it was chosen. Tonepath checks which file mpv is playing and reads the saved reasons for that song, even after the playlist advances.

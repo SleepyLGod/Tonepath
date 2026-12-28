@@ -22,7 +22,7 @@ from tonepath.display import (
     normalize_key_part,
 )
 from tonepath.embedding import cosine_similarity, read_clap_audio_embedding, read_or_create_clap_text_embedding, read_or_create_clap_text_embeddings
-from tonepath.library import library_scope
+from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import CandidateScore, ProfileRule, SessionPlan, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
 from tonepath.selector import score_track, select_path
@@ -774,14 +774,14 @@ def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
     tracks, _ = library_scope(store, effective_metadata=True)
     selected: list[CandidateScore] = []
-    preferences = store.preference_snapshot()
+    tracks = without_disliked_tracks(tracks, store.preference_snapshot())
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
         text_embedding = read_or_create_clap_text_embedding(probe)
         scored: list[CandidateScore] = []
         for track in tracks:
-            if track.id is None or preferences.reactions.get(track.id) == "disliked" or canonical_track_key(track) in used_keys:
+            if track.id is None or canonical_track_key(track) in used_keys:
                 continue
             audio_embedding = read_clap_audio_embedding(track)
             if audio_embedding is None:
@@ -808,6 +808,7 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
     pool_size = max(per_phase * 4, 12)
     tracks, _ = library_scope(store, effective_metadata=True)
     preferences = store.preference_snapshot()
+    tracks = without_disliked_tracks(tracks, preferences)
     selected: list[CandidateScore] = []
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
@@ -815,7 +816,7 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
         text_embedding = read_or_create_clap_text_embedding(probe)
         selector_pool: list[CandidateScore] = []
         for track in tracks:
-            if track.id is None or preferences.reactions.get(track.id) == "disliked" or canonical_track_key(track) in used_keys:
+            if track.id is None or canonical_track_key(track) in used_keys:
                 continue
             selector_pool.append(score_track(
                 store, track, phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from tonepath.display import (
     display_relative_path,
     display_title,
 )
-from tonepath.models import Track
+from tonepath.models import PreferenceSnapshot, Track
 
 
 def library_scope(
@@ -43,6 +44,32 @@ def library_scope(
         else:
             outside.append(track)
     return active, outside
+
+
+def without_disliked_tracks(tracks: list[Track], preferences: PreferenceSnapshot) -> list[Track]:
+    """Exclude explicit Dislikes and their byte-identical copies in the active library."""
+
+    disliked = {key for key, state in preferences.reactions.items() if state == "disliked"}
+    if not disliked:
+        return tracks
+
+    # The scanner samples only the ends of large files. Verify matches before hiding a copy.
+    sources: dict[str, list[Path]] = defaultdict(list)
+    for track in tracks:
+        if track.id in disliked:
+            sources[track.file_hash].append(track.path)
+
+    def is_copy(track: Track) -> bool:
+        for source in sources.get(track.file_hash, ()):
+            try:
+                if filecmp.cmp(source, track.path, shallow=False):
+                    return True
+            except OSError:
+                # A missing or unreadable file is not evidence of a duplicate.
+                continue
+        return False
+
+    return [track for track in tracks if track.id not in disliked and not is_copy(track)]
 
 
 def library_issues(store: TonepathStore) -> dict[str, object]:

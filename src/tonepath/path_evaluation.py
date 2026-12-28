@@ -19,7 +19,7 @@ from tonepath.display import canonical_track_key, display_label, format_length, 
 from tonepath.evaluation import (
     annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, profile_reasons, request_intent_payload,
 )
-from tonepath.library import library_scope
+from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track
 from tonepath.planner import plan_session
 from tonepath.selector import TIMING_SCORE_WINDOW, empty_path_guidance, score_track, select_path
@@ -158,7 +158,7 @@ def _eligible_tracks(store: TonepathStore, preferences: PreferenceSnapshot, plan
     """Mirror the initial playback pool before phase picks and duplicate removal."""
 
     tracks, _ = library_scope(store, effective_metadata=True)
-    tracks = [t for t in tracks if t.id is not None and preferences.reactions.get(t.id) != "disliked"]
+    tracks = [t for t in without_disliked_tracks(tracks, preferences) if t.id is not None]
     if plan.request.time_mode != "default":
         measured = [t for t in tracks if t.duration and isfinite(t.duration) and t.duration > 0]
         return measured or tracks

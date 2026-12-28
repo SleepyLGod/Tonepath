@@ -16,7 +16,7 @@ from tonepath.analysis import (
 )
 from tonepath.db import TonepathStore
 from tonepath.display import canonical_track_key
-from tonepath.library import library_scope
+from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import (
     CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
     SessionPlan, SessionPhase, Track, TrackFeatures,
@@ -85,8 +85,8 @@ def select_path(
     used_ids: set[int] = set(excluded_track_ids or set())
     used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
     tracks = [
-        track for track in tracks
-        if track.id is not None and track.id not in used_ids and preferences.reactions.get(track.id) != "disliked"
+        track for track in without_disliked_tracks(tracks, preferences)
+        if track.id is not None and track.id not in used_ids
         and canonical_track_key(track) not in used_keys
     ]
     timed = limit_per_phase is None and plan.request.time_mode != "default"
@@ -306,10 +306,9 @@ def empty_path_guidance(store: TonepathStore) -> str:
     """Explain how to recover when selection produced no candidates."""
 
     tracks, _ = library_scope(store)
-    disliked_ids = {int(row["track_id"]) for row in store.list_track_reactions("disliked")}
-    if tracks and all(track.id in disliked_ids for track in tracks):
+    if tracks and not without_disliked_tracks(tracks, store.preference_snapshot()):
         return (
-            "All scanned tracks are Disliked. Review them with `tonepath feedback reactions "
+            "All scanned tracks are Disliked or exact copies of Disliked tracks. Review them with `tonepath feedback reactions "
             "--state disliked`, then restore one with `tonepath feedback clear TRACK_ID`."
         )
     return "No tracks in the current library. Check `tonepath setup`, then run `tonepath prepare`."
