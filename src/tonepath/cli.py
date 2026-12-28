@@ -712,7 +712,7 @@ def history_show_command(
     store = TonepathStore()
     try:
         try:
-            record = load_history(store, session_id)
+            record = load_history(store, session_id, verify=True)
         except RuntimeError as exc:
             raise typer.BadParameter(str(exc)) from exc
         console.print(f"Session: {record.session.id}")
@@ -745,7 +745,7 @@ def history_show_command(
                 escape(item.phase_label),
                 escape(label),
                 escape(item.confidence),
-                "available" if item.path.exists() else "missing",
+                item.status,
             )
         console.print(table)
     finally:
@@ -806,7 +806,9 @@ def history_replay_command(
         except RuntimeError as exc:
             raise typer.BadParameter(str(exc)) from exc
         for item in replay.omitted:
-            console.print(f"Omitted missing track: {escape(str(item.path))}")
+            console.print(f"Omitted {item.status} track: {escape(str(item.path))}")
+        if replay.unverified:
+            console.print("Recording unverified: some files were matched by path only.")
         console.print(path_timing(replay.plan, replay.candidates))
         render_plan(list(replay.candidates))
         paths = [candidate.track.path for candidate in replay.candidates]
@@ -2074,7 +2076,14 @@ def resolve_reaction_track_id(store: TonepathStore, track_id: int | None) -> int
             raise typer.BadParameter(f"Unknown track id: {track_id}")
         return track_id
     try:
-        return PlaybackController(store).live_track_id()
+        player = PlaybackController(store)
+        play_id = player.current_play_id()
+        live_id = player.live_track_id()
+        session_id = store.playing_session_id(play_id) if play_id is not None else None
+        session = store.history_session_row(session_id) if session_id is not None else None
+        if session and session["queue_count"] and saved_selection(store, session_id, live_id) is None:
+            raise typer.BadParameter("Playing file no longer matches the saved path. Run the Request again.")
+        return live_id
     except PlaybackControlError as exc:
         raise typer.BadParameter(f"{exc} Or pass a track id.") from exc
 

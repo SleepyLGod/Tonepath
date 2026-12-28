@@ -11,8 +11,10 @@ from tonepath.history import list_history, prepare_replay
 from tonepath.models import CandidateScore, SessionPlan, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
 from tonepath.planner import plan_session
+from tonepath.scanner import fingerprint, read_track
 from tonepath.tui import TonepathApp
 from tonepath.tui_history import HistoryScreen, ReplaySessionRunner, history_replay_status
+from tests.test_analysis import write_wave
 
 
 class FakeProcess:
@@ -75,7 +77,7 @@ class ReplaySessionRunnerTest(unittest.TestCase):
             Track(
                 id=None,
                 path=path,
-                file_hash=path.name,
+                file_hash=fingerprint(path),
                 mtime=1.0,
                 title=path.stem,
                 artist="artist",
@@ -538,7 +540,7 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                         self.assertNotEqual(app.runner.session_id, source_session_id)
                         self.assertEqual(
                             [candidate.track.path.name for candidate in app.runner.queue],
-                            ["history-first.mp3", "history-second.mp3"],
+                            ["history-first.wav", "history-second.wav"],
                         )
                         self.assertEqual(app.playback_status, "Ready")
                         self.assertIsNone(app.intent_note)
@@ -646,6 +648,26 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sessions_after, sessions_before + 1)
                     await pilot.press("ctrl+q")
 
+    async def test_history_marks_changed_recording_and_only_loads_the_remaining_track(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}))
+        session_id = self.seed_history(tmp)
+        path = Path(tmp) / "history-first.wav"
+        write_wave(path, amplitude=100)
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        store.upsert_track(read_track(path))
+        app = TonepathApp()
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+l")
+            self.assertEqual(app.screen.replay_statuses[session_id], "Partial")
+            with patch.object(app, "log_event", wraps=app.log_event) as log:
+                await pilot.press("enter")
+                await pilot.pause()
+            self.assertEqual([item.track.path.name for item in app.runner.queue], ["history-second.wav"])
+            self.assertIn("partial", log.call_args.args[0])
+            self.assertEqual(app.playback_status, "Ready")
+
     async def test_history_load_omits_missing_files_and_reports_them(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -734,8 +756,8 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
         store = TonepathStore()
         self.configure_music_dir(tmp)
         track_ids = [
-            self.add_ready_track(store, Path(tmp) / "history-first.mp3"),
-            self.add_ready_track(store, Path(tmp) / "history-second.mp3"),
+            self.add_ready_track(store, Path(tmp) / "history-first.wav"),
+            self.add_ready_track(store, Path(tmp) / "history-second.wav"),
             self.add_ready_track(store, Path(tmp) / "current.mp3"),
         ]
         plan = plan_session("saved focus path for 30 minutes")
@@ -773,7 +795,11 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def add_ready_track(store: TonepathStore, path: Path) -> int:
-        track_id = ReplaySessionRunnerTest.add_track(store, path)
+        if path.suffix == ".wav":
+            write_wave(path, amplitude=9000)
+            track_id = store.upsert_track(read_track(path))
+        else:
+            track_id = ReplaySessionRunnerTest.add_track(store, path)
         store.upsert_features(
             TrackFeatures(
                 track_id=track_id,

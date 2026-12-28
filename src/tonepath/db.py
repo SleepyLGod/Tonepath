@@ -19,19 +19,34 @@ from tonepath.display import (
     metadata_override_values,
 )
 from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot, ProfileRule, SessionPhase, SessionPlan, Track, TrackFeatures, TrackReaction
+from tonepath.scanner import snapshot_fingerprint
 
 
 TRACK_REACTIONS_MIGRATION_KEY = "track_reactions_v1_migrated"
 PREFERENCE_GENERATION_KEY = "personalization_reset_generation"
 
 
-SCHEMA = """
+PLAYS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS plays (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER,
+  track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+  phase_id INTEGER,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ended_at TEXT,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  position_sec REAL
+);
+"""
+
+SCHEMA = f"""
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS tracks (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
   file_hash TEXT NOT NULL,
+  audio_hash TEXT,
   mtime REAL NOT NULL,
   title TEXT,
   artist TEXT,
@@ -84,6 +99,7 @@ CREATE TABLE IF NOT EXISTS session_queue_items (
   position INTEGER NOT NULL,
   track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
   track_path TEXT NOT NULL,
+  audio_hash TEXT,
   title TEXT,
   artist TEXT,
   phase_label TEXT NOT NULL,
@@ -99,16 +115,7 @@ CREATE TABLE IF NOT EXISTS session_bookmarks (
   saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS plays (
-  id INTEGER PRIMARY KEY,
-  session_id INTEGER,
-  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-  phase_id INTEGER,
-  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  ended_at TEXT,
-  skipped INTEGER NOT NULL DEFAULT 0,
-  position_sec REAL
-);
+{PLAYS_SCHEMA}
 
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY,
@@ -179,6 +186,18 @@ class TonepathStore:
         """Create required tables if they do not exist."""
 
         self.conn.executescript(SCHEMA)
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for table in ("tracks", "session_queue_items"):
+                if "audio_hash" not in {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN audio_hash TEXT")
+            # SQLite cannot drop NOT NULL in place on older installations.
+            columns = self.conn.execute("PRAGMA table_info(plays)").fetchall()
+            if any(row["name"] == "track_id" and row["notnull"] for row in columns):
+                self.conn.execute("ALTER TABLE plays RENAME TO legacy_plays")
+                self.conn.execute(PLAYS_SCHEMA)
+                self.conn.execute("INSERT INTO plays SELECT * FROM legacy_plays")
+                self.conn.execute("DROP TABLE legacy_plays")
         self.migrate_track_reactions()
         self.conn.commit()
 
@@ -211,28 +230,35 @@ class TonepathStore:
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             previous = self.conn.execute(
-                "SELECT id, file_hash FROM tracks WHERE path = ?", (str(track.path),)
+                "SELECT id, file_hash, audio_hash FROM tracks WHERE path = ?", (str(track.path),)
             ).fetchone()
-            if previous is not None and previous["file_hash"] != track.file_hash:
-                self.conn.execute("DELETE FROM track_features WHERE track_id = ?", (previous["id"],))
-                self.conn.execute(
-                    """
-                    DELETE FROM track_enrichment
-                    WHERE track_id = ? AND (tier = 'features' OR source = 'local-metadata')
-                    """,
-                    (previous["id"],),
-                )
+            if previous is not None:
+                key = (previous["id"],)
+                changed = previous["file_hash"] != track.file_hash
+                comparable = previous["audio_hash"] is not None and track.audio_hash is not None
+                replaced = previous["audio_hash"] != track.audio_hash if comparable else changed
+                if replaced:
+                    self.conn.execute("DELETE FROM track_features WHERE track_id = ?", key)
+                    self.conn.execute("DELETE FROM track_enrichment WHERE track_id = ? AND tier = 'features'", key)
+                    self.conn.execute("DELETE FROM track_reactions WHERE track_id = ?", key)
+                    self.conn.execute("UPDATE plays SET track_id = NULL WHERE track_id = ?", key)
+                    self.conn.execute("UPDATE feedback SET track_id = NULL WHERE track_id = ?", key)
+                    self.conn.execute("UPDATE session_queue_items SET track_id = NULL WHERE track_id = ?", key)
+                if replaced or changed:
+                    self.conn.execute("DELETE FROM track_enrichment WHERE track_id = ? AND source = 'local-metadata'", key)
             return self._write_track(track)
 
     def _write_track(self, track: Track) -> int:
         self.conn.execute(
             """
             INSERT INTO tracks (
-              path, file_hash, mtime, title, artist, album, genre, duration, format
+              path, file_hash, audio_hash, mtime, title, artist, album, genre, duration, format
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(path) DO UPDATE SET
               file_hash=excluded.file_hash,
+              audio_hash=CASE WHEN excluded.file_hash = tracks.file_hash
+                THEN COALESCE(excluded.audio_hash, tracks.audio_hash) ELSE excluded.audio_hash END,
               mtime=excluded.mtime,
               title=excluded.title,
               artist=excluded.artist,
@@ -245,6 +271,7 @@ class TonepathStore:
             (
                 str(track.path),
                 track.file_hash,
+                track.audio_hash,
                 track.mtime,
                 track.title,
                 track.artist,
@@ -292,6 +319,8 @@ class TonepathStore:
                 continue
             if resolved_path in present:
                 continue
+            # Unlike the queue and plays, feedback has no foreign key. IDs may be reused.
+            self.conn.execute("UPDATE feedback SET track_id = NULL WHERE track_id = ?", (track.id,))
             self.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
             deleted += 1
         self.conn.commit()
@@ -423,6 +452,7 @@ class TonepathStore:
                 position,
                 candidate.track.id,
                 str(candidate.track.path),
+                snapshot_fingerprint(candidate.track),
                 candidate.track.title,
                 candidate.track.artist,
                 candidate.phase.label,
@@ -440,10 +470,10 @@ class TonepathStore:
             self.conn.executemany(
                 """
                 INSERT INTO session_queue_items (
-                  session_id, position, track_id, track_path, title, artist,
+                  session_id, position, track_id, track_path, audio_hash, title, artist,
                   phase_label, score, confidence, reasons_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -453,8 +483,7 @@ class TonepathStore:
 
         rows = self.conn.execute(
             """
-            SELECT position, track_id, track_path, title, artist, phase_label,
-                   score, confidence, reasons_json
+            SELECT *
             FROM session_queue_items
             WHERE session_id = ?
             ORDER BY position
@@ -466,6 +495,7 @@ class TonepathStore:
                 "position": int(row["position"]),
                 "track_id": int(row["track_id"]) if row["track_id"] is not None else None,
                 "track_path": str(row["track_path"]),
+                "audio_hash": row["audio_hash"] if "audio_hash" in row.keys() else None,
                 "title": row["title"],
                 "artist": row["artist"],
                 "phase_label": str(row["phase_label"]),
@@ -1065,6 +1095,7 @@ def track_from_row(row: sqlite3.Row) -> Track:
         id=int(row["id"]),
         path=Path(row["path"]),
         file_hash=row["file_hash"],
+        audio_hash=row["audio_hash"] if "audio_hash" in row.keys() else None,
         mtime=float(row["mtime"]),
         title=row["title"],
         artist=row["artist"],

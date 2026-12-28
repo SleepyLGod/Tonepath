@@ -32,6 +32,7 @@ class HistoryLoadResult:
     source_session_id: int
     runner: ReplaySessionRunner
     omitted: tuple[HistoryQueueItem, ...]
+    unverified: bool
 
 
 @dataclass(frozen=True)
@@ -226,6 +227,7 @@ class HistoryScreen(Screen[HistoryLoadResult | HistoryRerunRequest | None]):
                 source_session_id=replay.source_session_id,
                 runner=runner,
                 omitted=replay.omitted,
+                unverified=replay.unverified,
             )
         )
 
@@ -273,7 +275,7 @@ class HistoryScreen(Screen[HistoryLoadResult | HistoryRerunRequest | None]):
         except RuntimeError as exc:
             details.update(Text(str(exc), style="bold red"))
             return
-        details.update(_history_details(self.store, record, self.status_message))
+        details.update(_history_details(record, self.status_message))
 
 
 def history_replay_status(store: TonepathStore, session: HistorySession) -> str:
@@ -282,7 +284,13 @@ def history_replay_status(store: TonepathStore, session: HistorySession) -> str:
     if session.queue_count == 0:
         return "Legacy"
     record = load_history(store, session.id)
-    available = sum(_queue_item_available(store, item) for item in record.queue)
+    return _replay_status(record)
+
+
+def _replay_status(record: HistoryRecord) -> str:
+    if not record.queue:
+        return "Legacy"
+    available = sum(item.playable for item in record.queue)
     if available == 0:
         return "Unavailable"
     if available < len(record.queue):
@@ -290,7 +298,7 @@ def history_replay_status(store: TonepathStore, session: HistorySession) -> str:
     return "Ready"
 
 
-def _history_details(store: TonepathStore, record: HistoryRecord, status_message: str) -> Text:
+def _history_details(record: HistoryRecord, status_message: str) -> Text:
     """Build a readable history detail panel without mutating local state."""
 
     text = Text()
@@ -307,16 +315,15 @@ def _history_details(store: TonepathStore, record: HistoryRecord, status_message
     if not record.queue:
         text.append("No queue snapshot was recorded for this session.\n", style="yellow")
     for item in record.queue:
-        available = _queue_item_available(store, item)
-        marker = "✓" if available else "!"
+        marker = "✓" if item.status == "available" else f"! {item.status}"
         title_text = item.title or item.path.name
         artist = item.artist or "Unknown artist"
-        style = "dim" if available else "yellow"
+        style = "dim" if item.playable else "yellow"
         text.append(
             f"{marker} {item.position + 1}. {item.phase_label} · {title_text} - {artist}\n",
             style=style,
         )
-    replay_status = history_replay_status(store, session)
+    replay_status = _replay_status(record)
     text.append("\nReplay status\n", style="bold")
     if replay_status == "Legacy":
         text.append("Legacy · Exact replay unavailable.\n", style="bold yellow")
@@ -332,9 +339,11 @@ def _history_details(store: TonepathStore, record: HistoryRecord, status_message
         text.append("Unavailable · No saved files remain playable.\n", style="bold yellow")
         text.append("Press Enter to run this Request again as a new path.", style="bold")
     elif replay_status == "Partial":
-        missing = sum(not _queue_item_available(store, item) for item in record.queue)
-        text.append(f"Partial · Ready with {missing} missing file(s) omitted.\n", style="yellow")
+        missing = sum(not item.playable for item in record.queue)
+        text.append(f"Partial · {missing} missing or changed file(s) omitted.\n", style="yellow")
         text.append("Enter loads the saved queue; r runs a new selection.", style="dim")
+    elif any(item.status == "unverified" for item in record.queue):
+        text.append("Recording unverified. Enter loads the files at their saved paths.", style="yellow")
     else:
         text.append("Ready for exact replay. Enter loads it without autoplay.\n", style="green")
         text.append("Press r to run the Request again with the current selector.", style="dim")
@@ -342,15 +351,6 @@ def _history_details(store: TonepathStore, record: HistoryRecord, status_message
         text.append("\nStatus\n", style="bold yellow")
         text.append(status_message, style="yellow")
     return text
-
-
-def _queue_item_available(store: TonepathStore, item: HistoryQueueItem) -> bool:
-    """Return whether a history item resolves to a current or snapshot file."""
-
-    current = store.get_track(item.track_id) if item.track_id is not None else None
-    if current is not None and current.path.expanduser().exists():
-        return True
-    return item.path.expanduser().exists()
 
 
 def _replay_status_text(status: str) -> Text:

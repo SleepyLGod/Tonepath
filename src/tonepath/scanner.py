@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
+import wave
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,7 @@ def read_track(path: Path) -> Track:
         genre=tags.get("genre"),
         duration=tags.get("duration"),
         format=path.suffix.lower().lstrip("."),
+        audio_hash=audio_fingerprint(path),
     )
 
 
@@ -93,4 +97,86 @@ def fingerprint(path: Path) -> str:
             handle.seek(max(stat.st_size - 1024 * 1024, 0))
             digest.update(handle.read(1024 * 1024))
     return digest.hexdigest()
+
+
+def audio_fingerprint(path: Path) -> str | None:
+    """Identify the audio stream, ignoring container tags and artwork."""
+
+    try:
+        stat = path.stat()
+        return _audio_digest(path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+    except OSError:
+        return None
+
+
+def snapshot_fingerprint(track: Track) -> str | None:
+    """Anchor new queues from pre-upgrade indexes only if the indexed file still matches."""
+
+    if track.audio_hash:
+        return track.audio_hash
+    try:
+        if track.file_hash == fingerprint(track.path):
+            return audio_fingerprint(track.path)
+    except OSError:
+        return None
+    return None
+
+
+@lru_cache(maxsize=2048)
+def _audio_digest(path: Path, size: int, mtime_ns: int, ctime_ns: int, inode: int) -> str | None:
+    # Cache by file revision, not path: a rescan may replace a same-size file and preserve mtime.
+    from mutagen import MutagenError
+    from mutagen.mp3 import MP3
+
+    suffix = path.suffix.lower()
+    digest = hashlib.sha256()
+    try:
+        if suffix == ".wav":
+            with wave.open(str(path), "rb") as audio:
+                digest.update(str(audio.getparams()[:3]).encode())
+                while frames := audio.readframes(65536):
+                    digest.update(frames)
+            return digest.hexdigest()
+        if suffix == ".mp3":
+            start = MP3(path).info.frame_offset
+            with path.open("rb") as stream:
+                # MPEG starts after ID3v2; an optional ID3v1 tag occupies the last 128 bytes.
+                if size >= 128:
+                    stream.seek(-128, 2)
+                    if stream.read(3) == b"TAG":
+                        size -= 128
+                stream.seek(start)
+                while stream.tell() < size:
+                    block = stream.read(min(size - stream.tell(), 1024 * 1024))
+                    if not block:
+                        return None
+                    digest.update(block)
+            return digest.hexdigest()
+        if suffix == ".flac":
+            with path.open("rb") as stream:
+                if stream.read(4) == b"fLaC":
+                    # FLAC metadata blocks have a last-block bit and a 24-bit payload length.
+                    while True:
+                        header = stream.read(4)
+                        if len(header) != 4:
+                            return None
+                        stream.seek(int.from_bytes(header[1:], "big"), 1)
+                        if header[0] & 0x80:
+                            break
+                    if stream.tell() >= size:
+                        return None
+                    return hashlib.file_digest(stream, "sha256").hexdigest()
+    except (EOFError, MutagenError, wave.Error):
+        return None
+
+    # Other containers can be demuxed locally without decoding or re-encoding.
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-i", str(path),
+             "-map", "0:a:0", "-c", "copy", "-f", "hash", "-hash", "sha256", "-"],
+            capture_output=True, timeout=30, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.decode("ascii").strip().removeprefix("SHA256=") or None
 

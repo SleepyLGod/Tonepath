@@ -9,6 +9,7 @@ from pathlib import Path
 from tonepath.db import TonepathStore
 from tonepath.models import CandidateScore, SessionPhase, SessionPlan, Track
 from tonepath.planner import parse_request
+from tonepath.scanner import audio_fingerprint, fingerprint
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,14 @@ class HistoryQueueItem:
     score: float
     confidence: str
     reasons: tuple[str, ...]
+    audio_hash: str | None
+    status: str = "available"
+
+    @property
+    def playable(self) -> bool:
+        """Older snapshots can still use the original indexed file."""
+
+        return self.status in {"available", "unverified"}
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,7 @@ class ReplayPreparation:
     plan: SessionPlan
     candidates: tuple[CandidateScore, ...]
     omitted: tuple[HistoryQueueItem, ...]
+    unverified: bool
 
 
 def list_history(
@@ -96,14 +106,14 @@ def list_history(
     ]
 
 
-def load_history(store: TonepathStore, session_id: int) -> HistoryRecord:
+def load_history(store: TonepathStore, session_id: int, *, verify: bool = False) -> HistoryRecord:
     """Load one session with its queue, phases, and feedback."""
 
     session_row = store.history_session_row(session_id)
     if session_row is None:
         raise RuntimeError(f"Session {session_id} was not found.")
     phases = tuple(_session_phase(row) for row in store.session_phase_rows(session_id))
-    queue = tuple(_queue_item(row) for row in store.session_queue_items(session_id))
+    queue = tuple(_queue_item(store, row, verify=verify) for row in store.session_queue_items(session_id))
     feedback = tuple(_history_feedback(row) for row in store.session_feedback_rows(session_id))
     return HistoryRecord(
         session=_history_session(session_row),
@@ -119,9 +129,11 @@ def saved_selection(store: TonepathStore, session_id: int, track_id: int) -> Can
     track = store.get_track(track_id)
     if track is None:
         return None
-    queue = (_queue_item(row) for row in store.session_queue_items(session_id))
-    matches = [item for item in queue if item.track_id == track_id and item.path == track.path]
-    if len(matches) != 1:
+    matches = [
+        _queue_item(store, row, verify=True) for row in store.session_queue_items(session_id)
+        if row["track_id"] == track_id and Path(str(row["track_path"])) == track.path
+    ]
+    if len(matches) != 1 or not matches[0].playable:
         return None
     item = matches[0]
     phases = (_session_phase(row) for row in store.session_phase_rows(session_id))
@@ -135,7 +147,7 @@ def saved_selection(store: TonepathStore, session_id: int, track_id: int) -> Can
 def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
     """Resolve an exact saved queue against files that still exist."""
 
-    record = load_history(store, session_id)
+    record = load_history(store, session_id, verify=True)
     if not record.queue:
         raise RuntimeError(
             f"Session {session_id} does not have a saved queue snapshot. "
@@ -143,7 +155,7 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
         )
     candidates, omitted = _resolve_queue(store, record)
     if not candidates:
-        raise RuntimeError(f"No playable tracks remain for session {session_id}.")
+        raise RuntimeError(f"No playable tracks remain for session {session_id}. Files are missing or changed.")
     request = replace(
         parse_request(record.session.prompt),
         source_state=record.session.source_state,
@@ -156,6 +168,7 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
         plan=SessionPlan(request=request, phases=record.phases),
         candidates=tuple(candidates),
         omitted=tuple(omitted),
+        unverified=any(item.status == "unverified" for item in record.queue),
     )
 
 
@@ -178,7 +191,7 @@ def export_history_bundle(store: TonepathStore, session_id: int, output: Path) -
     else:
         output.mkdir(parents=True)
 
-    record = load_history(store, session_id)
+    record = load_history(store, session_id, verify=True)
     candidates, omitted = _resolve_queue(store, record)
     omitted_positions = {item.position for item in omitted}
     payload = {
@@ -234,15 +247,19 @@ def _resolve_queue(
             raise RuntimeError(
                 f"Session {record.session.id} queue references missing phase {item.phase_label!r}."
             )
+        if not item.playable:
+            omitted.append(item)
+            continue
         current = store.get_track(item.track_id) if item.track_id is not None else None
         snapshot_path = item.path.expanduser()
         if current is not None and current.path.expanduser().exists():
-            track = replace(current, title=item.title, artist=item.artist)
+            track = replace(current, title=item.title, artist=item.artist, audio_hash=item.audio_hash or current.audio_hash)
         elif snapshot_path.exists():
             track = Track(
                 id=current.id if current is not None else None,
                 path=snapshot_path,
                 file_hash=current.file_hash if current is not None else "",
+                audio_hash=item.audio_hash,
                 mtime=snapshot_path.stat().st_mtime,
                 title=item.title,
                 artist=item.artist,
@@ -295,12 +312,44 @@ def _session_phase(row: dict[str, object]) -> SessionPhase:
     )
 
 
-def _queue_item(row: dict[str, object]) -> HistoryQueueItem:
+def _queue_item(store: TonepathStore, row: dict[str, object], *, verify: bool) -> HistoryQueueItem:
     reasons = row["reasons"]
+    track_id = int(row["track_id"]) if row["track_id"] is not None else None
+    path = Path(str(row["track_path"]))
+    expected = str(row["audio_hash"]) if row["audio_hash"] else None
+    current = store.get_track(track_id) if track_id is not None else None
+    if track_id is None and expected:
+        restored_id = store.track_id_for_path(str(path))
+        if restored_id is not None:
+            current = store.get_track(restored_id)
+            if current and current.audio_hash == expected:
+                track_id = restored_id
+    source = current.path if current and current.path.is_file() else path.expanduser()
+    if not source.is_file():
+        status = "missing"
+    elif expected is None:
+        status = "unverified" if current else "changed"
+        if verify and current:
+            try:
+                if current.audio_hash:
+                    if audio_fingerprint(source) != current.audio_hash:
+                        status = "changed"
+                elif fingerprint(source) != current.file_hash:
+                    status = "changed"
+            except OSError:
+                status = "missing"
+    else:
+        # Browsing the entire history shouldn't read every song. Verify on replay/export.
+        actual = current.audio_hash if current and not verify else None
+        if not actual:
+            actual = audio_fingerprint(source)
+        status = "available" if actual == expected else "changed"
     return HistoryQueueItem(
         position=int(row["position"]),
-        track_id=int(row["track_id"]) if row["track_id"] is not None else None,
-        path=Path(str(row["track_path"])),
+        track_id=track_id,
+        path=path,
+        audio_hash=expected,
+        status=status,
         title=str(row["title"]) if row["title"] is not None else None,
         artist=str(row["artist"]) if row["artist"] is not None else None,
         phase_label=str(row["phase_label"]),
@@ -323,6 +372,7 @@ def _history_feedback(row: dict[str, object]) -> HistoryFeedback:
 def _queue_item_payload(item: HistoryQueueItem) -> dict[str, object]:
     return {
         "position": item.position,
+        "status": item.status,
         "track_id": item.track_id,
         "path": str(item.path),
         "title": item.title,

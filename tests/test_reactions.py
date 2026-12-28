@@ -294,12 +294,12 @@ def add_track(
     artist: str | None = "Artist",
 ) -> int:
     path = Path(tmp) / name
-    path.write_bytes(b"audio")
+    path.write_bytes(name.encode())
     return store.upsert_track(
         Track(
             id=None,
             path=path,
-            file_hash=name,
+            file_hash=fingerprint(path),
             mtime=1.0,
             title=title or name,
             artist=artist,

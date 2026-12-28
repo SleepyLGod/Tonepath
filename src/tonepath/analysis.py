@@ -29,7 +29,7 @@ from tonepath.model_runtime import (
     run_essentia_tf_tags,
 )
 from tonepath.models import EnrichmentRecord, Track, TrackFeatures
-from tonepath.scanner import fingerprint, read_track
+from tonepath.scanner import audio_fingerprint, fingerprint, read_track
 
 
 FEATURE_SOURCE = "basic-local-analysis"
@@ -253,7 +253,9 @@ def track_file_changed(track: Track) -> bool:
     if abs(stat.st_mtime - track.mtime) > 0.0001:
         return True
     try:
-        return fingerprint(track.path) != track.file_hash
+        return fingerprint(track.path) != track.file_hash or (
+            track.audio_hash is not None and audio_fingerprint(track.path) != track.audio_hash
+        )
     except OSError:
         return True
 

@@ -69,7 +69,7 @@ class PreparationServiceTest(unittest.TestCase):
                 self.assertEqual(store.get_features(tracks["stable"]).loudness, -15)
                 self.assertEqual(store.list_enrichment(tracks["stable"])[0].value, "C")
 
-    def test_rescan_invalidates_old_evidence_before_analysis_but_keeps_user_choices(self) -> None:
+    def test_rescan_invalidates_old_evidence_and_reaction_but_keeps_local_display_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, closing(TonepathStore(Path(tmp) / "test.db")) as store:
             root = Path(tmp)
             path = root / "song.mp3"
@@ -86,7 +86,7 @@ class PreparationServiceTest(unittest.TestCase):
             self.assertIsNone(store.get_features(track_id))
             self.assertEqual([item.field for item in store.list_enrichment(track_id)], [METADATA_TITLE_FIELD])
             self.assertEqual(store.get_track(track_id, effective_metadata=True).title, "My title")
-            self.assertEqual(store.get_track_reaction(track_id), "liked")
+            self.assertIsNone(store.get_track_reaction(track_id))
 
     def test_resolve_prepare_mode_rejects_conflicting_flags(self) -> None:
         with self.assertRaisesRegex(ValueError, "cannot be used together"):

@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from tonepath.models import Track
 from tonepath.planner import plan_session
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY
+from tonepath.scanner import fingerprint
 from tonepath.session import SessionRunner
 from tests.test_reactions import add_track
 
@@ -72,6 +74,13 @@ class CurrentPlaybackTest(unittest.TestCase):
             self.assertIn("No active", result.output)
         self.assertEqual(self.store.profile_summary()["feedback"], 0)
         self.assertIsNone(self.store.get_track_reaction(self.first.track.id))
+
+    def test_live_reaction_cannot_follow_replaced_path_to_another_recording(self) -> None:
+        self.store.upsert_track(replace(self.second.track, file_hash="replacement"))
+        result = self.cli.invoke(app, ["feedback", "like"])
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("no longer matches", result.output)
+        self.assertIsNone(self.store.get_track_reaction(self.second.track.id))
 
     def test_preview_ended_play_and_missing_snapshot_cannot_borrow_an_explanation(self) -> None:
         preview = self.store.start_play(None, self.second.track.id)
@@ -223,7 +232,7 @@ class CliPlaybackTest(unittest.TestCase):
             Track(
                 id=None,
                 path=path,
-                file_hash="hash",
+                file_hash=fingerprint(path),
                 mtime=1.0,
                 title="song",
                 artist="artist",

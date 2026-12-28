@@ -19,6 +19,7 @@ from tonepath.models import (
     TrackReaction,
 )
 from tonepath.planner import plan_session
+from tonepath.scanner import audio_fingerprint
 from tonepath.selector import select_path
 
 
@@ -119,6 +120,22 @@ class SessionRunner:
             return "No current track. Run `tonepath scan` first."
         return explain_candidate(self.store, candidate)
 
+    def _check_recording(self, candidate: CandidateScore) -> None:
+        track = candidate.track
+        if track.id is None:
+            return
+        indexed = self.store.get_track(track.id)
+        if track.audio_hash:
+            matches = (
+                indexed is not None
+                and indexed.audio_hash in (None, track.audio_hash)
+                and audio_fingerprint(track.path) == track.audio_hash
+            )
+        else:
+            matches = indexed is not None and indexed.file_hash == track.file_hash
+        if not matches:
+            raise RuntimeError("Recording changed. Run the Request again before giving feedback.")
+
     def apply_feedback(self, feedback_type: FeedbackType) -> str:
         """Record feedback and update subsequent recommendations."""
 
@@ -128,6 +145,7 @@ class SessionRunner:
         candidate = self.current()
         if candidate is None:
             raise RuntimeError("No current track to adjust.")
+        self._check_recording(candidate)
         if not self.store.history_enabled:
             self.session_id = None
 
@@ -160,6 +178,7 @@ class SessionRunner:
         candidate = self.current()
         if candidate is None or candidate.track.id is None:
             raise RuntimeError("No current track to react to.")
+        self._check_recording(candidate)
         current = self.store.get_track_reaction(candidate.track.id)
         if current == reaction:
             self.store.clear_track_reaction(candidate.track.id)

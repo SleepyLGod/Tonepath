@@ -1162,10 +1162,13 @@ class TonepathApp(App[None]):
         self.set_focus(self.query_one("#queue", DataTable))
         for item in result.omitted:
             label = item.title or item.path.name
-            self.log_event(f"History omitted missing file: {label}")
-        self.log_event(
-            f"Loaded exact history path from session {result.source_session_id}. Press Space to play."
-        )
+            self.log_event(f"History omitted {item.status} file: {label}")
+        if result.omitted:
+            self.log_event(f"Loaded partial path; skipped {len(result.omitted)} missing or changed. Press Space to play.")
+        elif result.unverified:
+            self.log_event("Loaded saved path by filename; recordings unverified. Press Space to play.")
+        else:
+            self.log_event(f"Loaded exact history path from session {result.source_session_id}. Press Space to play.")
         self.refresh_session_view()
 
     def action_save_memory(self) -> None:

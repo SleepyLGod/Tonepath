@@ -31,6 +31,7 @@ class Track:
     genre: str | None
     duration: float | None
     format: str | None
+    audio_hash: str | None = None
 
 
 @dataclass(frozen=True)

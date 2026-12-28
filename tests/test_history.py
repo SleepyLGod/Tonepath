@@ -15,9 +15,14 @@ from tonepath.history import (
     list_history,
     load_history,
     prepare_replay,
+    saved_selection,
 )
-from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track
+from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
+from tonepath.scanner import fingerprint, read_track
+from tonepath.session import SessionRunner
+from tonepath.tui_history import history_replay_status
+from tests.test_analysis import write_wave
 
 
 class FakeProcess:
@@ -170,7 +175,7 @@ class HistoryPersistenceTest(unittest.TestCase):
             Track(
                 id=None,
                 path=path,
-                file_hash=name,
+                file_hash=fingerprint(path),
                 mtime=1.0,
                 title=title or name,
                 artist=artist or "artist",
@@ -387,6 +392,114 @@ class HistoryDomainTest(unittest.TestCase):
             )
         store.replace_session_queue(session_id, candidates)
         return session_id
+
+
+class RecordingHistoryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.store = TonepathStore(self.root / "tonepath.db")
+        self.addCleanup(self.store.close)
+        self.path = self.root / "original.wav"
+        write_wave(self.path, amplitude=9000)
+        self.track_id = self.store.upsert_track(read_track(self.path))
+        self.store.set_track_reaction(self.track_id, "disliked")
+        self.store.upsert_features(TrackFeatures(self.track_id, energy=0.3))
+        self.session_id = HistoryDomainTest.save_queue(self.store, [self.track_id])
+        self.store.record_feedback("skip", session_id=self.session_id, track_id=self.track_id)
+        self.session = load_history(self.store, self.session_id).session
+
+    def test_retag_preserves_reaction_analysis_and_replay(self) -> None:
+        from mutagen.id3 import TIT2
+        from mutagen.wave import WAVE
+
+        audio = WAVE(self.path)
+        audio.add_tags()
+        audio.tags.add(TIT2(encoding=3, text="Corrected"))
+        audio.save()
+        self.assertEqual(self.store.upsert_track(read_track(self.path)), self.track_id)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "disliked")
+        self.assertEqual(self.store.get_features(self.track_id).energy, 0.3)
+        self.assertEqual(history_replay_status(self.store, self.session), "Ready")
+        self.assertEqual(prepare_replay(self.store, self.session_id).candidates[0].track.title, "original")
+
+    def test_replacement_cannot_inherit_feedback_or_replay_as_old_recording(self) -> None:
+        loaded = SessionRunner(self.store, "focus", initial_queue=prepare_replay(self.store, self.session_id).candidates)
+        before = self.path.stat()
+        write_wave(self.path, amplitude=200)
+        os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaisesRegex(RuntimeError, "No playable tracks remain"):
+            prepare_replay(self.store, self.session_id)
+        self.store.upsert_track(read_track(self.path))
+        self.assertIsNone(self.store.get_track_reaction(self.track_id))
+        with self.assertRaisesRegex(RuntimeError, "Recording changed"):
+            loaded.toggle_track_reaction("liked")
+        with self.assertRaisesRegex(RuntimeError, "Recording changed"):
+            loaded.apply_feedback("skip")
+        self.assertIsNone(self.store.get_features(self.track_id))
+        self.assertIsNone(saved_selection(self.store, self.session_id, self.track_id))
+        record = load_history(self.store, self.session_id)
+        self.assertEqual(record.queue[0].title, "original")
+        self.assertEqual(record.feedback[0].type, "skip")
+        self.assertIsNone(record.feedback[0].track_id)
+        self.assertEqual(history_replay_status(self.store, self.session), "Unavailable")
+        output = export_history_bundle(self.store, self.session_id, self.root / "bundle")
+        self.assertNotIn("original.wav", (output / "playlist.m3u8").read_text())
+        self.assertFalse(json.loads((output / "session.json").read_text())["queue"][0]["available"])
+        self.store.set_track_reaction(self.track_id, "liked")
+        self.store.upsert_track(read_track(self.path))
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
+    def test_upgrade_preserves_legacy_queue_without_guessing_original_audio(self) -> None:
+        self.store.conn.executescript("""
+            DROP TABLE plays;
+            CREATE TABLE plays (
+              id INTEGER PRIMARY KEY, session_id INTEGER,
+              track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+              phase_id INTEGER, started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              ended_at TEXT, skipped INTEGER NOT NULL DEFAULT 0, position_sec REAL
+            );
+        """)
+        play_id = self.store.start_play(self.session_id, self.track_id)
+        self.store.end_play(play_id, skipped=True)
+        original = self.store.conn.execute("SELECT * FROM plays").fetchone()
+        self.store.conn.execute("ALTER TABLE tracks DROP COLUMN audio_hash")
+        self.store.conn.execute("ALTER TABLE session_queue_items DROP COLUMN audio_hash")
+        self.store.conn.commit()
+        self.store.init_schema()
+        self.store.init_schema()
+        self.assertEqual(self.store.conn.execute("SELECT * FROM plays").fetchone(), original)
+        self.assertEqual(load_history(self.store, self.session_id).queue[0].status, "unverified")
+        self.assertEqual(len(prepare_replay(self.store, self.session_id).candidates), 1)
+        fresh = HistoryDomainTest.save_queue(self.store, [self.track_id])
+        self.assertEqual(load_history(self.store, fresh).queue[0].status, "available")
+        self.store.upsert_track(read_track(self.path))
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "disliked")
+        self.assertEqual(load_history(self.store, self.session_id).queue[0].status, "unverified")
+        self.assertTrue(prepare_replay(self.store, self.session_id).unverified)
+        self.assertFalse(prepare_replay(self.store, fresh).unverified)
+        write_wave(self.path, amplitude=200)
+        self.store.upsert_track(read_track(self.path))
+        play = self.store.conn.execute("SELECT * FROM plays").fetchone()
+        self.assertEqual(dict(play), {**dict(original), "track_id": None})
+        for session_id in (self.session_id, fresh):
+            with self.assertRaisesRegex(RuntimeError, "No playable tracks remain"):
+                prepare_replay(self.store, session_id)
+
+    def test_recreated_path_after_prune_must_match_original_recording(self) -> None:
+        self.store.start_play(self.session_id, self.track_id)
+        moved = self.path.rename(self.root / "moved.wav")
+        self.store.prune_missing_tracks_under(self.root, set())
+        record = load_history(self.store, self.session_id)
+        self.assertEqual(record.session.play_count, 1)
+        self.assertIsNone(record.feedback[0].track_id)
+        write_wave(self.path, amplitude=300)
+        with self.assertRaisesRegex(RuntimeError, "No playable tracks remain"):
+            prepare_replay(self.store, self.session_id)
+        self.path.rename(self.root / "other.wav")
+        moved.rename(self.path)
+        self.assertEqual(prepare_replay(self.store, self.session_id).candidates[0].track.path, self.path)
+        restored = self.store.upsert_track(read_track(self.path))
+        self.assertEqual(prepare_replay(self.store, self.session_id).candidates[0].track.id, restored)
 
 
 class HistoryCliTest(unittest.TestCase):

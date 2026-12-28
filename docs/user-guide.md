@@ -45,6 +45,8 @@ uv run tonepath setup --preset custom --llm-provider qwen --dry-run
 
 `tonepath prepare` scans configured music directories, prunes missing tracks, analyzes missing or changed features, and follows the configured model policy. The default `balanced` policy uses the workspace-local Essentia-TF runtime for vocalness/tagging when that runtime is ready. If the tagging runtime is missing, `prepare` prints the setup command and still leaves the local library usable.
 
+After upgrading, run `tonepath scan` before editing tags to establish an audio fingerprint. On subsequent scans, changing only tags or artwork keeps the recording's Like/Dislike and audio analysis. Replacing the recording at the same path clears its reaction and analysis and detaches old feedback. Re-encoding can count as a new recording. When audio fingerprints are unavailable, Tonepath falls back to the file fingerprint, so a tag edit may also reset the reaction.
+
 `tonepath status` is the readiness dashboard. It shows an overall state such as `Ready for TUI`, `Needs preparation`, `Review files`, or `Model setup available`, plus a concrete next action. If a local file cannot be analyzed, Tonepath lists it under `Missing analysis files`; replace or remove the file if you want full-confidence recommendations, or keep it and Tonepath will treat it as low evidence.
 
 If recommendations look confusing because of bad tags, inspect the library hygiene report:
@@ -224,7 +226,7 @@ uv run tonepath history replay 42
 uv run tonepath history replay 42 --background
 ```
 
-If a file has been removed, replay omits it and names the missing path. Replay stops with a clear error if no playable files remain. Sessions created before queue snapshots were introduced remain viewable, but cannot pretend to support exact replay; `history show` prints a copyable `tonepath listen` command for generating a new path from the original Request.
+Replay and playlist export skip missing or replaced recordings. The original titles remain visible in History. Replay stops if no playable files remain. Older queue entries without an audio fingerprint are marked `unverified`: the indexed file can still play, but Tonepath cannot confirm the original recording. Sessions without any queue snapshot remain viewable; `history show` prints a copyable `tonepath listen` command for generating a new path from the original Request.
 
 Export one session for local inspection or another local player:
 

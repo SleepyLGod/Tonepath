@@ -181,12 +181,16 @@ class CliEvalTest(unittest.TestCase):
                 self.assertEqual(before, after)
 
     def test_eval_bakeoff_rejects_unknown_engine(self) -> None:
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": home}))
         result = CliRunner().invoke(app, ["eval", "bakeoff", "--engine", "selector", "--engine", "bogus"])
 
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn("Unsupported bake-off engine", result.output)
 
     def test_eval_diagnose_json_outputs_root_causes(self) -> None:
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": home}))
         payload = {
             "summary": {
                 "scenario_count": 1,

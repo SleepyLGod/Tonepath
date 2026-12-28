@@ -301,6 +301,8 @@ class CliAnalyzeTest(unittest.TestCase):
                 self.assertIn("Analyzed 1 track(s); skipped 0 track(s).", result.output)
 
     def test_analyze_keyboard_interrupt_reports_resume_hint(self) -> None:
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": home}))
         with patch("tonepath.cli.analyze_library", side_effect=KeyboardInterrupt()):
             result = CliRunner().invoke(app, ["analyze", "--features", "vocalness"])
 
