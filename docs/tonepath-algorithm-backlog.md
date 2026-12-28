@@ -52,6 +52,14 @@ The two next-song reversals above came from timing, not a better match to the ad
 
 On the same 99 tracks, only two of the 45 G1 reports changed from G2.1. After asking for more energy, both next songs stayed at 0.636 instead of dropping to 0.504 or 0.611. The ten-minute path went from 9:21 to 9:58; the twenty-minute path went from 19:59 to 20:04. No new conflicts appeared. Mean remaining energy still went the opposite way in two quieter and two more-energy cases. Check the actual substitutions and queue lengths before treating an average as a listening failure.
 
+## G3: Recover time lost to shorter replacements
+
+Run the G1 suite above. Reusing the original number of songs per stage cut the 45-minute writing path to 34:49 after quieter feedback. Lifting all stage limits also moved an on-time arrival and reversed one more-energy result. Instead, keep the rebuilt order and consider extra whole songs only at the requested boundary. Reserve the landing track first for arrival requests. Keep a fixed score window relative to the rebuilt tail; don't relax it as songs are added.
+
+On the same 99 tracks, mean absolute error across 25 timed adjustments was 104.4s at G1, 93.4s at G2.2 and 41.4s at G3. Compared with G2.2, 7 errors shrank and 18 stayed the same. The writing path reached 43:12; the 30-minute focus arrival moved from 27:43 to 30:04. The initial queues, next songs and feedback direction counts were unchanged, with no new conflicts.
+
+This only addresses shortfalls. Eleven adjustments still had more error than before the user gave feedback. In particular, quieter feedback on the one-hour deep work path still yields 62:30; the more-energy path stays at 58:44. Do not trade away stage fit just to hit the clock.
+
 ## Open Questions
 
 - **Intro vs full-track feel:** some tracks start brightly but settle into a calmer overall mood. Current features are mostly whole-track summaries and do not model intro/body changes.

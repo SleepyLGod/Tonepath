@@ -465,6 +465,8 @@ For example, pressing `+` at bedtime won't lower that song's ranking on tomorrow
 
 The Path bar's `Target 30m` is the requested duration, not a promise that the selected songs total exactly 30 minutes. The Now panel shows the current song's real playback time.
 
+If shorter songs would leave you further from your time goal after `+`, `-` or `v`, Tonepath may add suitable whole songs. For “listen for 30 minutes” they go at the end. For “focus in 30 minutes” they go before the first focus song. A path can still finish early if the remaining songs are a poor fit.
+
 Inspect and manage profile learning:
 
 ```bash

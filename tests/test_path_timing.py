@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from tonepath import config
 from tonepath.cli import app
 from tonepath.db import TonepathStore
+from tonepath.display import measure_path
 from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
 from tonepath.models import TrackFeatures
@@ -252,6 +253,64 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(runner.queue), 7)
         self.assertEqual(sum(item.track.duration for item in runner.queue), 1200)
         self.assertEqual(len(self.store.session_queue_items(runner.session_id)), 7)
+
+    def test_shorter_replacements_can_restore_duration_or_arrival(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 7")
+            self.store.conn.execute("UPDATE track_features SET vocalness = CASE WHEN track_id > 7 THEN .1 ELSE .6 END")
+        for prompt, count in (("focus for 12 minutes", 11), ("focus in 12 minutes", 12)):
+            with self.subTest(prompt=prompt):
+                runner = SessionRunner(self.store, prompt)
+                current = runner.current()
+                self.assertEqual(current.track.duration, 120)
+                self.assertLess(len(runner.queue), count)
+                runner.apply_feedback("no-vocals")
+                self.assertEqual(runner.current(), current)
+                self.assertEqual(measure_path(runner.active_plan(), runner.queue).difference_sec, 0)
+                self.assertTrue(all(c.track.duration == 60 for c in runner.upcoming()))
+                self.assertEqual(len(runner.queue), count)
+                self.assertEqual(runner.queue[-1].phase.label, "focus")
+                replay = prepare_replay(self.store, runner.session_id)
+                self.assertEqual([c.track.id for c in replay.candidates], [c.track.id for c in runner.queue])
+                self.assertEqual(len({c.track.id for c in runner.queue}), count)
+
+    def test_recovery_does_not_fill_with_weak_or_conflicting_songs(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 7")
+            self.store.conn.execute("UPDATE track_features SET vocalness = CASE WHEN track_id > 7 THEN .1 ELSE .6 END")
+            self.store.conn.execute("UPDATE track_features SET bpm = 160 WHERE track_id = 16")
+            self.store.conn.execute("UPDATE track_features SET vocalness = .9 WHERE track_id = 17")
+            self.store.conn.execute("UPDATE track_features SET bpm = NULL, loudness = NULL WHERE track_id = 18")
+        runner = SessionRunner(self.store, "focus for 12 minutes")
+        runner.apply_feedback("no-vocals")
+        self.assertEqual({c.track.id for c in runner.upcoming()}, set(range(8, 16)))
+        self.assertEqual(measure_path(runner.active_plan(), runner.queue).difference_sec, -120)
+        before = list(runner.queue)
+        runner.apply_feedback("no-vocals")
+        self.assertEqual(runner.queue, before)
+
+    def test_optional_songs_must_support_energy_feedback(self) -> None:
+        for action, target, opposite in (("too-slow", .6, .39), ("too-loud", .35, .41)):
+            with self.subTest(action=action), self.store.conn:
+                self.store.conn.execute("UPDATE track_features SET energy = .4")
+                self.store.conn.execute("UPDATE tracks SET duration = 120")
+                runner = SessionRunner(self.store, "focus for 20 minutes")
+                runner.current_index = 5
+                self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 10")
+                self.store.conn.execute("UPDATE track_features SET energy = ? WHERE track_id > 10", (target,))
+                self.store.conn.execute("UPDATE track_features SET energy = ? WHERE track_id > 15", (opposite,))
+                runner.apply_feedback(action)
+                self.assertEqual([c.track.id for c in runner.upcoming()], [11, 12, 13, 14, 15])
+
+    def test_skip_and_fixed_counts_do_not_refill_shorter_songs(self) -> None:
+        for action, limit in (("skip", None), ("too-loud", 2)):
+            with self.subTest(action=action), self.store.conn:
+                self.store.conn.execute("UPDATE tracks SET duration = 120")
+                runner = SessionRunner(self.store, "focus for 16 minutes", limit_per_phase=limit)
+                before = len(runner.queue)
+                self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 1")
+                runner.apply_feedback(action)
+                self.assertEqual(len(runner.queue), before)
 
     def test_cli_short_library_and_unknown_duration(self) -> None:
         cli = CliRunner()

@@ -23,8 +23,11 @@ from tonepath.models import (
 )
 
 
+EnergyFeedback = tuple[FeedbackType, Sequence[CandidateScore]]
+
 QUIET_GENRES = ("ambient", "classical", "instrumental", "lofi", "lo-fi", "downtempo")
 TIMING_SCORE_WINDOW = 1.0
+LOW_VOCALNESS_LIMIT = 0.4
 # A Like can offset a small fit gap (e.g. 0.05 on one normalized feature).
 LIKE_BONUS = 0.05
 VOCAL_HEAVY_GENRES = ("pop", "rap", "hip-hop", "r&b")
@@ -71,7 +74,8 @@ def select_path(
     elapsed_sec: float = 0,
     remaining_slots: Mapping[str, int] | None = None,
     base_plan: SessionPlan | None = None,
-    energy_feedback: tuple[FeedbackType, CandidateScore] | None = None,
+    energy_feedback: EnergyFeedback | None = None,
+    previous_error_sec: int | None = None,
 ) -> list[CandidateScore]:
     """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
@@ -94,6 +98,7 @@ def select_path(
             timed = False
     remaining = {canonical_track_key(track) for track in tracks}
     transition: list[CandidateScore] = []
+    recovery = None
     for phase, original in zip(plan.phases, (base_plan or plan).phases, strict=True):
         last = phase.label == plan.phases[-1].label
         slots = len(remaining)
@@ -147,7 +152,8 @@ def select_path(
                         transition = options
                     break
                 if internal and not selected and choice > 0 and energy_feedback:
-                    choice = _feedback_handoff(store, options, choice, gap, *energy_feedback)
+                    action, upcoming = energy_feedback
+                    choice = _feedback_handoff(store, options, choice, gap, action, upcoming[0])
             else:
                 choice = 0
             candidate = options.pop(choice)
@@ -161,8 +167,62 @@ def select_path(
         if last and transition:
             bridged = _bridge_transition(selected, start, transition, time_left)
             if not bridged and len(selected) - start > slots:
-                selected.pop()
+                elapsed_sec -= selected.pop().track.duration or 0
+        if timed and previous_error_sec is not None and not landing and phase.end_sec == plan.request.duration_sec:
+            gap = phase.end_sec - elapsed_sec
+            if len(selected) > start and round(gap) > abs(previous_error_sec):
+                recovery = options, len(selected), gap
+    if recovery:
+        # Pick the landing song first so optional music can never displace it.
+        reserve, boundary, shortfall = recovery
+        available = [c for c in reserve if canonical_track_key(c.track) in remaining]
+        selected[boundary:boundary] = _recover_time(
+            store, available, shortfall, selected[boundary - 1], energy_feedback,
+        )
     return selected
+
+
+def _recover_time(
+    store: TonepathStore, options: list[CandidateScore], gap: float, tail: CandidateScore,
+    energy_feedback: EnergyFeedback | None,
+) -> list[CandidateScore]:
+    """Add whole songs only within one fixed fit window of the planned tail."""
+
+    # Don't extend the old range in the opposite direction. Unknowns aren't evidence.
+    floor, ceiling = -float("inf"), float("inf")
+    if energy_feedback:
+        action, upcoming = energy_feedback
+        previous = [_energy(store, c) for c in upcoming if c.phase.label == tail.phase.label]
+        known = [value for value in previous if value is not None]
+        if not known or len(known) != len(previous):
+            return []
+        if action == "too-slow":
+            floor = min(known)
+        else:
+            ceiling = max(known)
+    eligible = []
+    for candidate in options:
+        if candidate.request_conflict or candidate.score < tail.score - TIMING_SCORE_WINDOW:
+            break
+        features = store.get_features(candidate.track.id)
+        if not features:
+            continue
+        if tail.phase.vocal_policy == "avoid" and not (
+            features.vocalness is not None and 0 <= features.vocalness <= LOW_VOCALNESS_LIMIT
+        ):
+            continue
+        if energy_feedback and (features.energy is None or not floor < features.energy < ceiling):
+            continue
+        eligible.append(candidate)
+    extra = []
+    while eligible and gap > 0:
+        choice = _next_whole_track(eligible, gap, required=False, internal=False)
+        if choice is None:
+            break
+        candidate = eligible.pop(choice)
+        extra.append(candidate)
+        gap -= candidate.track.duration or 0
+    return extra
 
 
 def _bridge_transition(
@@ -212,6 +272,12 @@ def _next_whole_track(
     return choice if required or error < gap else None
 
 
+def _energy(store: TonepathStore, item: CandidateScore) -> float | None:
+    features = store.get_features(item.track.id)
+    value = features.energy if features else None
+    return value if value is not None and isfinite(value) else None
+
+
 def _feedback_handoff(
     store: TonepathStore, options: list[CandidateScore], choice: int, gap: float,
     action: FeedbackType, previous: CandidateScore,
@@ -228,13 +294,10 @@ def _feedback_handoff(
     candidate = options[index]
     if candidate.score <= replacement.score or abs((candidate.track.duration or 0) - gap) >= gap:
         return choice
-    old = store.get_features(candidate.track.id)
-    new = store.get_features(replacement.track.id)
-    if not old or not new or old.energy is None or new.energy is None:
+    old, new = _energy(store, candidate), _energy(store, replacement)
+    if old is None or new is None:
         return choice
-    if not isfinite(old.energy) or not isfinite(new.energy):
-        return choice
-    if (action == "too-slow" and new.energy < old.energy) or (action == "too-loud" and new.energy > old.energy):
+    if (action == "too-slow" and new < old) or (action == "too-loud" and new > old):
         return index
     return choice
 
@@ -351,7 +414,7 @@ def score_track(
                 reasons.append("vocalness feature supports no-vocals constraint")
                 if offset:
                     reasons.append("low vocalness but overstimulating for this phase")
-            elif features.vocalness <= 0.4:
+            elif features.vocalness <= LOW_VOCALNESS_LIMIT:
                 bonus = 1.0 * source_weight
                 offset = no_vocals_stimulation_offset(features, guard, bonus)
                 score += bonus - offset

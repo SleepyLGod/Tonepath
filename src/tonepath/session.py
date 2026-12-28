@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import replace
 
 from tonepath.db import TonepathStore
+from tonepath.display import measure_path
 from tonepath.explanation import explain_candidate
 from tonepath.models import (
     PREFERENCE_REASON_PREFIXES,
@@ -174,18 +175,22 @@ class SessionRunner:
         self.discard_erased_preferences()
         keep = self.queue[: self.current_index + 1]
         used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
-        # Never restart the transition or extend the path when adjusting the tail.
+        # Skip keeps its slot limit. Only adjustments can recover lost listening time.
         active_plan = self.active_plan()
         upcoming = self.upcoming()
         slots = Counter(item.phase.label for item in upcoming)
         energy_feedback = None
-        if upcoming and feedback and feedback[0] in ("too-loud", "too-slow"):
-            energy_feedback = (feedback[0], upcoming[0])
+        previous_error = None
+        if upcoming and feedback and feedback[0] != "skip":
+            previous_error = measure_path(active_plan, self.queue).difference_sec
+            if feedback[0] in ("too-loud", "too-slow"):
+                energy_feedback = (feedback[0], upcoming)
         future = select_path(
             self.store,
             active_plan,
             base_plan=self.base_plan,
             energy_feedback=energy_feedback,
+            previous_error_sec=previous_error,
             limit_per_phase=self.limit_per_phase,
             remaining_slots=slots,
             elapsed_sec=sum(item.track.duration or 0 for item in keep),
