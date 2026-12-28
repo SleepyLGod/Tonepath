@@ -253,6 +253,7 @@ Engineering rules:
 
 1. **G1 complete: Measure adjustments.** `eval feedback` compares the next song, next three and remaining queue after one player adjustment. Check direction, new conflicts and timing independently.
 2. **G2.1 complete: Keep the original safeguards.** Asking for more energy changes the fit target without relaxing the original phase's conflict checks. Later no-vocals feedback still applies.
-3. **Next: Investigate reversed adjustments and timing drift separately.** Distinguish duration from arrival. Only describe improvements in the player when supported by the result.
+3. **G2.2 complete: Protect the next song at internal handoffs.** Don't replace a better fit against the feedback direction just to hit an intermediate timestamp.
+4. **Next: Investigate timing drift after feedback.** Distinguish duration from arrival. Only describe improvements in the player when supported by the result.
 
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

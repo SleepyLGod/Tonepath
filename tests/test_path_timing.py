@@ -150,6 +150,37 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.track.id for c in queue], [1, 2, 3, 4])
         self.assertEqual(queue[1].phase.label, "stabilize")
 
+    def test_feedback_does_not_reverse_a_better_fit_just_to_time_a_handoff(self) -> None:
+        # The lift phase has 60s left. Song 2 fits better than the exact-length
+        # song 3, even after feedback moves a much longer song to the top.
+        for action, target, short_energy, conflict, expected in (
+            ("too-slow", .75, .50, False, 2),
+            ("too-loud", .50, .80, False, 2),
+            ("too-slow", .75, .80, False, 3),  # The timing choice also follows feedback.
+            ("too-slow", .75, .50, True, 3),   # Song 2 now conflicts with the request.
+        ):
+            with self.subTest(action=action, short_energy=short_energy, conflict=conflict), self.store.conn:
+                self.store.conn.execute("UPDATE tracks SET duration = 165")
+                self.store.conn.execute(
+                    "UPDATE track_features SET bpm = NULL, loudness = NULL, energy = ?, valence_estimate = .6",
+                    (target,),
+                )
+                for track_id, duration, energy in ((1, 150, .45), (2, 100, .65), (3, 60, short_energy)):
+                    self.store.conn.execute("UPDATE tracks SET duration = ? WHERE id = ?", (duration, track_id))
+                    self.store.conn.execute(
+                        "UPDATE track_features SET energy = ? WHERE track_id = ?", (energy, track_id)
+                    )
+                self.store.conn.execute("UPDATE track_features SET valence_estimate = 0 WHERE track_id = 3")
+                runner = SessionRunner(self.store, "energize for 10 minutes, no vocals")
+                self.assertEqual([c.track.id for c in runner.queue[:2]], [1, 2])
+                if conflict:
+                    self.store.conn.execute("UPDATE track_features SET vocalness = .9 WHERE track_id = 2")
+                runner.apply_feedback(action)
+                self.assertEqual([c.track.id for c in runner.queue[:2]], [1, expected])
+                self.assertFalse(runner.queue[1].request_conflict)
+                self.assertEqual(runner.queue[1].phase.target_energy, target)
+                self.assertEqual(runner.queue[-1].phase.label, "energize")
+
     def test_internal_boundary_does_not_trade_a_better_fit_for_one_second(self) -> None:
         # The same two-minute gap is an internal handoff, an end, or an arrival.
         with self.store.conn:

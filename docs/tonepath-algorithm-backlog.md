@@ -46,6 +46,12 @@ On the G1 library, raising the energy target used to switch off phase guards at 
 
 More-energy feedback raised mean remaining energy in 7 of 15 cases instead of 6. Three still went down and two next songs still went in the opposite direction. Check those separately. Across the 10 timed requests, mean absolute error fell from 96.4 to 72.5 seconds. For G3, keep an eye on `Deep work for one hour, low stimulation, instrumental`: the adjusted queue went from 60:06 to 58:44. With 195 seconds left and one slot, the closest eligible timing choice within the score window lasted 119 seconds.
 
+## G2.2: Direction at internal handoffs
+
+The two next-song reversals above came from timing, not a better match to the adjusted request. Keep the planned next song if it still fits the same stage, ranks higher without a conflict, and the timing substitution would move energy against the feedback. This does not override a requested end or arrival time.
+
+On the same 99 tracks, only two of the 45 G1 reports changed from G2.1. After asking for more energy, both next songs stayed at 0.636 instead of dropping to 0.504 or 0.611. The ten-minute path went from 9:21 to 9:58; the twenty-minute path went from 19:59 to 20:04. No new conflicts appeared. Mean remaining energy still went the opposite way in two quieter and two more-energy cases. Check the actual substitutions and queue lengths before treating an average as a listening failure.
+
 ## Open Questions
 
 - **Intro vs full-track feel:** some tracks start brightly but settle into a calmer overall mood. Current features are mostly whole-track summaries and do not model intro/body changes.

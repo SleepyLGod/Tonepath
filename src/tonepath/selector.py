@@ -17,7 +17,10 @@ from tonepath.analysis import (
 from tonepath.db import TonepathStore
 from tonepath.display import canonical_track_key
 from tonepath.library import library_scope
-from tonepath.models import CandidateScore, EnrichmentRecord, PreferenceSnapshot, ProfileRule, SessionPlan, SessionPhase, Track, TrackFeatures
+from tonepath.models import (
+    CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
+    SessionPlan, SessionPhase, Track, TrackFeatures,
+)
 
 
 QUIET_GENRES = ("ambient", "classical", "instrumental", "lofi", "lo-fi", "downtempo")
@@ -68,6 +71,7 @@ def select_path(
     elapsed_sec: float = 0,
     remaining_slots: Mapping[str, int] | None = None,
     base_plan: SessionPlan | None = None,
+    energy_feedback: tuple[FeedbackType, CandidateScore] | None = None,
 ) -> list[CandidateScore]:
     """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
@@ -133,10 +137,8 @@ def select_path(
         for index in range(capacity):
             if timed and not landing:
                 gap = phase.end_sec - elapsed_sec
-                choice = _next_whole_track(
-                    options, gap, required=last and index == 0,
-                    internal=phase.end_sec < plan.request.duration_sec,
-                )
+                internal = phase.end_sec < plan.request.duration_sec
+                choice = _next_whole_track(options, gap, required=last and index == 0, internal=internal)
                 if choice is None:
                     if (
                         index == 0 and elapsed_sec > 0 and plan.request.time_mode == "duration"
@@ -144,6 +146,8 @@ def select_path(
                     ):
                         transition = options
                     break
+                if internal and not selected and choice > 0 and energy_feedback:
+                    choice = _feedback_handoff(store, options, choice, gap, *energy_feedback)
             else:
                 choice = 0
             candidate = options.pop(choice)
@@ -206,6 +210,33 @@ def _next_whole_track(
         if difference < error:
             choice, error = index, difference
     return choice if required or error < gap else None
+
+
+def _feedback_handoff(
+    store: TonepathStore, options: list[CandidateScore], choice: int, gap: float,
+    action: FeedbackType, previous: CandidateScore,
+) -> int:
+    """Don't trade a better next song for a closer internal handoff against feedback."""
+
+    replacement = options[choice]
+    if replacement.request_conflict or previous.phase.label != replacement.phase.label:
+        return choice
+    # Only consider the original track at its new rank, with current safeguards.
+    index = next((i for i in range(choice) if options[i].track.id == previous.track.id), None)
+    if index is None:
+        return choice
+    candidate = options[index]
+    if candidate.score <= replacement.score or abs((candidate.track.duration or 0) - gap) >= gap:
+        return choice
+    old = store.get_features(candidate.track.id)
+    new = store.get_features(replacement.track.id)
+    if not old or not new or old.energy is None or new.energy is None:
+        return choice
+    if not isfinite(old.energy) or not isfinite(new.energy):
+        return choice
+    if (action == "too-slow" and new.energy < old.energy) or (action == "too-loud" and new.energy > old.energy):
+        return index
+    return choice
 
 
 def empty_path_guidance(store: TonepathStore) -> str:

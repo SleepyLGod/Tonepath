@@ -176,11 +176,16 @@ class SessionRunner:
         used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
         # Never restart the transition or extend the path when adjusting the tail.
         active_plan = self.active_plan()
-        slots = Counter(item.phase.label for item in self.queue[len(keep):])
+        upcoming = self.upcoming()
+        slots = Counter(item.phase.label for item in upcoming)
+        energy_feedback = None
+        if upcoming and feedback and feedback[0] in ("too-loud", "too-slow"):
+            energy_feedback = (feedback[0], upcoming[0])
         future = select_path(
             self.store,
             active_plan,
             base_plan=self.base_plan,
+            energy_feedback=energy_feedback,
             limit_per_phase=self.limit_per_phase,
             remaining_slots=slots,
             elapsed_sec=sum(item.track.duration or 0 for item in keep),
