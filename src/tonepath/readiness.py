@@ -15,6 +15,7 @@ from tonepath.display import dirty_metadata_issues, display_label, display_relat
 from tonepath.library import library_scope
 from tonepath.model_runtime import model_runtime_status
 from tonepath.models import Track
+from tonepath.scanner import file_available
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,13 @@ class LibraryStatus:
     suggested_music_dir: str | None = None
     missing_analysis_tracks: tuple[str, ...] = ()
     tagged_mir: int = 0
+    unavailable: int = 0
+
+    @property
+    def available(self) -> int:
+        """Count accessible files, whether analyzed or not."""
+
+        return self.tracks - self.unavailable
 
     def ready_count(self, runtime_ready: bool, settings: tonepath_config.TonepathConfig) -> int:
         """Count tracks meeting all requirements of the current analysis mode."""
@@ -82,12 +90,14 @@ def prepared_ids(store: TonepathStore, tracks: list[Track], require_tags: bool |
 def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = None) -> LibraryStatus:
     """Report readiness for the same tracks that preparation and selection use."""
 
-    tracks, outside = library_scope(store, effective_metadata=True, roots=roots)
+    indexed, outside = library_scope(store, effective_metadata=True, roots=roots)
+    tracks = [track for track in indexed if file_available(track.path)]
     coverage = _coverage(store, tracks)
     missing = [track for track in tracks if not coverage[track.id]["mir"]]
     features = sum(row["features"] for row in coverage.values())
     return LibraryStatus(
-        tracks=len(tracks),
+        tracks=len(indexed),
+        unavailable=len(indexed) - len(tracks),
         features=features,
         missing_features=len(tracks) - features,
         vocalness=sum(row["vocalness"] for row in coverage.values()),
@@ -98,7 +108,7 @@ def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = Non
         dirty_metadata=sum(1 for track in tracks if dirty_metadata_issues(track)),
         duplicate_tracks=duplicate_track_count(tracks),
         tracks_outside_music_dirs=len(outside),
-        suggested_music_dir=suggested_music_dir(outside) if not tracks else None,
+        suggested_music_dir=suggested_music_dir(outside) if not indexed else None,
         missing_analysis_tracks=tuple(
             f"{escape(display_label(track))} ({escape(display_relative_path(track.path))})"
             for track in sorted(missing, key=lambda track: track.path)[:5]
@@ -133,9 +143,17 @@ def status_next_action(status: LibraryStatus, runtime_ready: bool, settings: ton
             return "Run `uv run tonepath prepare` for the configured folders, or use `tonepath config add-music-dir` to include another folder."
         return "Add a music directory, then run `uv run tonepath prepare`."
     ready = status.ready_count(runtime_ready, settings)
+    if status.unavailable:
+        pending = status.available - ready
+        counts = f"{ready} ready, {status.unavailable} unavailable"
+        if pending:
+            counts += f", {pending} pending"
+        return f"{counts}. Reconnect the drive or restore file access." + (
+            " Run `tonepath prepare` for pending files." if pending else ""
+        )
     if 0 < ready < status.tracks:
         return f"{ready} ready, {status.tracks - ready} pending. Play now or run `uv run tonepath prepare` to analyze the rest."
-    if status.missing_features or status.mir < status.tracks:
+    if status.missing_features or status.mir < status.available:
         if status.features > 0 or status.mir > 0:
             return "Review or replace files with missing analysis, then run `uv run tonepath prepare`."
         return "Run `uv run tonepath prepare`."
@@ -157,13 +175,15 @@ def readiness_label(status: LibraryStatus, runtime_ready: bool, settings: tonepa
 
     if status.tracks == 0:
         return "Needs setup"
+    if not status.available:
+        return "Files unavailable"
     if 0 < status.ready_count(runtime_ready, settings) < status.tracks:
         return "Partially ready"
-    if status.missing_features or status.mir < status.tracks:
+    if status.missing_features or status.mir < status.available:
         if status.features > 0 or status.mir > 0:
             return "Review files"
         return "Needs preparation"
-    if settings.models.mode != "fast" and (status.vocalness < status.tracks or status.tags < status.tracks):
+    if settings.models.mode != "fast" and (status.vocalness < status.available or status.tags < status.available):
         return "Needs preparation" if runtime_ready else "Model setup available"
     return "Ready for TUI"
 
@@ -173,6 +193,8 @@ def quality_check_hint(status: LibraryStatus) -> str:
 
     if status.tracks == 0:
         return "Prepare a library before running benchmark checks."
+    if status.unavailable:
+        return "Reconnect unavailable music before evaluating the full library."
     if status.missing_features or status.mir < status.tracks:
         return "Resolve missing analysis before relying on `uv run tonepath eval suite --limit 8`."
     return "Run `uv run tonepath eval suite --limit 8` after prepare."
@@ -181,4 +203,4 @@ def quality_check_hint(status: LibraryStatus) -> str:
 def readiness_blocks_session(label: str) -> bool:
     """Return whether normal TUI flow should refuse a new path."""
 
-    return label in {"Needs setup", "Needs preparation", "Review files"}
+    return label in {"Needs setup", "Needs preparation", "Review files", "Files unavailable"}

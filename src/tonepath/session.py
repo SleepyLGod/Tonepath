@@ -19,7 +19,7 @@ from tonepath.models import (
     TrackReaction,
 )
 from tonepath.planner import plan_session
-from tonepath.scanner import recording_matches_file
+from tonepath.scanner import file_available, recording_matches_file
 from tonepath.selector import select_path
 
 
@@ -96,26 +96,29 @@ class SessionRunner:
     def move_next(self) -> bool:
         """Move to the next candidate without recording feedback."""
 
-        if self.current_index + 1 >= len(self.queue):
-            return False
-        self.current_index += 1
-        return True
+        return self.move_to_available(self.current_index + 1) is not None
 
     def move_previous(self) -> bool:
         """Move to the previous candidate without recording feedback."""
 
-        if self.current_index <= 0:
-            return False
-        self.current_index -= 1
-        return True
+        return self.move_to_available(self.current_index - 1, direction=-1) is not None
 
-    def move_to_start(self) -> bool:
-        """Move to the first candidate without recording feedback."""
+    def move_to_available(self, start: int, direction: int = 1, *, wrap: bool = False) -> int | None:
+        """Return the number bypassed, or leave the cursor unchanged if none are accessible."""
 
-        if not self.queue:
-            return False
-        self.current_index = 0
-        return True
+        for offset in range(len(self.queue)):
+            index = start + offset * direction
+            if wrap:
+                index %= len(self.queue)
+            elif not 0 <= index < len(self.queue):
+                break
+            track = self.queue[index].track
+            indexed = self.store.matching_track(track) if track.id is not None else None
+            # Follow a verified move. Playback still checks the recording itself.
+            if file_available((indexed or track).path):
+                self.current_index = index
+                return offset
+        return None
 
     def current_explanation(self) -> str:
         """Return an auditable explanation for the current track."""
@@ -132,6 +135,8 @@ class SessionRunner:
             if indexed.path != track.path:
                 track = replace(track, path=indexed.path)
                 candidate = replace(candidate, track=track)
+            if not file_available(track.path):
+                raise RuntimeError("File unavailable. Reconnect the drive or restore access, then retry.")
             if recording_matches_file(track):
                 return candidate
         raise RuntimeError("Recording changed or missing. Run tonepath scan or a new Request.")

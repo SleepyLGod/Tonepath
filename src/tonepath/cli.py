@@ -126,7 +126,7 @@ from tonepath.readiness import (
     requires_tags,
     status_next_action,
 )
-from tonepath.scanner import recording_matches_file
+from tonepath.scanner import file_available, recording_matches_file
 from tonepath.selector import empty_path_guidance, select_path
 from tonepath.setup import SetupDraft, setup_review, setup_summary, validate_music_directories
 from tonepath.tui import run_tui
@@ -609,6 +609,25 @@ def run_planned_session(
         console.print(empty_path_guidance(store, require_tags=require_tags))
         raise typer.Exit(code=1)
 
+    if not dry_run:
+        # A drive may have disconnected since selection. Save exactly what mpv receives.
+        verified = []
+        for candidate in candidates:
+            if recording_matches_file(candidate.track):
+                verified.append(candidate)
+            elif not file_available(candidate.track.path):
+                console.print(f"File unavailable: {display_label(candidate.track)}", markup=False)
+            else:
+                console.print(
+                    f"Recording changed: {display_label(candidate.track)}. Run tonepath scan and retry.",
+                    markup=False,
+                )
+                raise typer.Exit(code=1)
+        if not verified:
+            console.print("Reconnect the drive or restore file access, then retry.")
+            raise typer.Exit(code=1)
+        candidates = verified
+
     console.print(path_timing(plan, candidates))
     render_plan(candidates)
     paths = [candidate.track.path for candidate in candidates]
@@ -620,13 +639,6 @@ def run_planned_session(
         console.print("Dry-run only; session not saved.")
         return
 
-    for candidate in candidates:
-        if not recording_matches_file(candidate.track):
-            console.print(
-                f"Recording changed or missing: {display_label(candidate.track)}. Run tonepath scan and retry.",
-                markup=False,
-            )
-            raise typer.Exit(code=1)
     controller = idle_player(store, adapter)
     try:
         session_id = store.save_session(plan, candidates)
@@ -1571,7 +1583,7 @@ def feedback_play(
         track = store.get_track(track_id, effective_metadata=True)
         if track is None:
             raise typer.BadParameter(f"Unknown track id: {track_id}")
-        if not track.path.is_file():
+        if not file_available(track.path):
             raise typer.BadParameter(f"Track file is missing: {track.path}")
         controller = PlaybackController(store)
         try:
@@ -2138,12 +2150,15 @@ def print_status_summary(status: LibraryStatus, runtime_ready: bool) -> None:
     table.add_row("Readiness", readiness_label(status, runtime_ready, settings))
     table.add_row("Music directories", "\n".join(escape(str(path)) for path in settings.expanded_music_dirs()))
     table.add_row("Tracks", str(status.tracks))
+    if status.unavailable:
+        table.add_row("Unavailable files", str(status.unavailable))
+        table.add_row("Accessible tracks", str(status.available))
     table.add_row("Features", str(status.features))
     table.add_row("Missing features", str(status.missing_features))
-    table.add_row("Vocalness coverage", f"{status.vocalness}/{status.tracks}")
-    table.add_row("MIR coverage", f"{status.mir}/{status.tracks}")
-    table.add_row("Tag coverage", f"{status.tags}/{status.tracks}")
-    table.add_row("Affect coverage", f"{status.affect}/{status.tracks}")
+    table.add_row("Vocalness coverage", f"{status.vocalness}/{status.available}")
+    table.add_row("MIR coverage", f"{status.mir}/{status.available}")
+    table.add_row("Tag coverage", f"{status.tags}/{status.available}")
+    table.add_row("Affect coverage", f"{status.affect}/{status.available}")
     table.add_row("Dirty metadata", str(status.dirty_metadata))
     table.add_row("Duplicate candidates", str(status.duplicate_tracks))
     table.add_row("Tracks outside music dirs", str(status.tracks_outside_music_dirs))

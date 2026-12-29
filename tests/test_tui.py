@@ -1936,6 +1936,76 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Stopped", app.now_playing_text())
                     self.assertIn("mpv", app.query_one("#event-summary", Static).render().plain)
 
+    async def test_loaded_path_bypasses_missing_entries_without_feedback_or_queue_edits(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        for name in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add_ready_track(store, tmp, name)
+        app = TonepathApp("focus")
+        start = self.enterContext(patch.object(MpvAdapter, "start", return_value=FakeProcess()))
+        self.enterContext(patch.object(MpvAdapter, "stop_process"))
+        async with app.run_test() as pilot:
+            paths = [item.track.path for item in app.runner.queue]
+            snapshot = store.session_queue_items(app.runner.session_id)
+            await pilot.press("space")
+            away = paths[1].rename(Path(tmp) / "away")
+            start.return_value = FakeProcess()
+            app.playback.process.returncode = 0
+            app.poll_playback_finished()
+            self.assertEqual(app.runner.current_index, 2)
+            self.assertEqual(start.call_args.args[0], [paths[2]])
+            self.assertIn("unavailable", app.query_one("#event-summary").render().plain)
+            await pilot.press("<")
+            self.assertEqual(app.runner.current_index, 0)
+            last = paths[2].rename(Path(tmp) / "last")
+            process = app.playback.process
+            await pilot.press(">")
+            self.assertIs(app.playback.process, process)
+            self.assertEqual(app.runner.current_index, 0)
+            self.assertEqual(app.playback_status, "Playing")
+            last.rename(paths[2])
+            await pilot.press(">")
+            self.assertEqual(app.runner.current_index, 2)
+            away.rename(paths[1])
+            await pilot.press("<")
+            self.assertEqual(start.call_args.args[0], [paths[1]])
+            self.assertEqual(store.profile_summary()["feedback"], 0)
+            self.assertEqual(store.session_queue_items(app.runner.session_id), snapshot)
+
+    async def test_offline_repeat_stops_and_request_waits_for_reconnection(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        self.add_ready_track(store, tmp, "a.mp3")
+        self.add_ready_track(store, tmp, "b.mp3")
+        app = TonepathApp("focus")
+        start = self.enterContext(patch.object(MpvAdapter, "start", return_value=FakeProcess()))
+        async with app.run_test() as pilot:
+            await pilot.press("m", "m", "m", "space")
+            original = app.runner
+            paths = [item.track.path for item in original.queue]
+            offline = [path.rename(path.with_suffix(".away")) for path in paths]
+            await pilot.press("n", *"sleep", "enter")
+            self.assertIs(app.runner, original)
+            self.assertIn("Reconnect", app.query_one("#event-summary").render().plain)
+            app.playback.process.returncode = 0
+            app.poll_playback_finished()
+            self.assertEqual(app.playback_status, "Stopped")
+            start.assert_called_once()
+            self.assertEqual(store.profile_summary()["sessions"], 1)
+            self.assertEqual(original.current_index, 1)
+            offline[1].rename(paths[1])
+            start.return_value = FakeProcess()
+            await pilot.press("escape", "space")
+            self.assertEqual(start.call_args.args[0], [paths[1]])
+            await pilot.press("/")
+            await pilot.press("enter")
+            self.assertEqual(app.playback_status, "Ready")
+            self.assertEqual([item.track.path for item in app.runner.queue], [paths[1]])
+
     async def test_auto_advance_stops_if_next_track_cannot_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

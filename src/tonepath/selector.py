@@ -22,6 +22,7 @@ from tonepath.models import (
     SessionPlan, SessionPhase, Track, TrackFeatures,
 )
 from tonepath.readiness import prepared_ids
+from tonepath.scanner import file_available
 
 
 EnergyFeedback = tuple[FeedbackType, Sequence[CandidateScore]]
@@ -71,9 +72,10 @@ def recommendation_tracks(
     """Filter by analysis without losing Dislikes attached to unprepared copies."""
 
     tracks, _ = library_scope(store, effective_metadata=True)
-    ready = prepared_ids(store, tracks, require_tags)
     used_ids = excluded_track_ids or set()
     used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
+    tracks = [track for track in tracks if file_available(track.path)]
+    ready = prepared_ids(store, tracks, require_tags)
     # Only diagnostic samples may explain a completely unprepared library.
     return [
         track for track in without_disliked_tracks(tracks, preferences)
@@ -321,7 +323,10 @@ def _feedback_handoff(
 def empty_path_guidance(store: TonepathStore, *, require_tags: bool | None = None) -> str:
     """Explain how to recover when selection produced no candidates."""
 
-    tracks, _ = library_scope(store)
+    indexed, _ = library_scope(store)
+    tracks = [track for track in indexed if file_available(track.path)]
+    if indexed and not tracks:
+        return "Music files unavailable. Reconnect the drive or restore file access, then retry."
     ready = prepared_ids(store, tracks, require_tags)
     if tracks and not ready:
         return "No tracks are ready for recommendations. Run `tonepath prepare`."

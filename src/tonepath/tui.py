@@ -48,6 +48,7 @@ from tonepath.profile import (
 from tonepath.readiness import (
     LibraryStatus, library_status, readiness_blocks_session, readiness_label, requires_tags, status_next_action,
 )
+from tonepath.scanner import file_available
 from tonepath.session import SessionRunner
 from tonepath.tui_path import format_clock, gradient, phase_color, queue_changes, rail, render_path, spaced
 from tonepath.selector import empty_path_guidance
@@ -693,9 +694,13 @@ class TonepathApp(App[None]):
             self.log_event("Enter a listening goal first.")
             return
         was_playing = self.playback_status == "Playing"
-        moved = self.runner.move_next() if direction > 0 else self.runner.move_previous()
-        if not moved:
-            self.log_event("No next track." if direction > 0 else "No previous track.")
+        target = self.runner.current_index + direction
+        bypassed = self.runner.move_to_available(target, direction)
+        if bypassed is None:
+            if 0 <= target < len(self.runner.queue):
+                self.log_event("Tracks unavailable. Reconnect the drive or restore access.")
+            else:
+                self.log_event("No next track." if direction > 0 else "No previous track.")
             return
         if not was_playing:
             self.stop_before_track_change()
@@ -705,10 +710,11 @@ class TonepathApp(App[None]):
             self.refresh_session_view()
             return
         label = fallback_track_label(candidate.track.title, candidate.track.path.name)
-        self.log_event(f"Moved to {'next' if direction > 0 else 'previous'} track without feedback: {label}")
         if was_playing:
-            self.start_current_playback()
+            self.start_current_playback(bypassed=bypassed)
             return
+        notice = f"{bypassed} unavailable. " if bypassed else ""
+        self.log_event(f"{notice}Moved to {'next' if direction > 0 else 'previous'} track without feedback: {label}")
         self.refresh_session_view()
 
     def action_play(self) -> None:
@@ -740,9 +746,11 @@ class TonepathApp(App[None]):
             self.log_event("Paused playback." if paused else "Resumed playback.")
             self.refresh_session_view()
             return
-        if self.playback_status == "Finished":
-            self.runner.move_to_start()
-        self.start_current_playback()
+        start = 0 if self.playback_status == "Finished" else self.runner.current_index
+        if self.playback_mode in {"Continue Path", "Repeat Path"} or self.playback_status == "Finished":
+            self.play_available(start)
+        else:
+            self.start_current_playback()
 
     def action_seek_backward(self) -> None:
         """Seek backward ten seconds when the player surface has focus."""
@@ -1617,7 +1625,7 @@ class TonepathApp(App[None]):
             return
         screen = self.screen if isinstance(self.screen, DislikedTracksScreen) else None
         track = self.store.get_track(message.track_id, effective_metadata=True)
-        if track is None or not track.path.is_file():
+        if track is None or not file_available(track.path):
             if screen is not None:
                 screen.set_preview_status(None, "This track file is no longer available.")
             return
@@ -1756,7 +1764,10 @@ class TonepathApp(App[None]):
             if readiness_blocks_session(self.readiness):
                 if self.runner is None:
                     self.playback_status = "Needs setup"
-                self.report_request_failure(f"{self.readiness}. Esc, then c Setup to prepare. {self.readiness_action}")
+                if self.readiness == "Files unavailable":
+                    self.report_request_failure("Files unavailable. Reconnect and retry.")
+                else:
+                    self.report_request_failure(f"{self.readiness}. Esc, then c Setup to prepare. {self.readiness_action}")
                 prompt_input.focus()
                 return
             settings = config.load_config()
@@ -1853,9 +1864,13 @@ class TonepathApp(App[None]):
             self.report_request_failure(f"New path failed: {exc}")
             return
         if not new_runner.queue:
+            self.refresh_readiness()
             if self.runner is None:
                 self.playback_status = "No tracks"
-            self.report_request_failure("No matches. Esc, then h Disliked or c Setup.")
+            self.report_request_failure(
+                "Files unavailable. Reconnect and retry." if self.readiness == "Files unavailable"
+                else "No matches. Esc, then h Disliked or c Setup."
+            )
             return
         if self.playback is not None:
             self.playback.stop_current()
@@ -1885,7 +1900,22 @@ class TonepathApp(App[None]):
         if not preserve_prompt and not editing_memory:
             self.query_one("#queue", DataTable).focus()
 
-    def start_current_playback(self, mark_previous_skipped: bool = False) -> None:
+    def play_available(self, start: int) -> None:
+        """Follow the loaded order without changing the queue or recording a Skip."""
+
+        if self.runner is None:
+            return
+        bypassed = self.runner.move_to_available(start, wrap=self.playback_mode == "Repeat Path")
+        if bypassed is None:
+            # Retry the intended entry, not the track that just finished.
+            self.runner.current_index = start if start < len(self.runner.queue) else 0
+            self.playback_status = "Stopped"
+            self.log_event("No remaining files available. Reconnect and press Space to retry.")
+            self.refresh_session_view()
+            return
+        self.start_current_playback(bypassed=bypassed)
+
+    def start_current_playback(self, mark_previous_skipped: bool = False, *, bypassed: int = 0) -> None:
         """Start playback for the current candidate if one exists."""
 
         self.pending_seek_sec = 0.0
@@ -1928,7 +1958,8 @@ class TonepathApp(App[None]):
             return
         self.pulse_tick = 0
         if not mark_previous_skipped:
-            self.log_event(f"Playing: {fallback_track_label(candidate.track.title, candidate.track.path.name)}")
+            notice = f"{bypassed} unavailable. " if bypassed else ""
+            self.log_event(f"{notice}Playing: {fallback_track_label(candidate.track.title, candidate.track.path.name)}")
         self.ensure_playback_polling()
         self.refresh_session_view()
 
@@ -1982,13 +2013,9 @@ class TonepathApp(App[None]):
             self.start_current_playback()
             return
         if self.runner is not None and self.playback_mode in {"Continue Path", "Repeat Path"}:
-            if self.runner.move_next():
-                self.log_event("Continuing to next track.")
-                self.start_current_playback()
-                return
-            if self.playback_mode == "Repeat Path" and self.runner.move_to_start():
-                self.log_event("Repeating path from the first track.")
-                self.start_current_playback()
+            following = self.runner.current_index + 1
+            if following < len(self.runner.queue) or self.playback_mode == "Repeat Path":
+                self.play_available(following)
                 return
         if self.playback_mode == "Manual":
             self.playback_status = "Track ended"

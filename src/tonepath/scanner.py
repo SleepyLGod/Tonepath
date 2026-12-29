@@ -17,6 +17,15 @@ from tonepath.models import Track
 SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".wav", ".aiff", ".aif", ".ogg"}
 
 
+def file_available(path: Path) -> bool:
+    """Check access without opening audio or treating an offline file as deleted."""
+
+    try:
+        return path.is_file() and os.access(path, os.R_OK)
+    except OSError:
+        return False
+
+
 def scan_directory(root: Path) -> list[Track]:
     """Return a complete file list or propagate the read error to the caller."""
 

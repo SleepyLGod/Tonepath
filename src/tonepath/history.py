@@ -9,7 +9,7 @@ from pathlib import Path
 from tonepath.db import TonepathStore
 from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track
 from tonepath.planner import parse_request
-from tonepath.scanner import audio_fingerprint, fingerprint
+from tonepath.scanner import audio_fingerprint, file_available, fingerprint
 
 
 @dataclass(frozen=True)
@@ -257,9 +257,9 @@ def _resolve_queue(
             continue
         current = store.get_track(item.track_id) if item.track_id is not None else None
         snapshot_path = item.path.expanduser()
-        if current is not None and current.path.expanduser().exists():
+        if current is not None and file_available(current.path):
             track = replace(current, title=item.title, artist=item.artist, audio_hash=item.audio_hash or current.audio_hash)
-        elif snapshot_path.exists():
+        elif file_available(snapshot_path):
             track = Track(
                 id=current.id if current is not None else None,
                 path=snapshot_path,
@@ -345,8 +345,8 @@ def _queue_item(store: TonepathStore, row: dict[str, object], *, verify: bool) -
             current = store.get_track(restored_id)
             if current and current.audio_hash == expected:
                 track_id = restored_id
-    source = current.path if current and current.path.is_file() else path.expanduser()
-    if not source.is_file():
+    source = current.path if current and file_available(current.path) else path.expanduser()
+    if not file_available(source):
         status = "missing"
     elif expected is None:
         status = "unverified" if current else "changed"

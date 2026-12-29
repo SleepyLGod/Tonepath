@@ -11,6 +11,20 @@ from tonepath.session import SessionRunner
 
 
 class SessionRunnerTest(unittest.TestCase):
+    def test_feedback_excludes_unavailable_music_without_erasing_it(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        for name in ("a.mp3", "b.mp3", "c.mp3"):
+            self.add_track(store, tmp, name)
+        runner = SessionRunner(store, "focus")
+        unavailable = runner.upcoming()[0].track
+        unavailable.path.rename(Path(tmp) / "away")
+        runner.apply_feedback("no-vocals")
+        self.assertEqual(len(runner.upcoming()), 1)
+        self.assertNotEqual(runner.upcoming()[0].track.id, unavailable.id)
+        self.assertIsNotNone(store.get_features(unavailable.id))
+
     def test_failed_selection_or_snapshot_does_not_publish_a_session(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         store = TonepathStore(Path(tmp) / "tonepath.db")

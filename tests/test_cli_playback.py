@@ -118,6 +118,63 @@ class CurrentPlaybackTest(unittest.TestCase):
 
 
 class CliPlaybackTest(unittest.TestCase):
+    def test_offline_music_is_not_pending_or_played_and_returns_without_scanning(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(tmp / "home")}, clear=True))
+        music = tmp / "music"
+        music.mkdir()
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        for name in ("first.mp3", "second.mp3"):
+            track_id = add_track(store, str(music), name)
+            store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
+        store.set_track_reaction(track_id, "liked")
+        cli = CliRunner()
+        second = music / "second.mp3"
+        offline = second.rename(tmp / "second.mp3")
+        status = cli.invoke(app, ["status"])
+        self.assertIn("Partially ready", status.output)
+        self.assertIn("1 ready, 1 unavailable", status.output)
+        for command in ("listen", "start"):
+            result = cli.invoke(app, [command, "focus", "--dry-run"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("first.mp3", result.output)
+            self.assertNotIn("second.mp3", result.output)
+
+        drive = music.rename(tmp / "disconnected")
+        with patch.object(MpvAdapter, "start") as start:
+            for command in ("listen", "start"):
+                result = cli.invoke(app, [command, "focus", "--background"])
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("Reconnect", result.output)
+                self.assertNotIn("prepare", result.output)
+            start.assert_not_called()
+        self.assertEqual(store.profile_summary()["sessions"], 0)
+        drive.rename(music)
+        offline.rename(second)
+        self.assertIn("second.mp3", cli.invoke(app, ["listen", "focus", "--dry-run"]).output)
+        self.assertEqual(store.get_track_reaction(track_id), "liked")
+
+    def test_file_disappearing_after_selection_is_not_saved_or_sent_to_mpv(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        for name in ("first.mp3", "second.mp3"):
+            track_id = add_track(store, tmp, name)
+            store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
+        queue = SessionRunner(store, "focus", save_history=False).queue
+        queue[0].track.path.rename(Path(tmp) / "away")
+        with patch("tonepath.cli.select_path", return_value=queue), patch.object(
+            MpvAdapter, "start", return_value=FakeProcess()
+        ) as start, patch.object(MpvAdapter, "wait_for_ipc"):
+            result = CliRunner().invoke(app, ["start", "focus", "--background"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("File unavailable", result.output)
+        self.assertEqual(start.call_args.args[0], [queue[1].track.path])
+        rows = store.session_queue_items(store.current_session_id())
+        self.assertEqual([row["track_id"] for row in rows], [queue[1].track.id])
+
     def test_start_does_not_launch_when_snapshot_fails(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
