@@ -628,8 +628,11 @@ def run_planned_session(
             )
             raise typer.Exit(code=1)
     controller = idle_player(store, adapter)
-    session_id = store.save_session(plan)
-    store.replace_session_queue(session_id, candidates)
+    try:
+        session_id = store.save_session(plan, candidates)
+    except sqlite3.Error as exc:
+        console.print(f"Could not save the new path: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
     first_track_id = candidates[0].track.id
     process = controller.start(paths, session_id=session_id, track_id=first_track_id)
     label = f"Session {session_id}" if session_id is not None else "Playback (history off)"

@@ -47,7 +47,6 @@ class SessionRunner:
             store.preference_snapshot() if preferences is None
             else preferences.after_reset(store.preference_generation())
         )
-        self.session_id = store.save_session(self.base_plan) if save_history else None
         self.current_index = 0
         self.energy_delta = 0.0
         self.force_no_vocals = self.base_plan.request.no_vocals
@@ -58,7 +57,7 @@ class SessionRunner:
                 preferences=self.preferences, require_tags=self.require_tags,
             )
         )
-        self.store.replace_session_queue(self.session_id, self.queue)
+        self.session_id = store.save_session(self.base_plan, self.queue) if save_history and self.queue else None
 
     def discard_erased_preferences(self) -> None:
         """Keep playback order, but never re-save personal reasons after a privacy reset."""

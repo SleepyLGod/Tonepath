@@ -118,6 +118,24 @@ class CurrentPlaybackTest(unittest.TestCase):
 
 
 class CliPlaybackTest(unittest.TestCase):
+    def test_start_does_not_launch_when_snapshot_fails(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        self.add_track(tmp)
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        store.conn.execute("""
+            CREATE TRIGGER reject_snapshot BEFORE INSERT ON session_queue_items
+            BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END
+        """)
+        with patch.object(MpvAdapter, "start") as start:
+            result = CliRunner().invoke(app, ["start", "focus", "--background"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("snapshot failed", result.output)
+        start.assert_not_called()
+        self.assertIsNone(store.current_session_id())
+        self.assertEqual(store.profile_summary()["sessions"], 0)
+
     def test_start_rejects_replacement_before_saving_or_launching(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))

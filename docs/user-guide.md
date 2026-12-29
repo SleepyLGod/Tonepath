@@ -99,6 +99,8 @@ On a new `TONEPATH_HOME`, the player opens **Getting Started** so you can choose
 
 Run `uv run tonepath` or `uv run tonepath tui`, type a listening goal, and press Enter to create a session. Passing a prompt to `tonepath tui "..."` creates the session immediately, but still does not autoplay. With playback history enabled, Tonepath records playback events locally in SQLite.
 
+Press `/` to edit the Request or `n` to start a blank draft. Neither interrupts playback. If a new Request fails, your draft stays available and the current path keeps playing or stays paused. A successful Request stops the old track and loads the new queue at **Ready**. Press Space to play.
+
 Setup saves configuration only after the review step. Preparing the library and downloading optional local models are separate confirmations. TUI preparation runs in the background: Help, themes, and playback remain responsive, and the current queue does not change. Newly scanned evidence is used by the next Request. Privacy deletion is unavailable until preparation finishes so the two tasks cannot rewrite the same local state concurrently.
 
 The TUI has a small built-in theme pack: `Warmline`, `Midnight`, `High Contrast`, `Solarized Dark`, `Solarized Light`, `Catppuccin Mocha`, `Catppuccin Latte`, `Dracula`, and `Jukebox`. Press `t` to cycle themes; Tonepath stores the choice in `config.toml` under `[ui] theme = "..."`.

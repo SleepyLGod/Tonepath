@@ -566,7 +566,8 @@ class TonepathApp(App[None]):
             self.log_event("Type a listening goal, then press Enter.")
             self.query_one("#prompt-input", Input).focus()
             return
-        self.create_session(self.initial_prompt)
+        self.query_one("#prompt-input", Input).value = self.initial_prompt
+        self.start_request_planning(self.initial_prompt, initial=True)
 
     def update_layout_classes(self) -> None:
         """Stack the queue and tools when a readable second column won't fit."""
@@ -1490,18 +1491,12 @@ class TonepathApp(App[None]):
         self.set_focus(self.query_one("#prompt-input", Input))
 
     def action_new_prompt(self) -> None:
-        """Return to the prompt intake state."""
+        """Start a fresh draft without discarding the loaded path."""
 
         self.cancel_request_planning()
-        if self.playback is not None:
-            self.playback.stop_current()
-        self.runner = None
-        self.playback_status = "Ready"
-        self.live_playback_state = PlaybackState(False, False, None, None, None)
-        self.pulse_tick = 0
         prompt_input = self.query_one("#prompt-input", Input)
         prompt_input.value = ""
-        self.render_intake()
+        self.refresh_session_view()
         self.set_focus(prompt_input)
         self.log_event("New request. Type a listening goal, then press Enter.")
 
@@ -1738,8 +1733,9 @@ class TonepathApp(App[None]):
         prompt: str,
         *,
         history_source_session_id: int | None = None,
+        initial: bool = False,
     ) -> None:
-        """Plan a Smart request off-thread while keeping the current path active."""
+        """Finish startup before interaction; plan later Smart requests off-thread."""
 
         if self.request_busy:
             self.request_status_message = "Request planning already running. Current playback continues."
@@ -1747,31 +1743,37 @@ class TonepathApp(App[None]):
             self.refresh_session_view()
             return
         cleaned = prompt.strip()
-        if not cleaned or self.store is None:
-            self.create_session(
-                prompt,
-                history_source_session_id=history_source_session_id,
-            )
+        prompt_input = self.query_one("#prompt-input", Input)
+        if not cleaned:
+            self.log_event("Prompt is empty. Type a listening goal first.")
+            prompt_input.focus()
             return
-        self.refresh_readiness()
-        if readiness_blocks_session(self.readiness):
-            self.create_session(
-                cleaned,
-                history_source_session_id=history_source_session_id,
-            )
+        if self.store is None:
+            self.report_request_failure("Local store is unavailable.")
             return
-        settings = config.load_config()
-        if not self.llm_ready(settings):
-            self.create_session(
-                cleaned,
-                history_source_session_id=history_source_session_id,
-            )
+        try:
+            self.refresh_readiness()
+            if readiness_blocks_session(self.readiness):
+                if self.runner is None:
+                    self.playback_status = "Needs setup"
+                self.report_request_failure(f"{self.readiness}. Esc, then c Setup to prepare. {self.readiness_action}")
+                prompt_input.focus()
+                return
+            settings = config.load_config()
+            preferences = self.store.preference_snapshot()
+            result = None
+            if initial or not self.llm_ready(settings):
+                result = self.request_planning_job(cleaned, settings, history_source_session_id)
+        except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+            self.report_request_failure(f"Request planning failed: {exc}")
             return
-        self.pending_preferences = self.store.preference_snapshot()
+        if result is not None:
+            self.activate_session(result, preferences=preferences)
+            return
+        self.pending_preferences = preferences
         self.request_pending_prompt = cleaned
         self.request_prompt_interacted = False
         self.request_status_message = "Planning next path in background; current playback continues."
-        prompt_input = self.query_one("#prompt-input", Input)
         prompt_input.value = cleaned
         prompt_input.blur()
         self.log_event(self.request_status_message)
@@ -1797,7 +1799,7 @@ class TonepathApp(App[None]):
         settings: config.TonepathConfig,
         history_source_session_id: int | None,
     ) -> RequestWorkerResult:
-        """Parse one Smart request without touching TUI or SQLite state."""
+        """Parse a request without touching TUI or SQLite state."""
 
         plan, note = smart_plan_session(prompt, settings)
         return RequestWorkerResult(
@@ -1821,51 +1823,18 @@ class TonepathApp(App[None]):
             self.activate_session(worker.result, preferences=preferences, preserve_prompt=preserve_prompt)
             return
         if state == WorkerState.ERROR:
-            self.request_status_message = f"Request planning failed: {worker.error}. Current path is unchanged."
+            self.report_request_failure(f"Request planning failed: {worker.error}")
         elif state == WorkerState.CANCELLED:
-            self.request_status_message = "Request planning was cancelled. Current path is unchanged."
+            self.report_request_failure("Request planning was cancelled.")
         else:
-            self.request_status_message = "Request planning returned an unreadable result. Current path is unchanged."
+            self.report_request_failure("Request planning returned an unreadable result.")
+
+    def report_request_failure(self, message: str) -> None:
+        """Explain a failed request without changing the loaded player."""
+
+        self.request_status_message = f"Kept current path. {message}" if self.runner else message
         self.log_event(self.request_status_message)
         self.refresh_session_view()
-
-    def create_session(
-        self,
-        prompt: str,
-        *,
-        history_source_session_id: int | None = None,
-    ) -> None:
-        """Create a local session from a user prompt and refresh the TUI."""
-
-        cleaned = prompt.strip()
-        if not cleaned:
-            self.log_event("Prompt is empty. Type a listening goal first.")
-            self.query_one("#prompt-input", Input).focus()
-            return
-        if self.store is None:
-            self.log_event("Local store is unavailable.")
-            return
-        self.refresh_readiness()
-        if readiness_blocks_session(self.readiness):
-            self.runner = None
-            self.playback_status = "Needs setup"
-            self.render_intake()
-            self.log_event(f"Not ready for recommendations: {self.readiness}.")
-            self.log_event(self.readiness_action)
-            self.query_one("#prompt-input", Input).focus()
-            return
-        settings = config.load_config()
-        preferences = self.store.preference_snapshot()
-        plan, note = smart_plan_session(cleaned, settings)
-        self.activate_session(
-            RequestWorkerResult(
-                prompt=cleaned,
-                plan=plan,
-                intent_note=note,
-                history_source_session_id=history_source_session_id,
-            ),
-            preferences=preferences,
-        )
 
     def activate_session(
         self, result: RequestWorkerResult, *, preferences: PreferenceSnapshot | None, preserve_prompt: bool = False
@@ -1873,9 +1842,7 @@ class TonepathApp(App[None]):
         """Persist and activate a completed request plan without autoplay."""
 
         if self.store is None:
-            self.request_status_message = "Local store is unavailable. Current path is unchanged."
-            self.log_event(self.request_status_message)
-            self.refresh_session_view()
+            self.report_request_failure("Local store is unavailable.")
             return
         try:
             new_runner = SessionRunner(
@@ -1883,11 +1850,12 @@ class TonepathApp(App[None]):
                 require_tags=requires_tags(self.model_runtime_ready, config.load_config()),
             )
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
-            self.request_status_message = (
-                f"Could not activate planned path: {exc}. Current path is unchanged."
-            )
-            self.log_event(self.request_status_message)
-            self.refresh_session_view()
+            self.report_request_failure(f"New path failed: {exc}")
+            return
+        if not new_runner.queue:
+            if self.runner is None:
+                self.playback_status = "No tracks"
+            self.report_request_failure("No matches. Esc, then h Disliked or c Setup.")
             return
         if self.playback is not None:
             self.playback.stop_current()
@@ -1899,15 +1867,13 @@ class TonepathApp(App[None]):
         self.intent_note = result.intent_note
         self.runner = new_runner
         self.playback = self.playback or PlaybackController(self.store)
-        self.playback_status = "Ready" if new_runner.queue else "No tracks"
+        self.playback_status = "Ready"
         prompt_input = self.query_one("#prompt-input", Input)
         if not preserve_prompt:
             prompt_input.value = result.prompt
         if result.intent_note:
             self.log_event(result.intent_note)
-        if not new_runner.queue:
-            self.request_status_message = empty_path_guidance(self.store, require_tags=new_runner.require_tags)
-        elif result.history_source_session_id is None:
+        if result.history_source_session_id is None:
             self.request_status_message = f"Ready. Press Space to play. Session: {result.prompt}"
         else:
             self.request_status_message = (
@@ -2450,6 +2416,8 @@ class TonepathApp(App[None]):
         self.refresh_readiness()
         if readiness_blocks_session(self.readiness):
             guidance = f"Library is not ready: {self.readiness}. {self.readiness_action}"
+        elif self.playback_status == "No tracks" and self.request_status_message:
+            guidance = self.request_status_message
         elif self.readiness == "Partially ready":
             guidance = self.readiness_action
         elif not self.model_runtime_ready:

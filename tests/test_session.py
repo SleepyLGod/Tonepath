@@ -11,6 +11,28 @@ from tonepath.session import SessionRunner
 
 
 class SessionRunnerTest(unittest.TestCase):
+    def test_failed_selection_or_snapshot_does_not_publish_a_session(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        self.add_track(store, tmp, "a.mp3")
+        current = SessionRunner(store, "focus")
+        before = store.profile_summary()
+        with patch("tonepath.session.select_path", side_effect=RuntimeError("selection failed")):
+            with self.assertRaisesRegex(RuntimeError, "selection failed"):
+                SessionRunner(store, "sleep")
+        self.assertEqual(store.profile_summary(), before)
+        self.assertEqual(store.get_app_state("current_session_id"), str(current.session_id))
+
+        store.conn.execute("""
+            CREATE TRIGGER reject_snapshot BEFORE INSERT ON session_queue_items
+            BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END
+        """)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "snapshot failed"):
+            SessionRunner(store, "sleep")
+        self.assertEqual(store.profile_summary(), before)
+        self.assertEqual(store.get_app_state("current_session_id"), str(current.session_id))
+
     def test_rebuild_preserves_remaining_slots_and_current_track(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")

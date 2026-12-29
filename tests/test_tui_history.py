@@ -413,6 +413,7 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                     return plan_session(prompt), "Late intent"
 
                 async with app.run_test() as pilot:
+                    original = app.runner
                     with patch.object(app, "llm_ready", return_value=True), patch(
                         "tonepath.tui.smart_plan_session", side_effect=slow_plan
                     ):
@@ -427,7 +428,7 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                                 await self.wait_for_request_idle(app, pilot)
                             selected = app.runner
                             if keys == ("n",):
-                                self.assertIsNone(selected)
+                                self.assertIs(selected, original)
                             else:
                                 self.assertEqual(selected.prompt, "saved focus path for 30 minutes")
                             count = app.store.profile_summary()["sessions"]
@@ -437,9 +438,83 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                         await pilot.pause()
                         self.assertIs(app.runner, selected)
                         self.assertEqual(app.store.profile_summary()["sessions"], count)
-                        self.assertEqual(prompt.value, selected.prompt if selected else "")
+                        self.assertEqual(prompt.value, "" if keys == ("n",) else selected.prompt)
                         self.assertFalse(app.request_busy)
                         self.assertEqual(app.intent_note, "Rerun intent" if keys[-1] == "r" else None)
+
+    async def test_no_matches_at_startup_keeps_the_prompt_without_empty_history(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        self.seed_history(tmp)
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        for track in store.list_tracks():
+            store.set_track_reaction(track.id, "disliked")
+        app = TonepathApp("sleep")
+        async with app.run_test():
+            self.assertIsNone(app.runner)
+            self.assertEqual(store.profile_summary()["sessions"], 1)
+            self.assertEqual(app.query_one("#prompt-input").value, "sleep")
+            self.assertIn("h Disliked", app.query_one("#now-playing").render().plain)
+
+    async def test_empty_request_result_keeps_playing_until_successful_retry(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        self.seed_history(tmp)
+        app = TonepathApp("focus")
+        start = self.enterContext(patch.object(MpvAdapter, "start", return_value=FakeProcess()))
+        stop = self.enterContext(patch.object(MpvAdapter, "stop_process"))
+        async with app.run_test() as pilot:
+            await pilot.press("space", ">")
+            runner = app.runner
+            queue, index = list(runner.queue), runner.current_index
+            count = app.store.profile_summary()["sessions"]
+            for track in app.store.list_tracks():
+                app.store.set_track_reaction(track.id, "disliked")
+            stop.reset_mock()
+            await pilot.press("n")
+            self.assertIs(app.runner, runner)
+            await pilot.press(*"sleep", "enter")
+            self.assertIs(app.runner, runner)
+            self.assertEqual((runner.queue, runner.current_index), (queue, index))
+            self.assertEqual(app.playback_status, "Playing")
+            stop.assert_not_called()
+            self.assertEqual(app.store.profile_summary()["sessions"], count)
+            self.assertEqual(app.store.get_app_state("current_session_id"), str(runner.session_id))
+            self.assertEqual(app.query_one("#prompt-input").value, "sleep")
+            self.assertIn("Disliked", app.query_one("#event-summary").render().plain)
+
+            # Both WAV fixtures are exact copies; restore the distinct recording.
+            distinct = next(track for track in app.store.list_tracks() if track.path.suffix == ".mp3")
+            app.store.clear_track_reaction(distinct.id)
+            plays = start.call_count
+            await pilot.press("enter")
+            self.assertEqual(app.runner.prompt, "sleep")
+            self.assertEqual(app.store.profile_summary()["sessions"], count + 1)
+            self.assertEqual(app.playback_status, "Ready")
+            stop.assert_called_once()
+            self.assertEqual(start.call_count, plays)
+
+    async def test_unprepared_library_does_not_detach_paused_player(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        self.seed_history(tmp)
+        app = TonepathApp("focus")
+        self.enterContext(patch.object(MpvAdapter, "start", return_value=FakeProcess()))
+        stop = self.enterContext(patch.object(MpvAdapter, "stop_process"))
+        async with app.run_test() as pilot:
+            await pilot.press("space", "space", "/")
+            runner = app.runner
+            with app.store.conn:
+                app.store.conn.execute("UPDATE track_features SET bpm = NULL")
+            app.query_one("#prompt-input").value = "sleep"
+            await pilot.press("enter")
+            self.assertIs(app.runner, runner)
+            self.assertEqual(app.playback_status, "Paused")
+            stop.assert_not_called()
+            self.assertIn("prepare", app.query_one("#event-summary").render().plain)
+            await pilot.press("escape", "space")
+            self.assertEqual(app.playback_status, "Playing")
 
     async def test_failed_smart_request_planning_preserves_current_path_and_playback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -463,13 +538,24 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                         queue = list(runner.queue) if runner is not None else []
                         config.write_config(config.preset_config("smart", send_to_llm=True))
                         self.configure_music_dir(tmp)
-                        with patch(
-                            "tonepath.tui.smart_plan_session",
-                            side_effect=RuntimeError("provider unavailable"),
-                        ):
-                            app.start_request_planning("new path that fails")
+                        release = threading.Event()
+
+                        def fail_plan(prompt: str, settings: config.TonepathConfig) -> tuple[SessionPlan, str]:
+                            release.wait(5)
+                            raise RuntimeError("provider unavailable")
+
+                        with patch("tonepath.tui.smart_plan_session", side_effect=fail_plan):
+                            prompt = app.query_one("#prompt-input")
+                            try:
+                                await pilot.press("n", "a", "enter", "/")
+                                self.assertTrue(app.request_busy)
+                                prompt.value = "newer draft"
+                            finally:
+                                release.set()
                             await self.wait_for_request_idle(app, pilot)
 
+                        self.assertEqual(prompt.value, "newer draft")
+                        self.assertTrue(prompt.has_focus)
                         self.assertIs(app.runner, runner)
                         self.assertEqual(app.runner.queue if app.runner is not None else [], queue)
                         self.assertEqual(app.playback_status, "Playing")

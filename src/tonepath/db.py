@@ -418,13 +418,24 @@ class TonepathStore:
 
         return config.load_config().privacy.store_play_history
 
-    def save_session(self, plan: SessionPlan) -> int | None:
-        """Return no durable id for a session with history disabled."""
+    def save_session(self, plan: SessionPlan, candidates: Iterable[CandidateScore] = ()) -> int | None:
+        """Publish a session, its initial queue and the current id atomically."""
 
         if not self.history_enabled:
             self.delete_app_state("current_session_id")
             return None
 
+        rows = self._queue_rows(candidates)
+        with self.conn:
+            session_id = self._insert_session(plan)
+            self._insert_queue_rows(session_id, rows)
+            self.conn.execute(
+                "INSERT OR REPLACE INTO app_state (key, value) VALUES ('current_session_id', ?)",
+                (str(session_id),),
+            )
+        return session_id
+
+    def _insert_session(self, plan: SessionPlan) -> int:
         cursor = self.conn.execute(
             """
             INSERT INTO sessions (
@@ -444,11 +455,6 @@ class TonepathStore:
         )
         session_id = int(cursor.lastrowid)
         self.save_phases(session_id, plan.phases)
-        self.conn.execute(
-            "INSERT OR REPLACE INTO app_state (key, value) VALUES ('current_session_id', ?)",
-            (str(session_id),),
-        )
-        self.conn.commit()
         return session_id
 
     def save_phases(self, session_id: int, phases: Iterable[SessionPhase]) -> None:
@@ -485,9 +491,18 @@ class TonepathStore:
 
         if session_id is None or not self.history_enabled:
             return
-        rows = [
+        rows = self._queue_rows(candidates)
+        with self.conn:
+            if feedback is not None:
+                kind, track_id = feedback
+                self._insert_feedback(kind, None, session_id, track_id)
+            self.conn.execute("DELETE FROM session_queue_items WHERE session_id = ?", (session_id,))
+            self._insert_queue_rows(session_id, rows)
+
+    def _queue_rows(self, candidates: Iterable[CandidateScore]) -> list[tuple[object, ...]]:
+        # Resolve file fingerprints before taking the SQLite write lock.
+        return [
             (
-                session_id,
                 position,
                 candidate.track.id if self.matching_track(candidate.track) else None,
                 str(candidate.track.path),
@@ -501,21 +516,18 @@ class TonepathStore:
             )
             for position, candidate in enumerate(candidates)
         ]
-        with self.conn:
-            if feedback is not None:
-                kind, track_id = feedback
-                self._insert_feedback(kind, None, session_id, track_id)
-            self.conn.execute("DELETE FROM session_queue_items WHERE session_id = ?", (session_id,))
-            self.conn.executemany(
-                """
-                INSERT INTO session_queue_items (
-                  session_id, position, track_id, track_path, audio_hash, title, artist,
-                  phase_label, score, confidence, reasons_json
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
+
+    def _insert_queue_rows(self, session_id: int, rows: list[tuple[object, ...]]) -> None:
+        self.conn.executemany(
+            """
+            INSERT INTO session_queue_items (
+              session_id, position, track_id, track_path, audio_hash, title, artist,
+              phase_label, score, confidence, reasons_json
             )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ((session_id, *row) for row in rows),
+        )
 
     def session_queue_items(self, session_id: int) -> list[dict[str, object]]:
         """Return one session's queue snapshot in original order."""

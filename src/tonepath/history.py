@@ -182,9 +182,7 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
 def create_replay_session(store: TonepathStore, replay: ReplayPreparation) -> int | None:
     """Persist a new session for a prepared exact replay."""
 
-    session_id = store.save_session(replay.plan)
-    store.replace_session_queue(session_id, replay.candidates)
-    return session_id
+    return store.save_session(replay.plan, replay.candidates)
 
 
 def export_history_bundle(store: TonepathStore, session_id: int, output: Path) -> Path:
