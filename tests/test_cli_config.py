@@ -14,6 +14,37 @@ from tonepath.scanner import read_track
 
 
 class CliConfigTest(unittest.TestCase):
+    def test_prepare_cannot_succeed_when_no_music_directory_was_scanned(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(root / "home")}))
+        config.write_config(config.preset_config("private", music_dir=root / "offline"))
+        with patch("tonepath.preparation.analyze_library") as analyze:
+            result = CliRunner().invoke(app, ["prepare", "--fast"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("No music directory could be scanned", result.output)
+        analyze.assert_not_called()
+
+    def test_scan_and_prepare_report_read_errors_before_updating_the_library(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(root / "home")}))
+        music = root / "music"
+        music.mkdir()
+        path = music / "[live].mp3"
+        path.write_bytes(b"audio")
+        config.write_config(config.preset_config("private", music_dir=music))
+        runner = CliRunner()
+        with patch("tonepath.scanner.read_track", side_effect=OSError(5, "I/O error", str(path))), patch(
+            "tonepath.preparation.analyze_library"
+        ) as analyze:
+            for args in (["scan"], ["prepare", "--fast"]):
+                with self.subTest(args=args):
+                    result = runner.invoke(app, args)
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertIn("Scan incomplete", result.output)
+                    self.assertIn("[live].mp3", result.output.replace("\n", ""))
+                    self.assertNotIn("Pruned", result.output)
+            analyze.assert_not_called()
+
     def test_saved_music_dirs_stay_put_but_explicit_scan_uses_the_launch_directory(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(root / "home")}))

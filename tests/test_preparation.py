@@ -29,6 +29,40 @@ class ScanMoveTest(unittest.TestCase):
         self.track_id = self.store.track_id_for_path(str(self.old))
         self.store.set_track_reaction(self.track_id, "liked")
 
+    def test_unreadable_subdirectory_preserves_index_until_complete_scan(self) -> None:
+        self.store.upsert_metadata_override(self.track_id, METADATA_TITLE_FIELD, "My title")
+        self.store.upsert_features(TrackFeatures(self.track_id, energy=0.4))
+        write_wave(self.new, amplitude=100)
+        self.a.chmod(0)
+        try:
+            if os.access(self.a, os.R_OK):
+                self.skipTest("This account can read directories without permission bits.")
+            with self.assertRaisesRegex(RuntimeError, "Scan incomplete"):
+                scan_library(self.store, (self.root,))
+        finally:
+            self.a.chmod(0o700)
+        self.assertIsNone(self.store.track_id_for_path(str(self.new)))
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+        self.assertEqual(self.store.get_track(self.track_id, effective_metadata=True).title, "My title")
+        self.assertEqual(self.store.get_features(self.track_id).energy, 0.4)
+        self.assertEqual(scan_library(self.store, (self.root,)).pruned, 0)
+
+        self.old.rename(self.root / "outside.wav")
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 1)
+        self.assertIsNone(self.store.get_track(self.track_id))
+        self.assertEqual(self.store.list_track_reactions(), [])
+
+    def test_offline_indexed_root_does_not_split_a_move_across_scans(self) -> None:
+        self.old.rename(self.new)
+        offline = self.a.rename(self.root / "offline")
+        with self.assertRaisesRegex(RuntimeError, "Scan incomplete"):
+            scan_library(self.store, (self.b, self.a))
+        self.assertIsNone(self.store.track_id_for_path(str(self.new)))
+        offline.rename(self.a)
+        scan_library(self.store, (self.b, self.a))
+        self.assertEqual(self.store.get_track(self.track_id).path, self.new)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
     def test_replacement_clears_manual_metadata_only_when_scan_commits(self) -> None:
         self.store.upsert_metadata_override(self.track_id, METADATA_TITLE_FIELD, "My title")
         self.store.upsert_metadata_override(self.track_id, METADATA_ARTIST_FIELD, "My artist")

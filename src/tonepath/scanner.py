@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 import subprocess
 import wave
 from functools import lru_cache
@@ -16,19 +18,20 @@ SUPPORTED_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".wav", ".aiff", ".aif"
 
 
 def scan_directory(root: Path) -> list[Track]:
-    """Scan a local directory for supported audio files."""
+    """Return a complete file list or propagate the read error to the caller."""
 
-    root = root.expanduser()
-    if not root.exists():
-        raise FileNotFoundError(f"Music directory does not exist: {root}")
-    if not root.is_dir():
-        raise NotADirectoryError(f"Music path is not a directory: {root}")
-
-    tracks: list[Track] = []
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
-            tracks.append(read_track(path))
-    return tracks
+    # rglob silently skips unreadable subtrees. A partial listing is unsafe for pruning.
+    pending = [root.expanduser()]
+    files: list[Path] = []
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif path.suffix.lower() in SUPPORTED_EXTENSIONS and stat.S_ISREG(entry.stat().st_mode):
+                    files.append(path)
+    return [read_track(path) for path in sorted(files)]
 
 
 def read_track(path: Path) -> Track:

@@ -112,17 +112,25 @@ def scan_library(store: TonepathStore, paths: tuple[Path, ...]) -> ScanSummary:
     roots: list[Path] = []
     found: dict[Path, Track] = {}
     skipped_messages: list[str] = []
-    for music_dir in paths:
-        try:
-            tracks = scan_directory(music_dir)
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            skipped_messages.append(f"Skipping {music_dir}: {exc}")
-            continue
-        roots.append(music_dir.expanduser().resolve())
-        found.update((track.path, track) for track in tracks)
+    known = store.list_tracks()
+    # A partial scan can split a cross-folder move even if pruning is disabled.
+    try:
+        for music_dir in paths:
+            root = music_dir.expanduser().resolve()
+            try:
+                tracks = scan_directory(root)
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                # A never-used default folder (e.g. ~/Music) may not exist.
+                if exc.filename != str(root) or any(track.path.is_relative_to(root) for track in known):
+                    raise
+                skipped_messages.append(f"Skipping {music_dir}: {exc}")
+                continue
+            roots.append(root)
+            found.update((track.path, track) for track in tracks)
+        moves = _recording_moves(known, found, roots)
+    except OSError as exc:
+        raise RuntimeError(f"Scan incomplete. Library unchanged. Check access and retry: {exc}") from exc
 
-    # Discover both ends of cross-folder moves before pruning either folder.
-    moves = _recording_moves(store.list_tracks(), found, roots)
     for path, track in found.items():
         store.upsert_track(track, moved_from=moves.get(path))
     present = set(found)
@@ -163,6 +171,8 @@ def run_preparation(
         scan_summary = scan_library(store, options.paths)
         for message in scan_summary.skipped_messages:
             emit("scan", message)
+        if not scan_summary.scanned_dirs:
+            raise RuntimeError("No music directory could be scanned. Check your music folders and retry.")
         emit(
             "scan",
             f"Scanned {scan_summary.total} track(s) from {scan_summary.scanned_dirs} "

@@ -297,7 +297,7 @@ def run_guided_setup(*, dry_run: bool) -> None:
             setup_models=setup_models_now,
         )
     except (RuntimeError, ValueError) as exc:
-        console.print(f"Setup was saved, but preparation failed: {exc}")
+        console.print(f"Setup was saved, but preparation failed: {exc}", markup=False)
         console.print("Retry with `uv run tonepath prepare`.")
         raise typer.Exit(code=1) from exc
 
@@ -473,11 +473,14 @@ def scan(path: Annotated[Path | None, typer.Argument(help="Optional local music 
     store = TonepathStore()
     try:
         summary = tonepath_preparation.scan_library(store, paths)
+    except RuntimeError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1) from exc
     finally:
         store.close()
 
     for message in summary.skipped_messages:
-        console.print(message)
+        console.print(message, markup=False)
     print_scan_summary(summary)
     if summary.skipped and summary.scanned_dirs == 0:
         raise typer.Exit(code=1)
@@ -517,7 +520,7 @@ def prepare(
             setup_models=setup_models and settings.models.allow_setup,
         )
     except (RuntimeError, ValueError) as exc:
-        console.print(f"Preparation failed: {exc}")
+        console.print(f"Preparation failed: {exc}", markup=False)
         raise typer.Exit(code=1) from exc
 
 
@@ -531,7 +534,7 @@ def run_cli_preparation(
     """Run shared preparation and render its progress for CLI users."""
 
     def render_event(event: PreparationEvent) -> None:
-        console.print(event.message)
+        console.print(event.message, markup=False)
 
     result = tonepath_preparation.run_preparation(
         PreparationOptions(
