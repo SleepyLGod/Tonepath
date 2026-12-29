@@ -24,7 +24,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised before dependency install
     raise RuntimeError("Tonepath CLI dependencies are missing. Run `uv sync` first.") from exc
 
-from tonepath.analysis import AnalysisProgress, analyze_library
+from tonepath.analysis import ANALYSIS_FEATURES, AnalysisProgress, analyze_library
 from tonepath.db import TonepathStore
 from tonepath.display import clean_metadata_text, display_artist, display_label, display_relative_path, display_title, path_timing
 from tonepath.doctor import run_doctor
@@ -896,8 +896,8 @@ def history_export_command(
 
 @app.command()
 def analyze(
-    features: Annotated[str, typer.Option(help="Feature tier: basic, vocalness, mir, tags, affect, or embedding.")] = "basic",
-    method: Annotated[str, typer.Option(help="Analysis method: spectral, audio-separator, demucs-cli, essentia, essentia-tf, or clap.")] = "spectral",
+    features: Annotated[str, typer.Option(help="Feature tier: basic, vocalness, mir, tags, affect, embedding, or sections.")] = "basic",
+    method: Annotated[str | None, typer.Option(help="Analysis method: spectral, audio-separator, demucs-cli, essentia, essentia-tf, clap, or ffmpeg (default for sections).")] = None,
     only_missing: Annotated[bool, typer.Option("--only-missing", help="Analyze only tracks missing the requested feature.")] = False,
     changed_only: Annotated[bool, typer.Option("--changed-only", help="Analyze only files changed since the last scan.")] = False,
     force: Annotated[bool, typer.Option("--force", help="Re-analyze tracks even when existing results are present.")] = False,
@@ -905,9 +905,9 @@ def analyze(
 ) -> None:
     """Run local audio feature analysis for scanned tracks."""
 
-    if features not in {"basic", "vocalness", "mir", "tags", "affect", "embedding"}:
-        raise typer.BadParameter("only basic, vocalness, mir, tags, affect, and embedding feature analysis are implemented")
-    if features == "vocalness" and method not in {"spectral", "audio-separator", "demucs-cli"}:
+    if features not in ANALYSIS_FEATURES:
+        raise typer.BadParameter("only basic, vocalness, mir, tags, affect, embedding, and sections are implemented")
+    if features == "vocalness" and method not in {None, "spectral", "audio-separator", "demucs-cli"}:
         raise typer.BadParameter("only spectral, audio-separator, and demucs-cli vocalness methods are implemented")
     if features == "mir" and method != "essentia":
         raise typer.BadParameter("only essentia is supported for mir analysis")
@@ -917,8 +917,8 @@ def analyze(
         raise typer.BadParameter("only essentia-tf is supported for affect analysis")
     if features == "embedding" and method != "clap":
         raise typer.BadParameter("only clap is supported for embedding analysis")
-    if features == "basic" and method != "spectral":
-        raise typer.BadParameter("--method is only supported with --features vocalness, mir, tags, affect, or embedding")
+    if features == "basic" and method not in {None, "spectral"}:
+        raise typer.BadParameter("--method is only supported with --features vocalness, mir, tags, affect, embedding, or sections")
     store = TonepathStore()
     try:
         try:
@@ -951,6 +951,9 @@ def print_analysis_progress(event: AnalysisProgress) -> None:
     console.print(f"[{event.index}/{event.total}] analyzing: {label}")
     if event.error is not None:
         console.print(f"error: {event.error}")
+        return
+    if event.section is not None:
+        console.print(f"{event.section.field}: {event.section.value}", markup=False)
         return
     if event.result is None:
         console.print("result: skipped")

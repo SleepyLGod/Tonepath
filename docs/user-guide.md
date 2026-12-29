@@ -275,6 +275,19 @@ uv run tonepath analyze --features mir --method essentia --limit 20
 
 Essentia MIR stores BPM, loudness, and energy in `track_features`, and stores descriptors such as key, scale, danceability, and dynamic complexity as source-attributed enrichment records. This is the preferred local route for rhythm, tonal, and energy features.
 
+Optional section evidence for already scanned files:
+
+```bash
+uv run tonepath analyze --features sections --only-missing
+uv run tonepath analyze --features sections --method essentia-tf --only-missing
+```
+
+The first command needs only FFmpeg. It reports the opening and ending 15 seconds, the middle's median short-term loudness, and the loudest sustained 15 seconds **inside the middle** with its start time. Levels are in LUFS, not instantaneous peaks. Tracks under 30 seconds are skipped; the sustained middle window requires 45 seconds. These fixed windows do not identify musical structure.
+
+The second command uses the installed local voice model to backfill the highest average over ten consecutive predictions (about 16 seconds) and its approximate start time. This is a model estimate, not proof of singing. New Essentia-TF tag analyses already save it without an extra inference pass.
+
+Each command prints and stores its own compact summary in `track_enrichment`. Neither raw frames nor audio clips are stored. Use `--limit 5` to try a small batch or `--force` to remeasure. These summaries do not change readiness, recommendations, or playback.
+
 Optional slow separation fallback:
 
 ```bash

@@ -27,9 +27,11 @@ from tonepath.model_runtime import (
     ensure_essentia_tf_runtime,
     run_essentia_tf_affect,
     run_essentia_tf_tags,
+    run_essentia_tf_voice,
 )
 from tonepath.models import EnrichmentRecord, Track, TrackFeatures
 from tonepath.scanner import audio_fingerprint, fingerprint, read_track
+from tonepath.sections import extract_loudness_sections, section_record, voice_summary
 
 
 FEATURE_SOURCE = "basic-local-analysis"
@@ -52,7 +54,7 @@ VOCALNESS_METHODS = {"spectral", "demucs-cli", "audio-separator"}
 TAGGING_METHODS = {"essentia", "essentia-tf"}
 AFFECT_METHODS = {"essentia-tf"}
 EMBEDDING_METHODS = {"clap"}
-ANALYSIS_FEATURES = {"basic", "vocalness", "mir", "tags", "affect", "embedding"}
+ANALYSIS_FEATURES = {"basic", "vocalness", "mir", "tags", "affect", "embedding", "sections"}
 
 
 @dataclass(frozen=True)
@@ -65,12 +67,13 @@ class AnalysisProgress:
     result: TrackFeatures | None = None
     runtime_sec: float | None = None
     error: str | None = None
+    section: EnrichmentRecord | None = None
 
 
 def analyze_library(
     store: TonepathStore,
     features: str = "basic",
-    method: str = "spectral",
+    method: str | None = None,
     *,
     only_missing: bool = False,
     changed_only: bool = False,
@@ -82,7 +85,14 @@ def analyze_library(
     """Analyze scanned local tracks and return analyzed/skipped counts."""
 
     if features not in ANALYSIS_FEATURES:
-        raise ValueError("Only basic, vocalness, mir, tags, affect, and embedding feature analysis are implemented.")
+        raise ValueError("Only basic, vocalness, mir, tags, affect, embedding, and sections are implemented.")
+    if method is None:
+        method = "ffmpeg" if features == "sections" else "spectral"
+    if features == "sections":
+        if method not in {"ffmpeg", "essentia-tf"}:
+            raise ValueError("Use ffmpeg or essentia-tf for sections.")
+        if method == "ffmpeg" and shutil.which("ffmpeg") is None:
+            raise RuntimeError("Loudness sections require ffmpeg on PATH.")
     if features == "vocalness" and method not in VOCALNESS_METHODS:
         raise ValueError("Only spectral, audio-separator, and demucs-cli vocalness methods are implemented.")
     if features == "mir" and method != "essentia":
@@ -103,7 +113,7 @@ def analyze_library(
         import_essentia_standard()
     if features == "tags" and method == "essentia":
         ensure_essentia_tagging_available()
-    if features == "tags" and method == "essentia-tf":
+    if features in {"tags", "sections"} and method == "essentia-tf":
         ensure_essentia_tf_runtime()
     if features == "affect" and method == "essentia-tf":
         ensure_essentia_tf_affect_runtime()
@@ -132,11 +142,21 @@ def analyze_library(
         if track.id is None or not track.path.exists():
             skipped += 1
             continue
-        existing = store.get_features(track.id)
+        existing = store.get_features(track.id) if features != "sections" else None
         started = time.monotonic()
         result: TrackFeatures | None = None
+        section = None
         try:
-            if features == "basic":
+            if features == "sections":
+                if method == "essentia-tf":
+                    summary = voice_summary(run_essentia_tf_voice(track.path))
+                    if summary is None:
+                        raise RuntimeError("Need ten valid voice predictions for a sustained section.")
+                else:
+                    summary = extract_loudness_sections(track.path, track.duration)
+                section = section_record(track.id, method, summary)
+                store.upsert_enrichment(section)
+            elif features == "basic":
                 result = analyze_track_basic(track, existing)
             elif features == "vocalness":
                 result = analyze_track_vocalness(track, existing, method=method, force=force)
@@ -156,11 +176,11 @@ def analyze_library(
             if progress is not None:
                 progress(AnalysisProgress(index, total, track, None, time.monotonic() - started, str(exc)))
             continue
-        if should_persist_result(existing, result, features, method):
+        if result is not None and should_persist_result(existing, result, features, method):
             store.upsert_features(result)
         analyzed += 1
         if progress is not None:
-            progress(AnalysisProgress(index, total, track, result, time.monotonic() - started))
+            progress(AnalysisProgress(index, total, track, result, time.monotonic() - started, section=section))
     return analyzed, skipped
 
 
@@ -186,8 +206,16 @@ def select_tracks_for_analysis(
             continue
         # Standalone analyze can run without a preceding scan.
         track = refresh_track_if_changed(store, track)
-        existing = store.get_features(track.id)
-        if not force and not track_needs_analysis(track, existing, features, method, only_missing, changed_only):
+        if force:
+            needed = True
+        elif features == "sections":
+            field = "sections:voice" if method == "essentia-tf" else "sections:loudness"
+            needed = not (only_missing or changed_only) or not any(
+                r.field == field and r.tier == "features" for r in store.list_enrichment(track.id)
+            )
+        else:
+            needed = track_needs_analysis(track, store.get_features(track.id), features, method, only_missing, changed_only)
+        if not needed:
             skipped += 1
             continue
         selected.append(track)
@@ -568,7 +596,13 @@ def analyze_track_tags(
         confidence="high" if vocalness is not None else (existing.confidence if existing else "low"),
     )
     source = ESSENTIA_TF_TAGS_FEATURE_SOURCE if method == "essentia-tf" else ESSENTIA_TAGS_FEATURE_SOURCE
-    return features, tag_enrichment_records(track.id, values, source=source)
+    records = tag_enrichment_records(track.id, values, source=source)
+    scores = values.get("voice_scores")
+    if method == "essentia-tf" and isinstance(scores, list):
+        summary = voice_summary(scores)
+        if summary is not None:
+            records.append(section_record(track.id, method, summary))
+    return features, records
 
 
 def analyze_track_affect(

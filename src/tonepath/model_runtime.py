@@ -511,6 +511,16 @@ def run_essentia_tf_tags(path: Path) -> dict[str, object]:
     return run_essentia_worker(path, status, "tags")
 
 
+def run_essentia_tf_voice(path: Path) -> list[float]:
+    """Backfill only the existing voice classifier, without running the tag heads."""
+
+    payload = run_essentia_worker(path, ensure_essentia_tf_runtime(), "voice")
+    scores = payload.get("voice_scores")
+    if not isinstance(scores, list):
+        raise RuntimeError("Essentia returned no voice predictions.")
+    return scores
+
+
 def run_essentia_tf_affect(path: Path) -> dict[str, object]:
     """Run the local Essentia TensorFlow affect worker for one audio file."""
 
@@ -542,13 +552,20 @@ def run_clap_text_embeddings(texts: list[str]) -> dict[str, object]:
 def run_essentia_worker(path: Path, status: RuntimeStatus, mode: str) -> dict[str, object]:
     """Run the local Essentia TensorFlow worker in the requested mode."""
 
-    completed = subprocess.run(
-        [str(status.python), str(status.runner), str(path), str(status.model_dir), mode],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
+    # Installed runtimes may predate the per-window output. Use the bundled
+    # worker without mutating the user's runtime or downloading anything.
+    worker = str(status.runner) if mode == "affect" else "-"
+    try:
+        completed = subprocess.run(
+            [str(status.python), worker, str(path), str(status.model_dir), mode],
+            input=None if mode == "affect" else ESSENTIA_TF_WORKER,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Essentia TensorFlow {mode} worker failed for {path.name}.") from exc
     if completed.returncode != 0:
         message = completed.stderr.strip() or completed.stdout.strip() or "Essentia TensorFlow tagging failed."
         raise RuntimeError(message)
@@ -693,14 +710,14 @@ def main() -> None:
         print(json.dumps(analyze_affect(audio, model_dir), ensure_ascii=False))
         return
 
-    print(json.dumps(analyze_tags(audio, model_dir), ensure_ascii=False))
+    voice = analyze_voice(audio, model_dir)
+    if mode == "tags":
+        voice["tags"].extend(analyze_tags(audio, model_dir))
+    print(json.dumps(voice, ensure_ascii=False))
 
 
-def analyze_tags(audio: np.ndarray, model_dir: Path) -> dict:
-    embeddings = TensorflowPredictEffnetDiscogs(
-        graphFilename=str(model_dir / "discogs-effnet-bs64-1.pb"),
-        output="PartitionedCall:1",
-    )(audio)
+def analyze_voice(audio: np.ndarray, model_dir: Path) -> dict:
+    """Return the original aggregate plus transient normalized frame scores."""
 
     tags = []
     voice_metadata = metadata_for(model_dir / "voice_instrumental-musicnn-msd-1.json")
@@ -715,6 +732,30 @@ def analyze_tags(audio: np.ndarray, model_dir: Path) -> dict:
     for index, score in top_scores(voice_scores, voice_labels, 2):
         tags.append([voice_labels[index], float(score)])
 
+    frames = []
+    vocalness = None
+    if voice_score is not None and instrumental_score is not None:
+        total = voice_score + instrumental_score
+        vocalness = None if total <= 0 else voice_score / total
+        predictions = np.asarray(voice_predictions)
+        totals = predictions.sum(axis=1)
+        if np.all(totals > 0):
+            index = [label.lower() for label in voice_labels].index("voice")
+            frames = (predictions[:, index] / totals).tolist()
+    elif voice_score is not None:
+        vocalness = voice_score
+
+    return {"vocalness": vocalness, "tags": tags, "voice_scores": frames}
+
+
+def analyze_tags(audio: np.ndarray, model_dir: Path) -> list:
+    """Collect the Discogs tag heads for ordinary tagging only."""
+
+    embeddings = TensorflowPredictEffnetDiscogs(
+        graphFilename=str(model_dir / "discogs-effnet-bs64-1.pb"),
+        output="PartitionedCall:1",
+    )(audio)
+    tags = []
     for head in EFFNET_HEADS:
         metadata = metadata_for(model_dir / f"{head}.json")
         predictions = TensorflowPredict2D(
@@ -727,15 +768,7 @@ def analyze_tags(audio: np.ndarray, model_dir: Path) -> dict:
             label = labels[index]
             value = float(score)
             tags.append([label, value])
-
-    vocalness = None
-    if voice_score is not None and instrumental_score is not None:
-        total = voice_score + instrumental_score
-        vocalness = None if total <= 0 else voice_score / total
-    elif voice_score is not None:
-        vocalness = voice_score
-
-    return {"vocalness": vocalness, "tags": tags}
+    return tags
 
 
 def analyze_affect(audio: np.ndarray, model_dir: Path) -> dict:
