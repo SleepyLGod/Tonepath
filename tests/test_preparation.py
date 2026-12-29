@@ -1,4 +1,5 @@
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import closing
@@ -11,6 +12,113 @@ from tonepath.db import TonepathStore
 from tonepath.display import METADATA_TITLE_FIELD
 from tonepath.models import EnrichmentRecord, TrackFeatures
 from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepare_mode, run_preparation, scan_library
+from tests.test_analysis import write_wave
+
+
+class ScanMoveTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.store = self.enterContext(closing(TonepathStore(self.root / "test.db")))
+        self.a, self.b = self.root / "a", self.root / "b"
+        self.a.mkdir()
+        self.b.mkdir()
+        self.old = self.a / "old.wav"
+        self.new = self.b / "new.wav"
+        write_wave(self.old, amplitude=9000)
+        scan_library(self.store, (self.a,))
+        self.track_id = self.store.track_id_for_path(str(self.old))
+        self.store.set_track_reaction(self.track_id, "liked")
+
+    def test_move_between_roots_in_either_order_and_retag(self) -> None:
+        from mutagen.id3 import TIT2
+        from mutagen.wave import WAVE
+
+        self.old.rename(self.new)
+        audio = WAVE(self.new)
+        audio.add_tags()
+        audio.tags.add(TIT2(encoding=3, text="Corrected"))
+        audio.save()
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 0)
+        self.assertEqual(self.store.get_track(self.track_id).path, self.new)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
+        self.new.rename(self.old)
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 0)
+        self.assertEqual(self.store.get_track(self.track_id).path, self.old)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+        self.assertEqual(len(self.store.list_tracks()), 1)
+
+    def test_failed_metadata_write_rolls_back_the_move(self) -> None:
+        self.old.rename(self.new)
+        with patch.object(self.store, "_write_track", side_effect=RuntimeError("write failed")):
+            with self.assertRaisesRegex(RuntimeError, "write failed"):
+                scan_library(self.store, (self.a, self.b))
+        self.assertEqual(self.store.get_track(self.track_id).path, self.old)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
+    def test_hard_link_keeps_both_paths(self) -> None:
+        self.new.hardlink_to(self.old)
+        scan_library(self.store, (self.a, self.b))
+        self.assertEqual(self.store.get_track(self.track_id).path, self.old)
+        self.assertEqual(len(self.store.list_tracks()), 2)
+
+    def test_case_only_rename_preserves_identity(self) -> None:
+        target = self.old.rename(self.a / "OLD.wav")
+        scan_library(self.store, (self.a,))
+        self.assertEqual(self.store.get_track(self.track_id).path, target)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
+    def test_move_with_overlapping_scan_roots_has_one_destination(self) -> None:
+        self.old.rename(self.new)
+        summary = scan_library(self.store, (self.root, self.b))
+        self.assertEqual((summary.total, summary.pruned), (1, 0))
+        self.assertEqual(self.store.get_track(self.track_id).path, self.new)
+
+    def test_source_replaced_at_same_time_does_not_transfer_reaction(self) -> None:
+        self.old.rename(self.new)
+        write_wave(self.old, amplitude=100)
+        scan_library(self.store, (self.a, self.b))
+        self.assertEqual(len(self.store.list_tracks()), 2)
+        self.assertEqual(self.store.list_track_reactions(), [])
+
+    def test_copy_is_independent_and_keeps_original_preference(self) -> None:
+        shutil.copy2(self.old, self.new)
+        scan_library(self.store, (self.a, self.b))
+        self.assertEqual(self.store.track_id_for_path(str(self.old)), self.track_id)
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+        copy_id = self.store.track_id_for_path(str(self.new))
+        self.assertIsNotNone(copy_id)
+        self.assertNotEqual(copy_id, self.track_id)
+        self.assertIsNone(self.store.get_track_reaction(copy_id))
+
+    def test_ambiguous_destinations_do_not_inherit_reaction(self) -> None:
+        self.old.rename(self.new)
+        shutil.copy2(self.new, self.a / "another.wav")
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 1)
+        self.assertEqual(self.store.list_track_reactions(), [])
+
+    def test_ambiguous_sources_do_not_transfer_either_reaction(self) -> None:
+        duplicate = self.a / "duplicate.wav"
+        shutil.copy2(self.old, duplicate)
+        scan_library(self.store, (self.a,))
+        self.store.set_track_reaction(self.store.track_id_for_path(str(duplicate)), "disliked")
+        duplicate.rename(self.root / "outside.wav")
+        self.old.rename(self.new)
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 2)
+        self.assertEqual(self.store.list_track_reactions(), [])
+
+    def test_unscanned_source_is_untouched(self) -> None:
+        self.old.rename(self.new)
+        scan_library(self.store, (self.b,))
+        self.assertEqual(self.store.get_track(self.track_id).path, self.old)
+        self.assertEqual(len(self.store.list_tracks()), 2)
+
+    def test_no_audio_fingerprint_does_not_use_sampled_file_hash(self) -> None:
+        self.store.conn.execute("UPDATE tracks SET audio_hash = NULL")
+        self.store.conn.commit()
+        self.old.rename(self.new)
+        self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 1)
+        self.assertEqual(self.store.list_track_reactions(), [])
 
 
 class PreparationServiceTest(unittest.TestCase):

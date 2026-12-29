@@ -1918,7 +1918,7 @@ class TonepathApp(App[None]):
         self.pending_seek_sec = 0.0
         if self.runner is None or self.playback is None:
             return
-        candidate = self.runner.current()
+        candidate = self.runner.current(refresh_path=True)
         if candidate is None:
             self.playback_status = "Finished" if self.runner.queue else "No tracks"
             self.log_event("No current track to play.")

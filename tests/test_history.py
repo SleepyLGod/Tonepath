@@ -19,6 +19,7 @@ from tonepath.history import (
 )
 from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
+from tonepath.preparation import scan_library
 from tonepath.scanner import fingerprint, read_track
 from tonepath.session import SessionRunner
 from tonepath.tui_history import history_replay_status
@@ -397,6 +398,7 @@ class HistoryDomainTest(unittest.TestCase):
 class RecordingHistoryTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(self.root / "home")}))
         self.store = TonepathStore(self.root / "tonepath.db")
         self.addCleanup(self.store.close)
         self.path = self.root / "original.wav"
@@ -407,6 +409,29 @@ class RecordingHistoryTest(unittest.TestCase):
         self.session_id = HistoryDomainTest.save_queue(self.store, [self.track_id])
         self.store.record_feedback("skip", session_id=self.session_id, track_id=self.track_id)
         self.session = load_history(self.store, self.session_id).session
+
+    def test_rescan_follows_renamed_recording_without_rewriting_history(self) -> None:
+        loaded = SessionRunner(self.store, "focus", initial_queue=prepare_replay(self.store, self.session_id).candidates)
+        play = self.store.start_play(self.session_id, self.track_id)
+        self.store.end_play(play)
+        moved = self.path.rename(self.root / "renamed.wav")
+        self.assertEqual(scan_library(self.store, (self.root,)).pruned, 0)
+        self.assertEqual(self.store.get_track(self.track_id).title, "renamed")
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "disliked")
+        self.assertEqual(self.store.get_features(self.track_id).energy, 0.3)
+        record = load_history(self.store, self.session_id)
+        self.assertEqual(record.queue[0].path, self.path)
+        self.assertEqual(record.feedback[0].track_id, self.track_id)
+        self.assertEqual(self.store.conn.execute("SELECT track_id FROM plays").fetchone()[0], self.track_id)
+        saved = saved_selection(self.store, self.session_id, self.track_id)
+        self.assertEqual((saved.track.path, saved.track.title), (moved, "original"))
+        replay = prepare_replay(self.store, self.session_id)
+        self.assertEqual(replay.candidates[0].track.path, moved)
+        output = export_history_bundle(self.store, self.session_id, self.root / "bundle")
+        self.assertIn(str(moved), (output / "playlist.m3u8").read_text())
+        self.assertEqual(loaded.current(refresh_path=True).track.path, moved)
+        loaded.toggle_track_reaction("liked")
+        self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
 
     def test_retag_preserves_reaction_analysis_and_replay(self) -> None:
         from mutagen.id3 import TIT2

@@ -74,13 +74,19 @@ class SessionRunner:
         request = replace(self.base_plan.request, no_vocals=self.force_no_vocals)
         return SessionPlan(request=request, phases=phases)
 
-    def current(self) -> CandidateScore | None:
+    def current(self, *, refresh_path: bool = False) -> CandidateScore | None:
         """Return the current candidate if one exists."""
 
         self.discard_erased_preferences()
         if self.current_index >= len(self.queue):
             return None
-        return self.queue[self.current_index]
+        candidate = self.queue[self.current_index]
+        track = candidate.track
+        if refresh_path and track.id is not None and track.audio_hash:
+            indexed = self.store.get_track(track.id)
+            if indexed and indexed.path != track.path and indexed.audio_hash == track.audio_hash:
+                candidate = replace(candidate, track=replace(track, path=indexed.path))
+        return candidate
 
     def upcoming(self, limit: int | None = None) -> list[CandidateScore]:
         """Return upcoming candidates after the current track."""
@@ -129,7 +135,7 @@ class SessionRunner:
             matches = (
                 indexed is not None
                 and indexed.audio_hash in (None, track.audio_hash)
-                and audio_fingerprint(track.path) == track.audio_hash
+                and audio_fingerprint(indexed.path) == track.audio_hash
             )
         else:
             matches = indexed is not None and indexed.file_hash == track.file_hash

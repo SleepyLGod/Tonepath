@@ -131,7 +131,10 @@ def saved_selection(store: TonepathStore, session_id: int, track_id: int) -> Can
         return None
     matches = [
         _queue_item(store, row, verify=True) for row in store.session_queue_items(session_id)
-        if row["track_id"] == track_id and Path(str(row["track_path"])) == track.path
+        if row["track_id"] == track_id and (
+            Path(str(row["track_path"])) == track.path
+            or (track.audio_hash and row["audio_hash"] == track.audio_hash)
+        )
     ]
     if len(matches) != 1 or not matches[0].playable:
         return None

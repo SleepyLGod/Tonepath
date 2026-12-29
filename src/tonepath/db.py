@@ -223,14 +223,22 @@ class TonepathStore:
             (TRACK_REACTIONS_MIGRATION_KEY,),
         )
 
-    def upsert_track(self, track: Track) -> int:
+    def upsert_track(self, track: Track, *, moved_from: Track | None = None) -> int:
         """Insert or update a local track and return its database id."""
 
         # A scan must not publish the new fingerprint alongside the old recording's evidence.
         with self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
+            if moved_from is not None:
+                # Keep the original id and all its links; never overwrite another indexed path.
+                updated = self.conn.execute(
+                    "UPDATE tracks SET path = ? WHERE id = ? AND path = ? AND audio_hash = ?",
+                    (str(track.path), moved_from.id, str(moved_from.path), track.audio_hash),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("Library changed during scan. Please scan again.")
             previous = self.conn.execute(
-                "SELECT id, file_hash, audio_hash FROM tracks WHERE path = ?", (str(track.path),)
+                "SELECT id, file_hash, audio_hash, title FROM tracks WHERE path = ?", (str(track.path),)
             ).fetchone()
             if previous is not None:
                 key = (previous["id"],)
@@ -244,7 +252,7 @@ class TonepathStore:
                     self.conn.execute("UPDATE plays SET track_id = NULL WHERE track_id = ?", key)
                     self.conn.execute("UPDATE feedback SET track_id = NULL WHERE track_id = ?", key)
                     self.conn.execute("UPDATE session_queue_items SET track_id = NULL WHERE track_id = ?", key)
-                if replaced or changed:
+                if replaced or changed or previous["title"] != track.title:
                     self.conn.execute("DELETE FROM track_enrichment WHERE track_id = ? AND source = 'local-metadata'", key)
             return self._write_track(track)
 

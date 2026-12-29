@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,30 +79,58 @@ def resolve_prepare_mode(configured_mode: str, *, fast: bool, full: bool) -> str
     return mode
 
 
+def _recording_moves(
+    known: list[Track], found: dict[Path, Track], roots: list[Path],
+) -> dict[Path, Track]:
+    """Match only one missing source to one new path in this scan, never by tags or file samples."""
+
+    indexed = {track.path for track in known}
+    added: dict[str, list[Path]] = defaultdict(list)
+    missing: dict[str, list[Track]] = defaultdict(list)
+    for path, track in found.items():
+        if path not in indexed and track.audio_hash:
+            added[track.audio_hash].append(path)
+    for track in known:
+        if not track.audio_hash or track.audio_hash not in added or track.path in found:
+            continue
+        if any(track.path.is_relative_to(root) for root in roots):
+            missing[track.audio_hash].append(track)
+    moves = {}
+    for digest, sources in missing.items():
+        if len(sources) != 1 or len(added[digest]) != 1:
+            continue
+        source, target = sources[0], added[digest][0]
+        # On case-insensitive volumes a case-only rename still resolves at the old spelling.
+        if not source.path.exists() or source.path.samefile(target):
+            moves[target] = source
+    return moves
+
+
 def scan_library(store: TonepathStore, paths: tuple[Path, ...]) -> ScanSummary:
     """Scan local paths into an existing store and prune missing files."""
 
-    total = 0
-    scanned_dirs = 0
-    skipped = 0
-    pruned = 0
+    roots: list[Path] = []
+    found: dict[Path, Track] = {}
     skipped_messages: list[str] = []
     for music_dir in paths:
         try:
             tracks = scan_directory(music_dir)
         except (FileNotFoundError, NotADirectoryError) as exc:
-            skipped += 1
             skipped_messages.append(f"Skipping {music_dir}: {exc}")
             continue
-        for track in tracks:
-            store.upsert_track(track)
-        pruned += store.prune_missing_tracks_under(music_dir, {track.path for track in tracks})
-        total += len(tracks)
-        scanned_dirs += 1
+        roots.append(music_dir.expanduser().resolve())
+        found.update((track.path, track) for track in tracks)
+
+    # Discover both ends of cross-folder moves before pruning either folder.
+    moves = _recording_moves(store.list_tracks(), found, roots)
+    for path, track in found.items():
+        store.upsert_track(track, moved_from=moves.get(path))
+    present = set(found)
+    pruned = sum(store.prune_missing_tracks_under(root, present) for root in roots)
     return ScanSummary(
-        total=total,
-        scanned_dirs=scanned_dirs,
-        skipped=skipped,
+        total=len(found),
+        scanned_dirs=len(roots),
+        skipped=len(skipped_messages),
         pruned=pruned,
         skipped_messages=tuple(skipped_messages),
     )
