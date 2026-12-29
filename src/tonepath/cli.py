@@ -123,6 +123,7 @@ from tonepath.readiness import (
     quality_check_hint,
     readiness_blocks_session,
     readiness_label,
+    requires_tags,
     status_next_action,
 )
 from tonepath.scanner import recording_matches_file
@@ -460,6 +461,7 @@ def listen(
         run_planned_session(
             store, plan, dry_run=dry_run, background=background, limit_per_phase=limit_per_phase,
             preferences=preferences.after_reset(store.preference_generation()),
+            require_tags=requires_tags(runtime_ready, settings),
         )
     finally:
         store.close()
@@ -596,12 +598,15 @@ def run_planned_session(
     background: bool,
     limit_per_phase: int | None,
     preferences: PreferenceSnapshot | None = None,
+    require_tags: bool | None = None,
 ) -> None:
     """Create and optionally play one already-planned session."""
 
-    candidates = select_path(store, plan, limit_per_phase=limit_per_phase, preferences=preferences)
+    candidates = select_path(
+        store, plan, limit_per_phase=limit_per_phase, preferences=preferences, require_tags=require_tags,
+    )
     if not candidates:
-        console.print(empty_path_guidance(store))
+        console.print(empty_path_guidance(store, require_tags=require_tags))
         raise typer.Exit(code=1)
 
     console.print(path_timing(plan, candidates))

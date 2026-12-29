@@ -1159,7 +1159,7 @@ def eval_candidates(store: TonepathStore, plan: SessionPlan, limit: int, profile
     """Return a small balanced candidate set for evaluation output."""
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
-    return select_path(store, plan, limit_per_phase=per_phase, profile_enabled=profile_enabled)[:limit]
+    return select_path(store, plan, limit_per_phase=per_phase, profile_enabled=profile_enabled, diagnostic=True)[:limit]
 
 
 def candidate_to_eval_row(store: TonepathStore, candidate: CandidateScore) -> dict[str, object]:

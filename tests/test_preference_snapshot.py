@@ -50,6 +50,7 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         path = config.app_home().parent / "song.wav"
         write_wave(path, amplitude=100)
         track_id = self.store.upsert_track(read_track(path))
+        self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         self.store.set_track_reaction(track_id, "liked")
         liked = self.store.preference_snapshot()
         self.store.set_track_reaction(track_id, "disliked")
@@ -65,6 +66,8 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(track_id, picks(disliked))
         write_wave(moved, amplitude=500)
         self.assertEqual(self.store.upsert_track(read_track(moved)), track_id)
+        self.assertNotIn(track_id, picks(liked))
+        self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         self.assertNotIn("you liked this track", picks(liked)[track_id].reasons)
         self.assertIn(track_id, picks(disliked))
 

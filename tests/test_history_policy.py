@@ -14,6 +14,7 @@ from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.history import create_replay_session, prepare_replay
 from tonepath.memory import add_memory_log, read_memory_logs
+from tonepath.models import TrackFeatures
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import PlaybackController
 from tonepath.session import SessionRunner
@@ -29,7 +30,8 @@ class HistoryPolicyTest(unittest.TestCase):
         self.store = TonepathStore()
         self.addCleanup(self.store.close)
         for i in range(8):
-            add_track(self.store, tmp, f"song-{i}.mp3")
+            track_id = add_track(self.store, tmp, f"song-{i}.mp3")
+            self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         self.original = SessionRunner(self.store, "original focus").session_id
         config.write_config(replace(self.settings, privacy=config.PrivacyConfig(store_play_history=False)))
 

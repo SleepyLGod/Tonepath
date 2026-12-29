@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from tonepath.cli import app
 from tonepath.db import TonepathStore
-from tonepath.models import Track
+from tonepath.models import Track, TrackFeatures
 from tonepath.planner import plan_session
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY
@@ -30,7 +30,8 @@ class CurrentPlaybackTest(unittest.TestCase):
         self.store = TonepathStore()
         self.addCleanup(self.store.close)
         for name in ("first", "second", "third"):
-            add_track(self.store, tmp, f"{name}.mp3", title=name)
+            track_id = add_track(self.store, tmp, f"{name}.mp3", title=name)
+            self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         runner = SessionRunner(self.store, "sleep", limit_per_phase=1)
         self.first, self.second = runner.queue[:2]
         self.session = runner.session_id
@@ -242,7 +243,7 @@ class CliPlaybackTest(unittest.TestCase):
         store = TonepathStore()
         path = Path(tmp) / "song.mp3"
         path.write_bytes(b"not real audio")
-        store.upsert_track(
+        track_id = store.upsert_track(
             Track(
                 id=None,
                 path=path,
@@ -256,6 +257,7 @@ class CliPlaybackTest(unittest.TestCase):
                 format="mp3",
             )
         )
+        store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         store.close()
 
 

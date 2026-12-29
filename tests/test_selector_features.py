@@ -16,8 +16,8 @@ class SelectorFeaturesTest(unittest.TestCase):
         self.addCleanup(store.close)
         favorite = store.upsert_track(replace(track_for(tmp, "favorite.wav", artist="Favorite"), duration=120))
         other = store.upsert_track(replace(track_for(tmp, "other.wav"), duration=125))
-        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.1))
-        store.upsert_features(TrackFeatures(favorite, energy=.4, vocalness=.1))
+        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.1, bpm=90, loudness=-16))
+        store.upsert_features(TrackFeatures(favorite, energy=.4, vocalness=.1, bpm=90, loudness=-16))
         store.set_track_reaction(favorite, "liked")
         plan = SessionPlan(SessionRequest("focus", "neutral", "focus", 120, time_mode="duration"),
                            (SessionPhase("focus", 0, 120, .4, .5, .4),))
@@ -43,10 +43,10 @@ class SelectorFeaturesTest(unittest.TestCase):
         store.set_track_reaction(favorite, "liked")
         plan = SessionPlan(SessionRequest("focus", "neutral", "focus", 120, no_vocals=True),
                            (SessionPhase("focus", 0, 120, .4, .5, .4, "avoid"),))
-        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.45))
+        store.upsert_features(TrackFeatures(other, energy=.4, vocalness=.45, bpm=90, loudness=-16))
         for energy, vocalness, expected in ((.7, .1, other), (.4, .8, other), (.4, .37, favorite)):
             with self.subTest(energy=energy, vocalness=vocalness):
-                store.upsert_features(TrackFeatures(favorite, energy=energy, vocalness=vocalness))
+                store.upsert_features(TrackFeatures(favorite, energy=energy, vocalness=vocalness, bpm=90, loudness=-16))
                 self.assertEqual(select_path(store, plan)[0].track.id, expected)
 
     def test_lower_energy_scores_higher_for_low_energy_phase(self) -> None:

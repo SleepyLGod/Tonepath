@@ -581,6 +581,26 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.library_status.missing_features, 1)
                     await pilot.press("q")
 
+    async def test_partial_library_keeps_pending_songs_out_of_requests_and_feedback(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        ready = {self.add_ready_track(store, tmp, name) for name in ("a.mp3", "b.mp3")}
+        pending = self.add_track(store, tmp, "pending.mp3")
+        app = TonepathApp()
+        async with app.run_test() as pilot:
+            self.assertIn("2 ready, 1 pending", app.query_one("#now-playing").render().plain)
+            app.query_one("#prompt-input", Input).value = "focus"
+            await pilot.press("enter")
+            self.assertEqual({c.track.id for c in app.runner.queue}, ready)
+            await pilot.press("v")
+            self.assertTrue(app.runner.force_no_vocals)
+            self.assertEqual({c.track.id for c in app.runner.queue}, ready)
+            store.upsert_features(TrackFeatures(pending, energy=.4, bpm=90, loudness=-16))
+            await pilot.press("/", "enter")
+            self.assertEqual({c.track.id for c in app.runner.queue}, ready | {pending})
+
     async def test_tui_review_files_blocks_prompt_submit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):

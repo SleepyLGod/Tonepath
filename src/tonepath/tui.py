@@ -45,7 +45,9 @@ from tonepath.profile import (
     profile_learning_hint,
     save_suggestions,
 )
-from tonepath.readiness import LibraryStatus, library_status, readiness_blocks_session, readiness_label, status_next_action
+from tonepath.readiness import (
+    LibraryStatus, library_status, readiness_blocks_session, readiness_label, requires_tags, status_next_action,
+)
 from tonepath.session import SessionRunner
 from tonepath.tui_path import format_clock, gradient, phase_color, queue_changes, rail, render_path, spaced
 from tonepath.selector import empty_path_guidance
@@ -555,6 +557,8 @@ class TonepathApp(App[None]):
         self.playback = PlaybackController(self.store)
         if readiness_blocks_session(self.readiness):
             self.log_event(f"Library is not ready: {self.readiness}. {self.readiness_action}")
+        elif self.readiness == "Partially ready":
+            self.log_event(self.readiness_action)
         elif not self.model_runtime_ready:
             self.log_event("Better vocalness is available after `uv run tonepath models setup essentia-tf`.")
         if self.initial_prompt is None:
@@ -1874,7 +1878,10 @@ class TonepathApp(App[None]):
             self.refresh_session_view()
             return
         try:
-            new_runner = SessionRunner(self.store, result.prompt, plan=result.plan, preferences=preferences)
+            new_runner = SessionRunner(
+                self.store, result.prompt, plan=result.plan, preferences=preferences,
+                require_tags=requires_tags(self.model_runtime_ready, config.load_config()),
+            )
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
             self.request_status_message = (
                 f"Could not activate planned path: {exc}. Current path is unchanged."
@@ -1899,7 +1906,7 @@ class TonepathApp(App[None]):
         if result.intent_note:
             self.log_event(result.intent_note)
         if not new_runner.queue:
-            self.request_status_message = empty_path_guidance(self.store)
+            self.request_status_message = empty_path_guidance(self.store, require_tags=new_runner.require_tags)
         elif result.history_source_session_id is None:
             self.request_status_message = f"Ready. Press Space to play. Session: {result.prompt}"
         else:
@@ -2443,6 +2450,8 @@ class TonepathApp(App[None]):
         self.refresh_readiness()
         if readiness_blocks_session(self.readiness):
             guidance = f"Library is not ready: {self.readiness}. {self.readiness_action}"
+        elif self.readiness == "Partially ready":
+            guidance = self.readiness_action
         elif not self.model_runtime_ready:
             guidance = "Ready for playback. Better vocalness is available after `uv run tonepath models setup essentia-tf`."
         else:
@@ -2507,7 +2516,11 @@ class TonepathApp(App[None]):
         state.append(separator + self.playback_mode, style=palette.text)
         ai = self.status_ai_label(settings)
         if self.size.width >= 104:
-            state.append(f"{separator}{self.library_count()} tracks", style=palette.muted)
+            if self.library_status and self.readiness == "Partially ready":
+                ready = self.library_status.ready_count(self.model_runtime_ready, settings)
+                state.append(f"{separator}{ready}/{self.library_count()} ready", style=palette.muted)
+            else:
+                state.append(f"{separator}{self.library_count()} tracks", style=palette.muted)
         if brand.cell_len + state.cell_len + len(ai) + len(separator) + 1 > self.size.width - 6:
             ai = ai.partition(":")[0]
         state.append(separator + ai, style=palette.muted)

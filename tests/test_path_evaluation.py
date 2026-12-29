@@ -78,8 +78,8 @@ class PathEvaluationTest(unittest.TestCase):
 
     def test_feedback_does_not_claim_change_without_evidence(self) -> None:
         with self.store.conn:
-            self.store.conn.execute("UPDATE track_features SET energy=NULL")
-        report, = self.feedback("focus", "--action", "quieter")
+            self.store.conn.execute("UPDATE track_features SET vocalness=NULL")
+        report, = self.feedback("focus", "--action", "no-vocals")
         self.assertEqual(report["next"]["direction"], "unknown")
         self.assertEqual(report["remaining"]["direction"], "unknown")
         self.assertIsNone(report["error_change_sec"])
@@ -293,9 +293,10 @@ class PathEvaluationTest(unittest.TestCase):
         self.store.set_track_reaction(1, "liked")
         original = config.load_config()
         config.write_config(replace(original, music_dirs=(str(kept),)))
-        self.assertEqual([row["track"]["id"] for row in self.report("focus")["queue"]], [active_id])
+        self.assertFalse(self.report("focus")["queue"])
         self.assertNotEqual(self.cli.invoke(app, ["listen", "focus", "--dry-run"]).exit_code, 0)
         self.store.upsert_features(TrackFeatures(active_id, bpm=90, loudness=-20, energy=.4))
+        self.assertEqual([row["track"]["id"] for row in self.report("focus")["queue"]], [active_id])
         result = self.cli.invoke(app, ["listen", "focus", "--dry-run"])
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("only.mp3", result.output)
@@ -520,6 +521,7 @@ class PathEvaluationTest(unittest.TestCase):
             self.assertNotIn(18, ids)
             self.assertIn(2, ids)
         self.assertIsNone(pair["evidence"]["vocalness"]["comparison"]["mean"])
+        self.assertEqual(pair["evidence"]["vocalness"]["known_candidates"], 1)
 
     def test_compare_request_shows_direction_and_queue_changes(self) -> None:
         self.store.set_track_reaction(1, "liked")
@@ -541,14 +543,14 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(pair["changes"], [])
         self.assertEqual(pair["evidence"]["vocalness"]["range"], [.1, .1])
 
-    def test_compare_request_uses_timed_pool_and_reports_partial_evidence(self) -> None:
+    def test_compare_request_uses_only_timed_and_analyzed_tracks(self) -> None:
         with self.store.conn:
             self.store.conn.execute("UPDATE tracks SET duration = NULL WHERE id = 18")
             self.store.conn.execute("UPDATE track_features SET energy = .99 WHERE track_id = 18")
             self.store.conn.execute("UPDATE track_features SET bpm = NULL WHERE track_id = 1")
         pair = self.report("focus for 10 minutes", "--compare-request", "quiet focus for 10 minutes")
         self.assertEqual(pair["added"], ["low_stimulation"])
-        self.assertEqual(pair["scoring"][0]["compared"], 17)
+        self.assertEqual(pair["scoring"][0]["compared"], 16)
         self.assertEqual(pair["evidence"]["energy"]["range"], [.4, .4])
         self.assertEqual(pair["evidence"]["bpm"]["known_candidates"], 16)
         self.assertEqual(pair["evidence"]["bpm"]["baseline"]["mean"], 90)

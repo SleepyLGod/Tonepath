@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from tonepath import config
 from tonepath.analysis import AnalysisProgress
 from tonepath.cli import app
 from tonepath.db import TonepathStore
-from tonepath.models import Track, TrackFeatures
+from tonepath.models import EnrichmentRecord, Track, TrackFeatures
 from tonepath.readiness import suggested_music_dir
 from tonepath.scanner import read_track
 
@@ -312,6 +313,32 @@ class CliPrepareStatusTest(unittest.TestCase):
             self.assertIn("Missing analysis files", result.output)
             self.assertIn("Bad - unknown", result.output)
             self.assertIn("Review or replace files with missing analysis", result.output)
+
+    def test_model_evidence_must_be_complete_on_the_same_track(self) -> None:
+        music = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(music / "home")}))
+        self.enterContext(patch("tonepath.cli.model_runtime_status", return_value=SimpleNamespace(ready=True)))
+        settings = config.preset_config("private", music_dir=music)
+        config.write_config(settings)
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        first = store.upsert_track(track_for(music / "first.mp3", "First", None))
+        second = store.upsert_track(track_for(music / "second.mp3", "Second", None))
+        store.upsert_features(TrackFeatures(first, bpm=90, loudness=-16, energy=.4, vocalness=.2))
+        store.upsert_features(TrackFeatures(second, bpm=90, loudness=-16, energy=.4))
+        tag = EnrichmentRecord(second, "tag:ambient", "0.8", "features", "test", "high")
+        store.upsert_enrichment(tag)
+        cli = CliRunner()
+        args = ["listen", "focus", "--dry-run"]
+        self.assertEqual(cli.invoke(app, args).exit_code, 1)
+        store.upsert_enrichment(replace(tag, track_id=first))
+        self.assertIn("Partially ready", cli.invoke(app, ["status"]).output)
+        result = cli.invoke(app, args)
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("first.mp3", result.output)
+        self.assertNotIn("second.mp3", result.output)
+        config.write_config(replace(settings, models=replace(settings.models, mode="fast")))
+        self.assertIn("second.mp3", cli.invoke(app, args).output)
 
     def test_status_reports_tracks_outside_configured_dirs_and_dirty_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

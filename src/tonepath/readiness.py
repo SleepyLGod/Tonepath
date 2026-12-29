@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from tonepath import config as tonepath_config
 from tonepath.db import TonepathStore
 from tonepath.display import dirty_metadata_issues, display_label, display_relative_path, duplicate_track_count
 from tonepath.library import library_scope
+from tonepath.model_runtime import model_runtime_status
 from tonepath.models import Track
 
 
@@ -31,12 +33,21 @@ class LibraryStatus:
     tracks_outside_music_dirs: int = 0
     suggested_music_dir: str | None = None
     missing_analysis_tracks: tuple[str, ...] = ()
+    tagged_mir: int = 0
+
+    def ready_count(self, runtime_ready: bool, settings: tonepath_config.TonepathConfig) -> int:
+        """Count tracks meeting all requirements of the current analysis mode."""
+
+        return self.tagged_mir if requires_tags(runtime_ready, settings) else self.mir
 
 
-def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = None) -> LibraryStatus:
-    """Report readiness for the same tracks that preparation and selection use."""
+def requires_tags(runtime_ready: bool, settings: tonepath_config.TonepathConfig) -> bool:
+    """Use model evidence only when preparation can provide it."""
 
-    tracks, outside = library_scope(store, effective_metadata=True, roots=roots)
+    return runtime_ready and settings.models.mode != "fast"
+
+
+def _coverage(store: TonepathStore, tracks: list[Track]) -> dict[int, sqlite3.Row]:
     active_ids = {track.id for track in tracks}
     rows = store.conn.execute(
         """
@@ -48,7 +59,31 @@ def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = Non
         LEFT JOIN track_features f ON f.track_id = t.id
         """
     )
-    coverage = {row["id"]: row for row in rows if row["id"] in active_ids}
+    return {row["id"]: row for row in rows if row["id"] in active_ids}
+
+
+def _prepared_ids(coverage: dict[int, sqlite3.Row], require_tags: bool) -> set[int]:
+    return {
+        track_id for track_id, row in coverage.items()
+        if row["mir"] and (not require_tags or (row["vocalness"] and row["tags"]))
+    }
+
+
+def prepared_ids(store: TonepathStore, tracks: list[Track], require_tags: bool | None = None) -> set[int]:
+    """Check current evidence again on each selection, including feedback rebuilds."""
+
+    if require_tags is None:
+        require_tags = store.path == tonepath_config.db_path() and requires_tags(
+            model_runtime_status().ready, tonepath_config.load_config()
+        )
+    return _prepared_ids(_coverage(store, tracks), require_tags)
+
+
+def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = None) -> LibraryStatus:
+    """Report readiness for the same tracks that preparation and selection use."""
+
+    tracks, outside = library_scope(store, effective_metadata=True, roots=roots)
+    coverage = _coverage(store, tracks)
     missing = [track for track in tracks if not coverage[track.id]["mir"]]
     features = sum(row["features"] for row in coverage.values())
     return LibraryStatus(
@@ -57,6 +92,7 @@ def library_status(store: TonepathStore, *, roots: tuple[Path, ...] | None = Non
         missing_features=len(tracks) - features,
         vocalness=sum(row["vocalness"] for row in coverage.values()),
         mir=len(tracks) - len(missing),
+        tagged_mir=len(_prepared_ids(coverage, require_tags=True)),
         tags=sum(row["tags"] for row in coverage.values()),
         affect=sum(row["affect"] for row in coverage.values()),
         dirty_metadata=sum(1 for track in tracks if dirty_metadata_issues(track)),
@@ -96,6 +132,9 @@ def status_next_action(status: LibraryStatus, runtime_ready: bool, settings: ton
         if status.suggested_music_dir:
             return "Run `uv run tonepath prepare` for the configured folders, or use `tonepath config add-music-dir` to include another folder."
         return "Add a music directory, then run `uv run tonepath prepare`."
+    ready = status.ready_count(runtime_ready, settings)
+    if 0 < ready < status.tracks:
+        return f"{ready} ready, {status.tracks - ready} pending. Play now or run `uv run tonepath prepare` to analyze the rest."
     if status.missing_features or status.mir < status.tracks:
         if status.features > 0 or status.mir > 0:
             return "Review or replace files with missing analysis, then run `uv run tonepath prepare`."
@@ -118,6 +157,8 @@ def readiness_label(status: LibraryStatus, runtime_ready: bool, settings: tonepa
 
     if status.tracks == 0:
         return "Needs setup"
+    if 0 < status.ready_count(runtime_ready, settings) < status.tracks:
+        return "Partially ready"
     if status.missing_features or status.mir < status.tracks:
         if status.features > 0 or status.mir > 0:
             return "Review files"

@@ -21,6 +21,7 @@ from tonepath.models import (
     CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
     SessionPlan, SessionPhase, Track, TrackFeatures,
 )
+from tonepath.readiness import prepared_ids
 
 
 EnergyFeedback = tuple[FeedbackType, Sequence[CandidateScore]]
@@ -63,6 +64,24 @@ SLEEP_CALM_RISK_LABELS = {
 }
 
 
+def recommendation_tracks(
+    store: TonepathStore, preferences: PreferenceSnapshot, *, excluded_track_ids: set[int] | None = None,
+    diagnostic: bool = False, require_tags: bool | None = None,
+) -> list[Track]:
+    """Filter by analysis without losing Dislikes attached to unprepared copies."""
+
+    tracks, _ = library_scope(store, effective_metadata=True)
+    ready = prepared_ids(store, tracks, require_tags)
+    used_ids = excluded_track_ids or set()
+    used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
+    # Only diagnostic samples may explain a completely unprepared library.
+    return [
+        track for track in without_disliked_tracks(tracks, preferences)
+        if (track.id in ready or (diagnostic and not ready))
+        and track.id not in used_ids and canonical_track_key(track) not in used_keys
+    ]
+
+
 def select_path(
     store: TonepathStore,
     plan: SessionPlan,
@@ -71,6 +90,8 @@ def select_path(
     profile_enabled: bool = True,
     *,
     preferences: PreferenceSnapshot | None = None,
+    require_tags: bool | None = None,
+    diagnostic: bool = False,
     elapsed_sec: float = 0,
     remaining_slots: Mapping[str, int] | None = None,
     base_plan: SessionPlan | None = None,
@@ -79,16 +100,11 @@ def select_path(
 ) -> list[CandidateScore]:
     """Use whole-song time budgets unless the caller requests fixed phase counts."""
 
-    tracks, _ = library_scope(store, effective_metadata=True)
     preferences = preferences or store.preference_snapshot()
+    tracks = recommendation_tracks(
+        store, preferences, excluded_track_ids=excluded_track_ids, require_tags=require_tags, diagnostic=diagnostic,
+    )
     selected: list[CandidateScore] = []
-    used_ids: set[int] = set(excluded_track_ids or set())
-    used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
-    tracks = [
-        track for track in without_disliked_tracks(tracks, preferences)
-        if track.id is not None and track.id not in used_ids
-        and canonical_track_key(track) not in used_keys
-    ]
     timed = limit_per_phase is None and plan.request.time_mode != "default"
     if timed:
         measured = [track for track in tracks if track.duration and isfinite(track.duration) and track.duration > 0]
@@ -302,13 +318,16 @@ def _feedback_handoff(
     return choice
 
 
-def empty_path_guidance(store: TonepathStore) -> str:
+def empty_path_guidance(store: TonepathStore, *, require_tags: bool | None = None) -> str:
     """Explain how to recover when selection produced no candidates."""
 
     tracks, _ = library_scope(store)
-    if tracks and not without_disliked_tracks(tracks, store.preference_snapshot()):
+    ready = prepared_ids(store, tracks, require_tags)
+    if tracks and not ready:
+        return "No tracks are ready for recommendations. Run `tonepath prepare`."
+    if ready and not any(t.id in ready for t in without_disliked_tracks(tracks, store.preference_snapshot())):
         return (
-            "All scanned tracks are Disliked or exact copies of Disliked tracks. Review them with `tonepath feedback reactions "
+            "All ready tracks are Disliked or exact copies of Disliked tracks. Review them with `tonepath feedback reactions "
             "--state disliked`, then restore one with `tonepath feedback clear TRACK_ID`."
         )
     return "No tracks in the current library. Check `tonepath setup`, then run `tonepath prepare`."

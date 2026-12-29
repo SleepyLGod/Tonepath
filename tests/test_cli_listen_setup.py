@@ -330,7 +330,7 @@ class CliListenSetupTest(unittest.TestCase):
                 self.assertIn("No prepared library yet.", result.output)
                 self.assertIn("prepare", result.output)
 
-    def test_listen_review_files_does_not_generate_path(self) -> None:
+    def test_partial_library_uses_only_ready_tracks_even_when_disliked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             music = Path(tmp) / "music"
@@ -340,7 +340,7 @@ class CliListenSetupTest(unittest.TestCase):
                 store = TonepathStore()
                 path = music / "song.mp3"
                 path.write_bytes(b"fake")
-                store.upsert_track(
+                pending_id = store.upsert_track(
                     Track(
                         id=None,
                         path=path,
@@ -350,10 +350,18 @@ class CliListenSetupTest(unittest.TestCase):
                         artist="artist",
                         album=None,
                         genre=None,
-                        duration=None,
+                        duration=180.0,
                         format="mp3",
                     )
                 )
+                store.upsert_features(TrackFeatures(pending_id, energy=0.4, bpm=90))
+                store.set_track_reaction(pending_id, "liked")
+                cli = CliRunner()
+                for command in ("listen", "start"):
+                    result = cli.invoke(app, [command, "focus", "--dry-run"])
+                    self.assertEqual(result.exit_code, 1, result.output)
+                    self.assertIn("prepare", result.output)
+                    self.assertNotIn("Dry-run mpv command", result.output)
                 good_path = music / "ready.mp3"
                 good_path.write_bytes(b"fake")
                 ready_id = store.upsert_track(
@@ -381,13 +389,18 @@ class CliListenSetupTest(unittest.TestCase):
                         confidence="high",
                     )
                 )
+                for command in ("listen", "start"):
+                    result = cli.invoke(app, [command, "focus 30m no vocals", "--dry-run"])
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertIn("ready.mp3", result.output)
+                    self.assertNotIn("song.mp3", result.output)
+                    if command == "listen":
+                        self.assertIn("1 ready, 1 pending", result.output)
+                store.set_track_reaction(ready_id, "disliked")
+                result = cli.invoke(app, ["listen", "focus", "--dry-run"])
+                self.assertEqual(result.exit_code, 1, result.output)
+                self.assertIn("feedback clear TRACK_ID", result.output)
                 store.close()
-                result = CliRunner().invoke(app, ["listen", "focus 30m no vocals", "--dry-run"])
-
-            self.assertEqual(result.exit_code, 1, result.output)
-            self.assertIn("Readiness: Review files", result.output)
-            self.assertIn("Review or replace files", result.output)
-            self.assertNotIn("Dry-run mpv command", result.output)
 
     def test_listen_dry_run_uses_existing_selection_without_storing_pid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

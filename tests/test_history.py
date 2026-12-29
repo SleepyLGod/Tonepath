@@ -539,6 +539,7 @@ class RecordingHistoryTest(unittest.TestCase):
         self.assertTrue(runner.move_next())
         write_wave(first.path, amplitude=100)
         self.store.upsert_track(read_track(first.path))
+        self.store.upsert_features(TrackFeatures(self.track_id, energy=.4, bpm=90, loudness=-16))
         runner.apply_feedback("no-vocals")
         rows = self.store.session_queue_items(runner.session_id)
         self.assertIsNone(rows[0]["track_id"])

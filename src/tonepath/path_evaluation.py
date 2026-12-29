@@ -19,10 +19,9 @@ from tonepath.display import canonical_track_key, display_label, format_length, 
 from tonepath.evaluation import (
     annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, profile_reasons, request_intent_payload,
 )
-from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track
 from tonepath.planner import plan_session
-from tonepath.selector import TIMING_SCORE_WINDOW, empty_path_guidance, score_track, select_path
+from tonepath.selector import TIMING_SCORE_WINDOW, empty_path_guidance, recommendation_tracks, score_track, select_path
 
 
 def _queue_checks(rows: list[dict[str, Any]]) -> list[dict[str, object]]:
@@ -157,8 +156,7 @@ def _constraint_evidence(
 def _eligible_tracks(store: TonepathStore, preferences: PreferenceSnapshot, plan: SessionPlan) -> list[Track]:
     """Mirror the initial playback pool before phase picks and duplicate removal."""
 
-    tracks, _ = library_scope(store, effective_metadata=True)
-    tracks = [t for t in without_disliked_tracks(tracks, preferences) if t.id is not None]
+    tracks = recommendation_tracks(store, preferences)
     if plan.request.time_mode != "default":
         measured = [t for t in tracks if t.duration and isfinite(t.duration) and t.duration > 0]
         return measured or tracks

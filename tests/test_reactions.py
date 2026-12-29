@@ -101,6 +101,8 @@ class TrackReactionSelectorTest(unittest.TestCase):
         copy_path = Path(tmp) / "b.mp3"
         copy_path.write_bytes(track.path.read_bytes())
         copy_id = store.upsert_track(replace(track, id=None, path=copy_path, title="Another label"))
+        for track_id in (track.id, copy_id):
+            store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
         runner = SessionRunner(store, "focus", plan=plan(), save_history=False)
         before = list(runner.queue)
         self.assertCountEqual([c.track.id for c in before], [track.id, copy_id])
@@ -118,12 +120,18 @@ class TrackReactionSelectorTest(unittest.TestCase):
         store.clear_track_reaction(current)
         self.assertCountEqual([c.track.id for c in select_path(store, plan())], [current, other])
         self.assertEqual(store.get_track_reaction(other), "liked")
+        with store.conn:
+            store.conn.execute("DELETE FROM track_features WHERE track_id = ?", (current,))
+        store.set_track_reaction(current, "disliked")
+        self.assertEqual(select_path(store, plan()), [])
+        self.assertIn("feedback clear TRACK_ID", empty_path_guidance(store))
 
     def test_missing_disliked_source_cannot_hide_an_unverified_copy(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         store = TonepathStore(Path(tmp) / "tonepath.db")
         self.addCleanup(store.close)
         visible = store.get_track(add_track(store, tmp, "visible.mp3"))
+        store.upsert_features(TrackFeatures(visible.id, energy=.4, bpm=90, loudness=-16))
         missing = store.upsert_track(replace(visible, id=None, path=Path(tmp) / "missing.mp3"))
         store.set_track_reaction(missing, "disliked")
         self.assertEqual([c.track.id for c in select_path(store, plan())], [visible.id])
@@ -139,6 +147,7 @@ class TrackReactionSelectorTest(unittest.TestCase):
             track.path.write_bytes(edge + name.encode() + edge)
             track = replace(track, file_hash=fingerprint(track.path))
             store.upsert_track(track)
+            store.upsert_features(TrackFeatures(track.id, energy=.4, bpm=90, loudness=-16))
             tracks.append(track)
         self.assertEqual(tracks[0].file_hash, tracks[1].file_hash)
         store.set_track_reaction(tracks[0].id, "disliked")
@@ -169,14 +178,14 @@ class TrackReactionSelectorTest(unittest.TestCase):
         self.addCleanup(store.close)
         best = add_track(store, tmp, "best.mp3")
         favorite = add_track(store, tmp, "favorite.mp3")
-        store.upsert_features(TrackFeatures(best, energy=0.5))
-        store.upsert_features(TrackFeatures(favorite, energy=0.47))
+        store.upsert_features(TrackFeatures(best, energy=0.5, bpm=90, loudness=-16))
+        store.upsert_features(TrackFeatures(favorite, energy=0.47, bpm=90, loudness=-16))
         self.assertEqual(select_path(store, plan())[0].track.id, best)
 
         store.set_track_reaction(favorite, "liked")
         self.assertEqual(select_path(store, plan())[0].track.id, favorite)
 
-        store.upsert_features(TrackFeatures(favorite, energy=0.35))
+        store.upsert_features(TrackFeatures(favorite, energy=0.35, bpm=90, loudness=-16))
         queue = select_path(store, plan())
         self.assertFalse(any(item.request_conflict for item in queue))
         self.assertEqual([item.track.id for item in queue], [best, favorite])
@@ -186,6 +195,8 @@ class TrackReactionSelectorTest(unittest.TestCase):
             store = TonepathStore(Path(tmp) / "tonepath.db")
             hidden_id = add_track(store, tmp, "hidden.mp3")
             visible_id = add_track(store, tmp, "visible.mp3")
+            for track_id in (hidden_id, visible_id):
+                store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
             store.set_track_reaction(hidden_id, "disliked")
 
             selected = select_path(store, plan(), limit_per_phase=2)
@@ -197,11 +208,12 @@ class TrackReactionSelectorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
             track_id = add_track(store, tmp, "hidden.mp3")
+            store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
             store.set_track_reaction(track_id, "disliked")
 
             self.assertEqual(select_path(store, plan(), limit_per_phase=2), [])
             guidance = empty_path_guidance(store)
-            self.assertIn("All scanned tracks are Disliked", guidance)
+            self.assertIn("All ready tracks are Disliked", guidance)
             self.assertIn("feedback clear TRACK_ID", guidance)
             store.close()
 

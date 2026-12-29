@@ -53,7 +53,7 @@ After renaming or moving songs, run `tonepath scan` with both the old and new mu
 
 The TUI follows recognized moves in a loaded queue. If a queued recording is missing or replaced, playback stops at that entry. Scan again after a move, or run a new Request after a replacement. Adjusting the queue won't transfer the old recording's Like or Dislike to the replacement. CLI `listen` and `start` check the playlist before handing it to mpv, not between songs.
 
-`tonepath status` is the readiness dashboard. It shows an overall state such as `Ready for TUI`, `Needs preparation`, `Review files`, or `Model setup available`, plus a concrete next action. If a local file cannot be analyzed, Tonepath lists it under `Missing analysis files`; replace or remove the file if you want full-confidence recommendations, or keep it and Tonepath will treat it as low evidence.
+`tonepath status` shows what's ready and what to do next. **Partially ready** means you can listen now. New Requests and feedback adjustments skip tracks missing tempo, loudness or energy. When the tagging runtime is ready and the configured mode isn't `fast`, each track also needs vocalness and tags. Run `uv run tonepath prepare` to include more songs. If a file keeps appearing under `Missing analysis files`, check that it can be decoded. You don't need to remove it to play the rest.
 
 If recommendations look confusing because of bad tags, inspect the library hygiene report:
 

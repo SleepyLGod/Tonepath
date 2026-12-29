@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tonepath.db import TonepathStore
-from tonepath.models import Track
+from tonepath.models import Track, TrackFeatures
 from tonepath.scanner import fingerprint
 from tonepath.session import SessionRunner
 
@@ -231,7 +231,7 @@ class SessionRunnerTest(unittest.TestCase):
     def add_track(self, store: TonepathStore, tmp: str, name: str) -> int:
         path = Path(tmp) / name
         path.write_bytes(name.encode())
-        return store.upsert_track(
+        track_id = store.upsert_track(
             Track(
                 id=None,
                 path=path,
@@ -245,6 +245,8 @@ class SessionRunnerTest(unittest.TestCase):
                 format="mp3",
             )
         )
+        store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16))
+        return track_id
 
 
 if __name__ == "__main__":

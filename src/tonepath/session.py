@@ -35,11 +35,13 @@ class SessionRunner:
         *,
         preferences: PreferenceSnapshot | None = None,
         initial_queue: tuple[CandidateScore, ...] | None = None,
+        require_tags: bool | None = None,
         save_history: bool = True,
     ) -> None:
         self.store = store
         self.prompt = prompt
         self.limit_per_phase = limit_per_phase
+        self.require_tags = require_tags
         self.base_plan = plan or plan_session(prompt)
         self.preferences = (
             store.preference_snapshot() if preferences is None
@@ -51,7 +53,10 @@ class SessionRunner:
         self.force_no_vocals = self.base_plan.request.no_vocals
         self.queue = (
             list(initial_queue) if initial_queue is not None
-            else select_path(store, self.active_plan(), limit_per_phase=limit_per_phase, preferences=self.preferences)
+            else select_path(
+                store, self.active_plan(), limit_per_phase=limit_per_phase,
+                preferences=self.preferences, require_tags=self.require_tags,
+            )
         )
         self.store.replace_session_queue(self.session_id, self.queue)
 
@@ -212,6 +217,7 @@ class SessionRunner:
             elapsed_sec=sum(item.track.duration or 0 for item in keep),
             excluded_track_ids=used_ids,
             preferences=self.preferences,
+            require_tags=self.require_tags,
         )
         new_queue = [*keep, *future]
         self.store.replace_session_queue(self.session_id, new_queue, feedback=feedback)

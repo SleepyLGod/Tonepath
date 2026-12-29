@@ -163,7 +163,7 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(action=action, short_energy=short_energy, conflict=conflict), self.store.conn:
                 self.store.conn.execute("UPDATE tracks SET duration = 165")
                 self.store.conn.execute(
-                    "UPDATE track_features SET bpm = NULL, loudness = NULL, energy = ?, valence_estimate = .6",
+                    "UPDATE track_features SET energy = ?, valence_estimate = .6",
                     (target,),
                 )
                 for track_id, duration, energy in ((1, 150, .45), (2, 100, .65), (3, 60, short_energy)):
