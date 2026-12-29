@@ -114,12 +114,18 @@ def snapshot_fingerprint(track: Track) -> str | None:
 
     if track.audio_hash:
         return track.audio_hash
+    return audio_fingerprint(track.path) if recording_matches_file(track) else None
+
+
+def recording_matches_file(track: Track) -> bool:
+    """Check the file before playback, using the file fingerprint for older indexes."""
+
+    if track.audio_hash:
+        return audio_fingerprint(track.path) == track.audio_hash
     try:
-        if track.file_hash == fingerprint(track.path):
-            return audio_fingerprint(track.path)
+        return fingerprint(track.path) == track.file_hash
     except OSError:
-        return None
-    return None
+        return False
 
 
 @lru_cache(maxsize=2048)

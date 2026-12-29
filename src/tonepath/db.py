@@ -330,6 +330,17 @@ class TonepathStore:
             return track
         return apply_metadata_overrides(track, self.metadata_overrides(track_id))
 
+    def matching_track(self, track: Track) -> Track | None:
+        """Resolve a queued recording to its current index entry, including moves."""
+
+        indexed = self.get_track(track.id) if track.id is not None else None
+        return indexed if indexed and track.same_recording(indexed) else None
+
+    def recording_features(self, track: Track) -> TrackFeatures | None:
+        """Never show a replacement's measurements for an old pick."""
+
+        return self.get_features(track.id) if track.id is not None and self.matching_track(track) else None
+
     def prune_missing_tracks_under(self, root: Path, present_paths: set[Path]) -> int:
         """Delete known tracks under root that were not found by the latest scan."""
 
@@ -478,7 +489,7 @@ class TonepathStore:
             (
                 session_id,
                 position,
-                candidate.track.id,
+                candidate.track.id if self.matching_track(candidate.track) else None,
                 str(candidate.track.path),
                 snapshot_fingerprint(candidate.track),
                 candidate.track.title,
@@ -810,13 +821,16 @@ class TonepathStore:
         try:
             generation = self.preference_generation()
             rules = tuple(self.list_profile_rules())
-            reactions = {
-                int(row["track_id"]): cast(TrackReaction, row["reaction"])
-                for row in self.conn.execute("SELECT track_id, reaction FROM track_reactions")
-            }
+            reactions = {}
+            recordings = {}
+            for row in self.conn.execute(
+                "SELECT tracks.*, reaction FROM track_reactions JOIN tracks ON tracks.id = track_reactions.track_id"
+            ):
+                reactions[row["id"]] = cast(TrackReaction, row["reaction"])
+                recordings[row["id"]] = track_from_row(row)
         finally:
             self.conn.execute("RELEASE read_preferences")
-        return PreferenceSnapshot(generation, rules, MappingProxyType(reactions))
+        return PreferenceSnapshot(generation, rules, MappingProxyType(reactions), MappingProxyType(recordings))
 
     def profile_summary(self) -> dict[str, int]:
         """Return counts of locally stored user data."""

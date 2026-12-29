@@ -33,6 +33,15 @@ class Track:
     format: str | None
     audio_hash: str | None = None
 
+    def same_recording(self, other: Track) -> bool:
+        """Match revisions of one library entry, never a separate copy."""
+
+        if self.id != other.id or (self.id is None and self.path != other.path):
+            return False
+        if self.audio_hash and other.audio_hash:
+            return self.audio_hash == other.audio_hash
+        return self.file_hash == other.file_hash
+
 
 @dataclass(frozen=True)
 class TrackFeatures:
@@ -128,10 +137,21 @@ class PreferenceSnapshot:
     generation: int
     rules: tuple[ProfileRule, ...]
     reactions: Mapping[int, TrackReaction]
+    recordings: Mapping[int, Track]
+
+    def reaction_for(self, track: Track) -> TrackReaction | None:
+        """Apply a frozen reaction only to the recording it belonged to."""
+
+        if track.id is None:
+            return None
+        original = self.recordings.get(track.id)
+        if original is None or not original.same_recording(track):
+            return None
+        return self.reactions.get(track.id)
 
     def after_reset(self, generation: int) -> PreferenceSnapshot:
         """Discard erased choices without importing newer ones into this path."""
 
         if self.generation == generation:
             return self
-        return PreferenceSnapshot(generation, (), MappingProxyType({}))
+        return PreferenceSnapshot(generation, (), MappingProxyType({}), MappingProxyType({}))

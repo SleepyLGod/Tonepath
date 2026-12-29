@@ -49,7 +49,7 @@ def library_scope(
 def without_disliked_tracks(tracks: list[Track], preferences: PreferenceSnapshot) -> list[Track]:
     """Exclude explicit Dislikes and their byte-identical copies in the active library."""
 
-    disliked = {key for key, state in preferences.reactions.items() if state == "disliked"}
+    disliked = {track.id for track in tracks if preferences.reaction_for(track) == "disliked"}
     if not disliked:
         return tracks
 

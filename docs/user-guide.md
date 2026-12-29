@@ -49,6 +49,8 @@ After upgrading, run `tonepath scan` before editing tags or reorganizing files t
 
 After renaming or moving songs, run `tonepath scan` with both the old and new music folders configured and accessible. If one missing path matches one new file by audio fingerprint in the same scan, the song keeps its preferences, analysis and history. History shows the original title and plays from the new location. Copies have separate records. Tonepath won't transfer preferences when fingerprints are missing or the match is ambiguous.
 
+The TUI follows recognized moves in a loaded queue. If a queued recording is missing or replaced, playback stops at that entry. Scan again after a move, or run a new Request after a replacement. Adjusting the queue won't transfer the old recording's Like or Dislike to the replacement. CLI `listen` and `start` check the playlist before handing it to mpv, not between songs.
+
 `tonepath status` is the readiness dashboard. It shows an overall state such as `Ready for TUI`, `Needs preparation`, `Review files`, or `Model setup available`, plus a concrete next action. If a local file cannot be analyzed, Tonepath lists it under `Missing analysis files`; replace or remove the file if you want full-confidence recommendations, or keep it and Tonepath will treat it as low evidence.
 
 If recommendations look confusing because of bad tags, inspect the library hygiene report:

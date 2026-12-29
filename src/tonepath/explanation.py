@@ -104,7 +104,7 @@ def explain_candidate(store: TonepathStore, candidate: CandidateScore) -> str:
     """Explain the saved choice first, then give measurements and scoring notes."""
 
     track = candidate.track
-    features = store.get_features(track.id) if track.id is not None else None
+    features = store.recording_features(track)
     lines = [phase_summary(candidate)]
     notes = preference_notes(candidate)
     if notes:

@@ -117,6 +117,20 @@ class CurrentPlaybackTest(unittest.TestCase):
 
 
 class CliPlaybackTest(unittest.TestCase):
+    def test_start_rejects_replacement_before_saving_or_launching(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        self.add_track(tmp)
+        (Path(tmp) / "song.mp3").write_bytes(b"replacement")
+        with patch.object(MpvAdapter, "start") as start:
+            result = CliRunner().invoke(app, ["start", "focus", "--background"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("Recording changed", result.output)
+        start.assert_not_called()
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        self.assertIsNone(store.current_session_id())
+
     def test_denied_stop_keeps_control_and_blocks_replacement_until_retry(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         with patch.dict(os.environ, {"TONEPATH_HOME": tmp}):

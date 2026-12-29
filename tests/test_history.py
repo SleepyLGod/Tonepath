@@ -500,10 +500,14 @@ class RecordingHistoryTest(unittest.TestCase):
         before = self.path.stat()
         write_wave(self.path, amplitude=200)
         os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaisesRegex(RuntimeError, "Recording changed"):
+            loaded.current(refresh_path=True)
         with self.assertRaisesRegex(RuntimeError, "No playable tracks remain"):
             prepare_replay(self.store, self.session_id)
         self.store.upsert_track(read_track(self.path))
         self.assertIsNone(self.store.get_track_reaction(self.track_id))
+        with self.assertRaisesRegex(RuntimeError, "Recording changed"):
+            loaded.current(refresh_path=True)
         with self.assertRaisesRegex(RuntimeError, "Recording changed"):
             loaded.toggle_track_reaction("liked")
         with self.assertRaisesRegex(RuntimeError, "Recording changed"):
@@ -521,6 +525,28 @@ class RecordingHistoryTest(unittest.TestCase):
         self.store.set_track_reaction(self.track_id, "liked")
         self.store.upsert_track(read_track(self.path))
         self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+
+    def test_rebuild_does_not_reattach_replaced_past_recording(self) -> None:
+        ids = [self.track_id]
+        for name, amplitude in (("second.wav", 400), ("third.wav", 500)):
+            path = self.root / name
+            write_wave(path, amplitude=amplitude)
+            ids.append(self.store.upsert_track(read_track(path)))
+        replay = prepare_replay(self.store, HistoryDomainTest.save_queue(self.store, ids))
+        self.store.set_track_reaction(ids[2], "disliked")
+        runner = SessionRunner(self.store, "focus", plan=replay.plan, initial_queue=replay.candidates)
+        first = runner.current().track
+        self.assertTrue(runner.move_next())
+        write_wave(first.path, amplitude=100)
+        self.store.upsert_track(read_track(first.path))
+        runner.apply_feedback("no-vocals")
+        rows = self.store.session_queue_items(runner.session_id)
+        self.assertIsNone(rows[0]["track_id"])
+        self.assertEqual(rows[0]["audio_hash"], first.audio_hash)
+        # Only the replacement is eligible: it wasn't played or disliked.
+        self.assertEqual([item.track.id for item in runner.upcoming()], [self.track_id])
+        self.assertEqual(rows[2]["track_id"], self.track_id)
+        self.assertNotEqual(rows[2]["audio_hash"], first.audio_hash)
 
     def test_upgrade_preserves_legacy_queue_without_guessing_original_audio(self) -> None:
         self.store.conn.executescript("""

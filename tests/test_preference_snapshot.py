@@ -11,13 +11,15 @@ from unittest.mock import patch
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.history import prepare_replay
-from tonepath.models import SessionPlan, TrackFeatures
+from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, TrackFeatures
 from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, rule_from_suggestion
-from tonepath.selector import score_track
+from tonepath.scanner import read_track
+from tonepath.selector import score_track, select_path
 from tonepath.session import SessionRunner
 from tonepath.tui import TonepathApp
 from tonepath.tui_history import ReplaySessionRunner
+from tests.test_analysis import write_wave
 from tests.test_reactions import add_track
 
 
@@ -43,6 +45,28 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
     def remove_rule(self, rule_id: int) -> None:
         with self.store.conn:
             self.store.conn.execute("DELETE FROM profile_rules WHERE id = ?", (rule_id,))
+
+    def test_frozen_reactions_follow_recordings_not_reused_ids(self) -> None:
+        path = config.app_home().parent / "song.wav"
+        write_wave(path, amplitude=100)
+        track_id = self.store.upsert_track(read_track(path))
+        self.store.set_track_reaction(track_id, "liked")
+        liked = self.store.preference_snapshot()
+        self.store.set_track_reaction(track_id, "disliked")
+        disliked = self.store.preference_snapshot()
+        plan = plan_session("focus")
+
+        def picks(preferences: PreferenceSnapshot) -> dict[int | None, CandidateScore]:
+            return {c.track.id: c for c in select_path(self.store, plan, limit_per_phase=20, preferences=preferences)}
+
+        moved = path.rename(path.with_name("renamed.wav"))
+        self.store.upsert_track(read_track(moved), moved_from=self.store.get_track(track_id))
+        self.assertIn("you liked this track", picks(liked)[track_id].reasons)
+        self.assertNotIn(track_id, picks(disliked))
+        write_wave(moved, amplitude=500)
+        self.assertEqual(self.store.upsert_track(read_track(moved)), track_id)
+        self.assertNotIn("you liked this track", picks(liked)[track_id].reasons)
+        self.assertIn(track_id, picks(disliked))
 
     def test_added_rules_do_not_leak_into_rebuilds(self) -> None:
         runner = SessionRunner(self.store, "focus")

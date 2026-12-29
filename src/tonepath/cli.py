@@ -125,6 +125,7 @@ from tonepath.readiness import (
     readiness_label,
     status_next_action,
 )
+from tonepath.scanner import recording_matches_file
 from tonepath.selector import empty_path_guidance, select_path
 from tonepath.setup import SetupDraft, setup_review, setup_summary, validate_music_directories
 from tonepath.tui import run_tui
@@ -611,6 +612,13 @@ def run_planned_session(
         console.print("Dry-run only; session not saved.")
         return
 
+    for candidate in candidates:
+        if not recording_matches_file(candidate.track):
+            console.print(
+                f"Recording changed or missing: {display_label(candidate.track)}. Run tonepath scan and retry.",
+                markup=False,
+            )
+            raise typer.Exit(code=1)
     controller = idle_player(store, adapter)
     session_id = store.save_session(plan)
     store.replace_session_queue(session_id, candidates)

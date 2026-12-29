@@ -19,7 +19,7 @@ from tonepath.models import (
     TrackReaction,
 )
 from tonepath.planner import plan_session
-from tonepath.scanner import audio_fingerprint
+from tonepath.scanner import recording_matches_file
 from tonepath.selector import select_path
 
 
@@ -81,12 +81,7 @@ class SessionRunner:
         if self.current_index >= len(self.queue):
             return None
         candidate = self.queue[self.current_index]
-        track = candidate.track
-        if refresh_path and track.id is not None and track.audio_hash:
-            indexed = self.store.get_track(track.id)
-            if indexed and indexed.path != track.path and indexed.audio_hash == track.audio_hash:
-                candidate = replace(candidate, track=replace(track, path=indexed.path))
-        return candidate
+        return self._verified_candidate(candidate) if refresh_path else candidate
 
     def upcoming(self, limit: int | None = None) -> list[CandidateScore]:
         """Return upcoming candidates after the current track."""
@@ -126,21 +121,16 @@ class SessionRunner:
             return "No current track. Run `tonepath scan` first."
         return explain_candidate(self.store, candidate)
 
-    def _check_recording(self, candidate: CandidateScore) -> None:
+    def _verified_candidate(self, candidate: CandidateScore) -> CandidateScore:
         track = candidate.track
-        if track.id is None:
-            return
-        indexed = self.store.get_track(track.id)
-        if track.audio_hash:
-            matches = (
-                indexed is not None
-                and indexed.audio_hash in (None, track.audio_hash)
-                and audio_fingerprint(indexed.path) == track.audio_hash
-            )
-        else:
-            matches = indexed is not None and indexed.file_hash == track.file_hash
-        if not matches:
-            raise RuntimeError("Recording changed. Run the Request again before giving feedback.")
+        indexed = self.store.matching_track(track) if track.id is not None else track
+        if indexed is not None:
+            if indexed.path != track.path:
+                track = replace(track, path=indexed.path)
+                candidate = replace(candidate, track=track)
+            if recording_matches_file(track):
+                return candidate
+        raise RuntimeError("Recording changed or missing. Run tonepath scan or a new Request.")
 
     def apply_feedback(self, feedback_type: FeedbackType) -> str:
         """Record feedback and update subsequent recommendations."""
@@ -148,10 +138,9 @@ class SessionRunner:
         if feedback_type == "like":
             return self.toggle_track_reaction("liked")
 
-        candidate = self.current()
+        candidate = self.current(refresh_path=True)
         if candidate is None:
             raise RuntimeError("No current track to adjust.")
-        self._check_recording(candidate)
         if not self.store.history_enabled:
             self.session_id = None
 
@@ -181,10 +170,9 @@ class SessionRunner:
     def toggle_track_reaction(self, reaction: TrackReaction) -> str:
         """Toggle a stable reaction without changing the active path."""
 
-        candidate = self.current()
+        candidate = self.current(refresh_path=True)
         if candidate is None or candidate.track.id is None:
             raise RuntimeError("No current track to react to.")
-        self._check_recording(candidate)
         current = self.store.get_track_reaction(candidate.track.id)
         if current == reaction:
             self.store.clear_track_reaction(candidate.track.id)
@@ -199,7 +187,10 @@ class SessionRunner:
 
         self.discard_erased_preferences()
         keep = self.queue[: self.current_index + 1]
-        used_ids = {candidate.track.id for candidate in keep if candidate.track.id is not None}
+        used_ids = {
+            item.track.id for item in keep
+            if item.track.id is not None and self.store.matching_track(item.track)
+        }
         # Skip keeps its slot limit. Only adjustments can recover lost listening time.
         active_plan = self.active_plan()
         upcoming = self.upcoming()

@@ -648,6 +648,33 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sessions_after, sessions_before + 1)
                     await pilot.press("ctrl+q")
 
+    async def test_loaded_history_never_plays_or_reacts_to_a_replacement(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}))
+        self.seed_history(tmp)
+        app = TonepathApp()
+        start = self.enterContext(patch.object(MpvAdapter, "start", return_value=FakeProcess()))
+        stop = self.enterContext(patch.object(MpvAdapter, "stop_process"))
+        async with app.run_test() as pilot:
+            await pilot.press("ctrl+l", "enter")
+            await pilot.pause()
+            await pilot.press("space")
+            track = app.runner.queue[1].track
+            write_wave(track.path, amplitude=100)
+            app.store.upsert_track(read_track(track.path))
+            app.store.set_track_reaction(track.id, "liked")
+            app.store.upsert_features(TrackFeatures(track.id, energy=0.98))
+
+            await pilot.press(">")
+            self.assertTrue(stop.called)
+            self.assertEqual(app.playback_status, "Stopped")
+            self.assertNotIn("Liked", app.now_playing_text())
+            self.assertIn("No audio measurements", app.why_panel_text())
+            self.assertIn("Recording changed", app.query_one("#event-summary").render().plain)
+            await pilot.press("space", "u")
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(app.store.get_track_reaction(track.id), "liked")
+
     async def test_history_marks_changed_recording_and_only_loads_the_remaining_track(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}))

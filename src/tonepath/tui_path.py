@@ -21,13 +21,15 @@ def queue_changes(
     for number, (old, new) in enumerate(zip_longest(before, after), start=start):
         left = old.track if old else None
         right = new.track if new else None
-        if left and right and (left.id or left.path) == (right.id or right.path):
+        if left and right and left.same_recording(right):
             continue
         previous = display_title(left) if left else "Empty"
         current = display_title(right) if right else "Removed"
         if left and right and previous == current:
             previous, current = display_label(left), display_label(right)
-            if previous == current:
+            if previous == current and left.id == right.id:
+                current += " (new recording)"
+            elif previous == current:
                 previous, current = f"{previous} #{left.id}", f"{current} #{right.id}"
         changes[number] = (" ".join(previous.split()), " ".join(current.split()))
     return changes

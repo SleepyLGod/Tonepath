@@ -16,6 +16,7 @@ from tonepath.playback import MpvAdapter, MpvCommandError
 from tonepath.playback_controller import PlaybackState
 from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
+from tonepath.scanner import fingerprint
 from tonepath.tui import (
     TonepathApp,
     format_clock,
@@ -2221,12 +2222,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
     def add_track(self, store: TonepathStore, tmp: str, name: str) -> int:
         self.configure_music_dir(tmp)
         path = Path(tmp) / name
-        path.write_bytes(b"not real audio")
+        path.write_bytes(name.encode())
         return store.upsert_track(
             Track(
                 id=None,
                 path=path,
-                file_hash=name,
+                file_hash=fingerprint(path),
                 mtime=1.0,
                 title=name,
                 artist="artist",

@@ -30,7 +30,7 @@ from tonepath.memory import (
     write_memory_evidence,
 )
 from tonepath.model_runtime import model_runtime_status
-from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, TrackReaction
+from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, Track, TrackReaction
 from tonepath.playback import MpvCommandError, PlaybackControlError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
@@ -1918,7 +1918,14 @@ class TonepathApp(App[None]):
         self.pending_seek_sec = 0.0
         if self.runner is None or self.playback is None:
             return
-        candidate = self.runner.current(refresh_path=True)
+        try:
+            candidate = self.runner.current(refresh_path=True)
+        except RuntimeError as exc:
+            self.stop_before_track_change(skipped=mark_previous_skipped)
+            self.playback_status = "Stopped"
+            self.log_event(str(exc))
+            self.refresh_session_view()
+            return
         if candidate is None:
             self.playback_status = "Finished" if self.runner.queue else "No tracks"
             self.log_event("No current track to play.")
@@ -2124,7 +2131,7 @@ class TonepathApp(App[None]):
             if "Artist" in columns:
                 cells.append(Text(truncate(display_artist(track), columns["Artist"] - 2), style=palette.muted))
             marks = Text()
-            reaction = self.track_reaction(track.id)
+            reaction = self.track_reaction(track)
             if reaction == "liked":
                 marks.append("♥", style=palette.accent)
             elif reaction == "disliked":
@@ -2163,17 +2170,17 @@ class TonepathApp(App[None]):
 
         return self.now_playing_renderable().plain
 
-    def track_reaction(self, track_id: int | None) -> TrackReaction | None:
+    def track_reaction(self, track: Track) -> TrackReaction | None:
         """Return one visible track reaction when local state is available."""
 
-        if self.store is None or track_id is None:
+        if self.store is None or track.id is None or not self.store.matching_track(track):
             return None
-        return self.store.get_track_reaction(track_id)
+        return self.store.get_track_reaction(track.id)
 
-    def reaction_badge(self, track_id: int | None) -> Text:
+    def reaction_badge(self, track: Track) -> Text:
         """Show the same saved reaction during playback and at the end."""
 
-        reaction = self.track_reaction(track_id)
+        reaction = self.track_reaction(track)
         if reaction == "liked":
             return Text("♥ Liked", style=f"bold {self.palette.accent}")
         if reaction == "disliked":
@@ -2197,7 +2204,7 @@ class TonepathApp(App[None]):
             title.append(truncate(fallback_track_label(last.title, last.path.name), width), style=f"bold {palette.text}")
             return Text.assemble(
                 (heading, f"bold {color}"), "\n\n",
-                spaced(title, self.reaction_badge(last.id), width),
+                spaced(title, self.reaction_badge(last), width),
                 ("\n" + " " * 13 + truncate(display_artist(last), width - 13), palette.muted),
                 no_wrap=True, overflow="ellipsis",
             )
@@ -2211,13 +2218,13 @@ class TonepathApp(App[None]):
         indent = max(13, cell_len(status) + 2)
         title = Text(status.ljust(indent), style=f"bold {palette.primary}")
         title.append(truncate(fallback_track_label(track.title, track.path.name), width), style=f"bold {palette.text}")
-        badge = self.reaction_badge(track.id)
+        badge = self.reaction_badge(track)
         if badge:
             badge.append("   ")
         badge.append(f"{self.runner.current_index + 1:02} / {len(self.runner.queue):02}", style=palette.muted)
 
         artist = Text(" " * indent + truncate(display_artist(track), width), style=palette.muted)
-        features = self.store.get_features(track.id) if self.store is not None and track.id else None
+        features = self.store.recording_features(track) if self.store else None
         pulse = Text()
         pulse_width = min(26, width - artist.cell_len - 3, width // 5)
         if features is not None and self.playback_status == "Playing" and pulse_width >= 8:
@@ -2304,7 +2311,7 @@ class TonepathApp(App[None]):
                 summary.append(f"\n+{len(notes) - 2} more · w Details", style=palette.muted)
 
         summary.append("\n\nEVIDENCE", style=f"bold {palette.secondary}")
-        features = self.store.get_features(candidate.track.id) if self.store and candidate.track.id else None
+        features = self.store.recording_features(candidate.track) if self.store else None
         if features is None:
             summary.append("\nNo audio measurements available.", style=palette.muted)
             return summary

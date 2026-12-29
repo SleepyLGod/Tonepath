@@ -273,7 +273,7 @@ def _next_whole_track(
 
 
 def _energy(store: TonepathStore, item: CandidateScore) -> float | None:
-    features = store.get_features(item.track.id)
+    features = store.recording_features(item.track)
     value = features.energy if features else None
     return value if value is not None and isfinite(value) else None
 
@@ -288,7 +288,7 @@ def _feedback_handoff(
     if replacement.request_conflict or previous.phase.label != replacement.phase.label:
         return choice
     # Only consider the original track at its new rank, with current safeguards.
-    index = next((i for i in range(choice) if options[i].track.id == previous.track.id), None)
+    index = next((i for i in range(choice) if options[i].track.same_recording(previous.track)), None)
     if index is None:
         return choice
     candidate = options[index]
@@ -332,7 +332,7 @@ def score_track(
 
     guard = guard or phase
     features = store.get_features(track.id)
-    reaction = store.get_track_reaction(track.id) if preferences is None else preferences.reactions.get(track.id)
+    reaction = store.get_track_reaction(track.id) if preferences is None else preferences.reaction_for(track)
     score = 0.0
     reasons: list[str] = []
     confidence = "low"

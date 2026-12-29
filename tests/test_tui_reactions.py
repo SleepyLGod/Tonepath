@@ -10,6 +10,7 @@ from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.models import Track, TrackFeatures
 from tonepath.playback import MpvAdapter
+from tonepath.scanner import fingerprint
 from tonepath.tui import TonepathApp
 from tonepath.tui_reactions import DislikedTracksScreen
 
@@ -164,12 +165,12 @@ def seed_home(tmp: str) -> list[int]:
     track_ids: list[int] = []
     for index, name in enumerate(("first.mp3", "second.mp3", "hidden.mp3")):
         path = Path(tmp) / name
-        path.write_bytes(b"audio")
+        path.write_bytes(name.encode())
         track_id = store.upsert_track(
             Track(
                 id=None,
                 path=path,
-                file_hash=name,
+                file_hash=fingerprint(path),
                 mtime=1.0,
                 title=path.stem,
                 artist="Artist",

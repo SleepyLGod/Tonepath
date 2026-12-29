@@ -362,7 +362,7 @@ def _evaluate_path(
             missing.append("duration")
         rows.append({
             **row, "duration_sec": duration, "missing_evidence": missing,
-            "reaction": preferences.reactions.get(item.track.id),
+            "reaction": preferences.reaction_for(item.track),
         })
     annotate_red_flags(rows, no_vocals=plan.request.no_vocals)
     annotate_yellow_flags(rows, no_vocals=plan.request.no_vocals)
