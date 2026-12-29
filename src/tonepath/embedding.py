@@ -64,11 +64,9 @@ def read_clap_audio_embedding(track: Track) -> list[float] | None:
     """Return a cached CLAP audio embedding if it still matches the track."""
 
     path = clap_audio_embedding_path(track)
-    if not path.exists():
-        return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -76,9 +74,13 @@ def read_clap_audio_embedding(track: Track) -> list[float] | None:
     if "file_hash" in payload and payload["file_hash"] != track.file_hash:
         return None
     embedding = vector_from_payload(payload)
-    if embedding is None:
+    if not embedding or not any(embedding) or not all(map(math.isfinite, embedding)):
         return None
-    expected = track_embedding_metadata(track, len(embedding), str(payload.get("model_id") or CLAP_MODEL_ID))
+    try:
+        expected = track_embedding_metadata(track, len(embedding), CLAP_MODEL_ID)
+    except OSError:
+        # The drive can disappear after the library was checked.
+        return None
     if payload.get("cache_key") != embedding_cache_key(expected):
         return None
     for key, value in expected.items():
@@ -227,5 +229,5 @@ def vector_from_payload(payload: dict[str, object]) -> list[float] | None:
         return None
     try:
         return [float(value) for value in raw]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None

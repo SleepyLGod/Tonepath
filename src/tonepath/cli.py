@@ -2356,9 +2356,27 @@ def render_eval_suite_candidates(rows: list[dict[str, object]]) -> None:
     console.print(table)
 
 
+def _render_eval_coverage(coverage: object) -> None:
+    if not isinstance(coverage, dict):
+        return
+    eligible = coverage["eligible"]
+    embedded = coverage["embedded"]
+    label = f"Eligible files: {eligible}"
+    if embedded is not None and eligible:
+        label += f" · CLAP coverage: {embedded}/{eligible}"
+        if embedded < eligible:
+            label += " · Incomplete coverage; comparison inconclusive."
+    console.print(label)
+
+
 def render_eval_bakeoff(payload: list[dict[str, object]]) -> None:
     """Render music-text bake-off results."""
 
+    coverage = payload[0].get("coverage") if payload else None
+    _render_eval_coverage(coverage)
+    if isinstance(coverage, dict) and coverage.get("guidance"):
+        console.print(coverage["guidance"])
+        return
     for scenario in payload:
         delta = scenario.get("delta", {})
         if not isinstance(delta, dict):
@@ -2410,9 +2428,10 @@ def render_eval_diagnose(payload: dict[str, object]) -> None:
     if not isinstance(counts, dict):
         counts = {}
     console.print(
-        "[bold]Evaluation diagnosis[/bold] · "
+        "[bold]Evaluation diagnosis[/bold] · Selector: "
         f"PASS {counts.get('PASS', 0)} · WARN {counts.get('WARN', 0)} · FAIL {counts.get('FAIL', 0)}"
     )
+    _render_eval_coverage(summary.get("coverage"))
     top_causes = summary.get("top_root_causes", [])
     if isinstance(top_causes, list) and top_causes:
         cause_text = ", ".join(
@@ -2422,6 +2441,9 @@ def render_eval_diagnose(payload: dict[str, object]) -> None:
         )
         console.print(f"Top root causes: {cause_text}")
     console.print(f"Recommended next action: {summary.get('recommended_next_action', 'No blocking diagnosis found.')}")
+    coverage = summary.get("coverage")
+    if isinstance(coverage, dict) and coverage.get("guidance"):
+        return
 
     scenarios = payload.get("scenarios", [])
     if not isinstance(scenarios, list):

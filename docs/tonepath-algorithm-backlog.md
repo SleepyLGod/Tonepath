@@ -72,7 +72,7 @@ This only addresses shortfalls. Eleven adjustments still had more error than bef
 
 - **Request fit before preferences:** use `eval path --suite --compare-preferences` to inspect actual changes in timing, phases and risks, keeping Dislikes excluded. Check the affected tracks by ear; a change in warning count alone is not a listening result.
 - **Feedback scope:** Skip, too-loud, too-slow, and no-vocals may adjust the loaded path, never the next Request's scores. Keep saved events available for suggestions. Only explicit reactions and applied rules carry over as preferences.
-- **Constraint parity:** selector, CLAP, and hybrid now all exclude current Disliked tracks. Keep exclusions and duplicate handling comparable before interpreting engine deltas.
+- **K0: Candidate parity.** `eval bakeoff` and `eval diagnose` use the same in-scope, accessible, prepared files and Dislike exclusions (including verified copies) for all three engines. Coverage counts files before per-path deduplication. CLAP ranks only files with usable vectors; hybrid can fall back to local evidence. Partial coverage makes comparisons inconclusive, not a model win or regression. A withheld bonus is not a cache miss.
 - **Safety is not listening quality:** existing checks primarily test stored feature thresholds, metadata, and affect estimates. A passing suite does not independently prove that music feels warm, reassuring, or gently uplifting.
 - **Semantic promotion:** compare the engines on the same eligible tracks and fixed prompts; report safety regressions separately from semantic relevance and phase transitions. Use listening labels to establish improvement before enabling an experimental mode.
 - **Retrieval infrastructure:** cached embeddings and exact similarity scoring already support the current small library. Consider LanceDB only after measured retrieval latency/scale or a concrete Memory retrieval requirement; adding an index alone does not improve audio evidence or emotion judgments.
@@ -83,4 +83,4 @@ Keep explanation changes separate from ranking and model changes. Compare the sa
 
 Duration and arrival targets use whole songs. Use `eval path --suite` to spot skipped phases and timing differences, then verify the transition by ear. A queue can meet its total duration and still skip the middle phase.
 
-Remaining-queue rebuilds cannot increase the number of tracks or return to earlier phases. Replacement songs may have different lengths.
+Skip keeps the remaining slot limits. Other adjustments on timed paths may add suitable whole songs if shorter replacements increase the timing error (G3). Rebuilds do not return to earlier phases.

@@ -106,6 +106,27 @@ def select_path(
     tracks = recommendation_tracks(
         store, preferences, excluded_track_ids=excluded_track_ids, require_tags=require_tags, diagnostic=diagnostic,
     )
+    return select_from_tracks(
+        store, plan, tracks, preferences, limit_per_phase=limit_per_phase, profile_enabled=profile_enabled,
+        elapsed_sec=elapsed_sec, remaining_slots=remaining_slots, base_plan=base_plan,
+        energy_feedback=energy_feedback, previous_error_sec=previous_error_sec,
+    )
+
+
+def fit_order(candidate: CandidateScore) -> tuple[bool, float]:
+    """Prefer a conflict-free fit before comparing scores within each tier."""
+
+    return candidate.request_conflict, -candidate.score
+
+
+def select_from_tracks(
+    store: TonepathStore, plan: SessionPlan, tracks: list[Track], preferences: PreferenceSnapshot, *,
+    limit_per_phase: int | None = None, profile_enabled: bool = True, elapsed_sec: float = 0,
+    remaining_slots: Mapping[str, int] | None = None, base_plan: SessionPlan | None = None,
+    energy_feedback: EnergyFeedback | None = None, previous_error_sec: int | None = None,
+) -> list[CandidateScore]:
+    """Rank an already eligible pool, shared by playback and engine comparisons."""
+
     selected: list[CandidateScore] = []
     timed = limit_per_phase is None and plan.request.time_mode != "default"
     if timed:
@@ -139,7 +160,7 @@ def select_path(
             if canonical_track_key(track) in remaining
         ]
         # Preferences and timing break ties within a fit tier, never across tiers.
-        candidates.sort(key=lambda candidate: (candidate.request_conflict, -candidate.score))
+        candidates.sort(key=fit_order)
         ranked: dict[tuple[str, str, int], CandidateScore] = {}
         for candidate in candidates:
             ranked.setdefault(canonical_track_key(candidate.track), candidate)

@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from tonepath.cli import app
 from tonepath.db import TonepathStore
+from tonepath.embedding import write_clap_audio_embedding
 from tonepath.evaluation import (
     annotate_red_flags,
     clap_candidates,
@@ -40,6 +41,75 @@ def plain_output(output: str) -> str:
 
 
 class CliEvalTest(unittest.TestCase):
+    def test_bakeoff_uses_ready_accessible_tracks_and_reports_partial_coverage(self) -> None:
+        scenario = {"id": "test", "lang": "en", "prompt": "focus", "limit": 5, "expected_intent": {}, "checks": []}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}), patch(
+            "tonepath.evaluation.load_benchmark_scenarios", return_value=[scenario]
+        ), patch(
+            "tonepath.evaluation.read_or_create_clap_text_embeddings", side_effect=lambda texts: {t: [1.0] for t in texts}
+        ):
+            store = TonepathStore()
+            self.addCleanup(store.close)
+            for name in ("ready", "offline", "pending", "uncached", "hidden", "wrong-dimension"):
+                track = track_for(Path(tmp) / f"{name}.mp3", name, "ambient")
+                track_id = store.upsert_track(track)
+                if name != "pending":
+                    store.upsert_features(TrackFeatures(track_id, bpm=80, energy=.3, loudness=-18, confidence="high"))
+                if name != "uncached":
+                    vector = [1.0, 0.0] if name == "wrong-dimension" else [1.0]
+                    write_clap_audio_embedding(replace(track, id=track_id), {"embedding": vector})
+                if name == "hidden":
+                    store.set_track_reaction(track_id, "disliked")
+                if name == "offline":
+                    track.path.rename(track.path.with_suffix(".offline"))
+
+            result = evaluate_bakeoff(store, ("selector", "clap", "hybrid"), 5)[0]
+            self.assertEqual(result["coverage"], {"eligible": 3, "embedded": 1})
+            for engine in result["engines"]:
+                expected = {"ready"} if engine["engine"] == "clap" else {"ready", "uncached", "wrong-dimension"}
+                self.assertEqual({row["track"]["title"] for row in engine["candidates"]}, expected)
+            self.assertTrue(all(delta["verdict"] == "inconclusive" for delta in result["deltas"]))
+            diagnosis = diagnose_bakeoff_payload([result])
+            self.assertEqual(diagnosis["summary"]["coverage"], result["coverage"])
+            self.assertNotIn("clap_regression", diagnosis["scenarios"][0]["root_causes"])
+
+    def test_hybrid_withheld_bonus_is_not_missing_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}), patch(
+            "tonepath.evaluation.read_or_create_clap_text_embeddings", side_effect=lambda texts: {t: [1.0] for t in texts}
+        ):
+            store = TonepathStore()
+            self.addCleanup(store.close)
+            track = track_for(Path(tmp) / "test.mp3", "test", None)
+            track_id = store.upsert_track(track)
+            store.upsert_features(TrackFeatures(track_id, bpm=90, loudness=-12, energy=.4, confidence="low"))
+            write_clap_audio_embedding(replace(track, id=track_id), {"embedding": [1.0]})
+            results = evaluate_bakeoff(store, ("selector", "clap", "hybrid"), 1)
+            for engine in results[0]["engines"]:
+                self.assertEqual(engine["candidates"][0]["confidence"], "low")
+                self.assertFalse(any(c["type"] == "embedding_coverage" for c in engine["checks"]))
+            self.assertIn("CLAP bonus withheld due to local red flags", results[0]["engines"][2]["candidates"][0]["reasons"])
+
+    def test_bakeoff_without_eligible_tracks_never_invokes_clap_or_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}), patch(
+            "tonepath.evaluation.read_or_create_clap_text_embeddings"
+        ) as batch, patch("tonepath.evaluation.read_or_create_clap_text_embedding") as single:
+            store = TonepathStore()
+            self.addCleanup(store.close)
+            track = track_for(Path(tmp) / "only.mp3", "only", None)
+            store.upsert_track(track)
+            for state, hint in (("pending", "prepare"), ("offline", "Reconnect")):
+                if state == "offline":
+                    track.path.rename(track.path.with_suffix(".offline"))
+                report = evaluate_diagnose(store, 2)
+                self.assertEqual(report["summary"]["result_counts"]["PASS"], 0)
+                self.assertIn(hint, report["summary"]["recommended_next_action"])
+                self.assertEqual(report["scenarios"][0]["root_causes"], ["library_gap"])
+                result = CliRunner().invoke(app, ["eval", "bakeoff"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertIn(hint, result.output)
+            batch.assert_not_called()
+            single.assert_not_called()
+
     def test_experimental_engines_exclude_disliked_tracks_until_restored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
@@ -47,8 +117,10 @@ class CliEvalTest(unittest.TestCase):
                 hidden = track_for(Path(tmp) / "hidden.mp3", title="hidden", genre="ambient")
                 hidden_id = store.upsert_track(hidden)
                 copy = track_for(Path(tmp) / "copy.mp3", title="hidden", genre="ambient")
-                store.upsert_track(replace(copy, file_hash=hidden.file_hash))
+                copy_id = store.upsert_track(replace(copy, file_hash=hidden.file_hash))
                 visible_id = store.upsert_track(track_for(Path(tmp) / "visible.mp3", title="visible", genre="ambient"))
+                for track_id in (hidden_id, copy_id, visible_id):
+                    store.upsert_features(TrackFeatures(track_id, bpm=80, energy=.3, loudness=-18))
                 store.set_track_reaction(hidden_id, "disliked")
                 plan = one_phase_plan(no_vocals=False)
                 with patch("tonepath.evaluation.read_or_create_clap_text_embedding", return_value=[1.0, 0.0]), patch(
@@ -162,7 +234,8 @@ class CliEvalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
                 store = TonepathStore()
-                store.upsert_track(track_for(Path(tmp) / "warm.mp3", title="warm", genre="ambient"))
+                track_id = store.upsert_track(track_for(Path(tmp) / "warm.mp3", title="warm", genre="ambient"))
+                store.upsert_features(TrackFeatures(track_id, bpm=80, energy=.3, loudness=-18))
                 before = store.profile_summary()
                 with patch("tonepath.evaluation.load_benchmark_scenarios", return_value=[scenario]), patch(
                     "tonepath.evaluation.read_or_create_clap_text_embeddings", return_value={}
@@ -178,6 +251,10 @@ class CliEvalTest(unittest.TestCase):
                 self.assertEqual(clap["result"], "FAIL")
                 self.assertEqual(hybrid["result"], "WARN")
                 self.assertEqual(hybrid["candidates"][0]["track"]["title"], "warm")
+                self.assertEqual(payload[0]["coverage"], {"eligible": 1, "embedded": 0})
+                causes = diagnose_bakeoff_payload(payload)["scenarios"][0]["root_causes"]
+                self.assertIn("model_evidence_weak", causes)
+                self.assertNotIn("clap_regression", causes)
                 self.assertEqual(before, after)
 
     def test_eval_bakeoff_rejects_unknown_engine(self) -> None:
@@ -347,6 +424,21 @@ class CliEvalTest(unittest.TestCase):
         )
 
         self.assertIn("benchmark_threshold", payload["scenarios"][0]["root_causes"])
+
+    def test_hybrid_semantic_bonus_cannot_override_a_request_conflict(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = TonepathStore(tmp / "library.db")
+        self.addCleanup(store.close)
+        for title, genre in (("epic", "ambient"), ("quiet", None)):
+            track_id = store.upsert_track(track_for(tmp / f"{title}.mp3", title, genre))
+            store.upsert_features(TrackFeatures(track_id, bpm=80, energy=.35, loudness=-18, confidence="high"))
+        with patch("tonepath.evaluation.read_or_create_clap_text_embedding", return_value=[1.0]), patch(
+            "tonepath.evaluation.read_clap_audio_embedding", side_effect=lambda t: [1.0] if t.title == "epic" else [-1.0]
+        ):
+            first, fallback = hybrid_candidates(store, one_phase_plan(), 2)
+        self.assertEqual(first.track.title, "quiet")
+        self.assertTrue(fallback.request_conflict)
+        self.assertGreater(fallback.score, first.score)
 
     def test_hybrid_keeps_clap_inside_selector_safe_pool(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

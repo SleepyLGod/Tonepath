@@ -256,4 +256,12 @@ Engineering rules:
 3. **G2.2 complete: Protect the next song at internal handoffs.** Don't replace a better fit against the feedback direction just to hit an intermediate timestamp.
 4. **G3 complete: Recover time lost to shorter replacements.** Add suitable whole songs only when an adjustment leaves a larger shortfall. Preserve the landing song for arrival requests. Check remaining duration errors separately from listening quality.
 
+**Phase H: Maintenance.** Consolidated shared helpers and evaluation fixtures, refreshed the player guide, stabilized saved music folders across launch directories and guarded playback updates during TUI shutdown.
+
+**Phase I: Recording identity.** Exact copies respect Dislikes. Verified moves and tag edits preserve recording identity; a confirmed replacement does not inherit the old recording's preferences or manual metadata. Loaded queues and History check recording identity. New saved sessions retain Request semantics for replay.
+
+**Phase J: Availability.** An incomplete scan no longer prunes missing entries. Prepared music remains playable while other files await analysis. A failed Request preserves the current path. New selections and continuous TUI playback bypass unavailable files without treating them as negative feedback.
+
+**K0: Comparable evaluations.** Selector, CLAP and hybrid start with the same eligible files. Check CLAP cache coverage before interpreting differences. Incomplete coverage is not a ranking verdict; no eligible music is a library issue. See the [evaluation guide](user-guide.md#evaluation-and-audit).
+
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

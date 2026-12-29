@@ -10,6 +10,28 @@ from tonepath.scanner import fingerprint
 
 
 class EmbeddingCacheTest(unittest.TestCase):
+    def test_incompatible_audio_vectors_are_not_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            path = Path(tmp) / "song.mp3"
+            path.write_bytes(b"sample")
+            track = track_for(path)
+            for payload in ({"embedding": [0.0]}, {"embedding": [float("nan")]},
+                            {"embedding": [1.0], "model_id": "other"}):
+                with self.subTest(payload=payload):
+                    write_clap_audio_embedding(track, payload)
+                    self.assertIsNone(read_clap_audio_embedding(track))
+
+    def test_cached_audio_becomes_unavailable_between_selection_and_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            path = Path(tmp) / "song.mp3"
+            path.write_bytes(b"sample")
+            track = track_for(path)
+            write_clap_audio_embedding(track, {"embedding": [0.1, 0.2]})
+            offline = path.rename(path.with_suffix(".offline"))
+            self.assertIsNone(read_clap_audio_embedding(track))
+            offline.rename(path)
+            self.assertEqual(read_clap_audio_embedding(track), [0.1, 0.2])
+
     def test_audio_embedding_cache_invalidates_when_file_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

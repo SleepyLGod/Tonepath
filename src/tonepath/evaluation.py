@@ -7,6 +7,7 @@ import math
 import shutil
 import subprocess
 import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from tonepath import config
@@ -22,10 +23,9 @@ from tonepath.display import (
     normalize_key_part,
 )
 from tonepath.embedding import cosine_similarity, read_clap_audio_embedding, read_or_create_clap_text_embedding, read_or_create_clap_text_embeddings
-from tonepath.library import library_scope, without_disliked_tracks
-from tonepath.models import CandidateScore, ProfileRule, SessionPlan, TrackFeatures
+from tonepath.models import CandidateScore, PreferenceSnapshot, ProfileRule, SessionPlan, Track, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
-from tonepath.selector import score_track, select_path
+from tonepath.selector import empty_path_guidance, fit_order, recommendation_tracks, score_track, select_from_tracks, select_path
 
 
 def evaluate_selection(store: TonepathStore, prompt: str, limit: int, profile_enabled: bool = True) -> dict[str, object]:
@@ -326,6 +326,32 @@ ROOT_CAUSE_ACTIONS = {
 }
 
 
+@dataclass(frozen=True)
+class _BakeoffPool:
+    """One eligible library and one cache lookup per file, shared across scenarios."""
+
+    preferences: PreferenceSnapshot
+    tracks: list[Track]
+    audio: dict[int, list[float]]
+    probes: dict[str, list[float]] = field(default_factory=dict)
+
+    def text_vector(self, probe: str) -> list[float]:
+        """Single-plan callers may not have preloaded the suite's probes."""
+
+        return self.probes.get(probe) or read_or_create_clap_text_embedding(probe)
+
+    @classmethod
+    def load(cls, store: TonepathStore, *, use_clap: bool = True) -> _BakeoffPool:
+        preferences = store.preference_snapshot()
+        tracks = recommendation_tracks(store, preferences)
+        audio = {}
+        if use_clap:
+            for track in tracks:
+                if track.id is not None and (vector := read_clap_audio_embedding(track)) is not None:
+                    audio[track.id] = vector
+        return cls(preferences, tracks, audio)
+
+
 def evaluate_bakeoff(store: TonepathStore, engines: tuple[str, ...], limit: int) -> list[dict[str, object]]:
     """Compare selector output against optional experimental engines."""
 
@@ -333,17 +359,30 @@ def evaluate_bakeoff(store: TonepathStore, engines: tuple[str, ...], limit: int)
     if unsupported:
         raise RuntimeError(f"Unsupported bake-off engine(s): {', '.join(unsupported)}")
     scenarios = load_benchmark_scenarios()
-    if "clap" in engines or "hybrid" in engines:
-        read_or_create_clap_text_embeddings(clap_probes_for_scenarios(scenarios))
+    use_clap = "clap" in engines or "hybrid" in engines
+    pool = _BakeoffPool.load(store, use_clap=use_clap)
+    if pool.audio:
+        probes = read_or_create_clap_text_embeddings(clap_probes_for_scenarios(scenarios))
+        dimensions = {len(vector) for vector in probes.values()}
+        if len(dimensions) > 1:
+            raise RuntimeError("CLAP text embeddings have inconsistent dimensions.")
+        if dimensions:
+            audio = {key: vector for key, vector in pool.audio.items() if len(vector) in dimensions}
+            pool = replace(pool, audio=audio, probes=probes)
+    coverage: dict[str, object] = {"eligible": len(pool.tracks), "embedded": len(pool.audio) if use_clap else None}
+    guidance = empty_path_guidance(store) if not pool.tracks else None
+    if guidance:
+        coverage["guidance"] = guidance
     payload: list[dict[str, object]] = []
     for scenario in scenarios:
-        scenario_results = [evaluate_bakeoff_engine(store, scenario, engine, limit) for engine in engines]
+        scenario_results = [evaluate_bakeoff_engine(store, scenario, engine, limit, pool, guidance) for engine in engines]
         payload.append(
             {
                 "scenario_id": scenario["id"],
                 "lang": scenario["lang"],
                 "prompt": scenario["prompt"],
                 "limit": min(limit, int(scenario["limit"])),
+                "coverage": coverage,
                 "engines": scenario_results,
                 "delta": bakeoff_delta(scenario_results),
                 "deltas": bakeoff_deltas(scenario_results),
@@ -371,16 +410,21 @@ def diagnose_bakeoff_payload(payload: list[dict[str, object]]) -> dict[str, obje
         for cause in scenario["root_causes"]:
             root_cause_counts[str(cause)] = root_cause_counts.get(str(cause), 0) + 1
     ordered_causes = sorted(root_cause_counts.items(), key=lambda item: (-item[1], item[0]))
+    coverage = payload[0].get("coverage") if payload else None
+    action = diagnose_summary_next_action([cause for cause, _count in ordered_causes], result_counts)
+    if isinstance(coverage, dict):
+        if coverage.get("guidance"):
+            action = coverage["guidance"]
+        elif coverage["embedded"] is not None and coverage["embedded"] < coverage["eligible"]:
+            action = "Run tonepath analyze --features embedding --method clap before comparing engines."
     return {
         "summary": {
             "scenario_count": len(scenarios),
             "result_counts": result_counts,
             "root_cause_counts": root_cause_counts,
             "top_root_causes": [{"cause": cause, "count": count} for cause, count in ordered_causes[:5]],
-            "recommended_next_action": diagnose_summary_next_action(
-                [cause for cause, _count in ordered_causes],
-                result_counts,
-            ),
+            "coverage": coverage,
+            "recommended_next_action": action,
         },
         "scenarios": scenarios,
     }
@@ -394,6 +438,7 @@ def diagnose_scenario(scenario: dict[str, object]) -> dict[str, object]:
     selector_result = str(selector.get("result", "WARN"))
     issues = diagnose_issues(engines)
     root_causes = scenario_root_causes(engines, scenario_deltas(scenario), issues)
+    guidance = next((issue["message"] for issue in issues if issue["check_type"] == "eligible_tracks"), None)
     return {
         "scenario_id": scenario.get("scenario_id"),
         "prompt": scenario.get("prompt"),
@@ -401,7 +446,7 @@ def diagnose_scenario(scenario: dict[str, object]) -> dict[str, object]:
         "engines": [diagnose_engine_summary(engine) for engine in engines.values()],
         "issues": issues,
         "root_causes": root_causes,
-        "next_action": diagnose_scenario_next_action(root_causes, selector_result),
+        "next_action": guidance or diagnose_scenario_next_action(root_causes, selector_result),
     }
 
 
@@ -492,6 +537,8 @@ def scenario_root_causes(
 ) -> list[str]:
     """Classify root causes for a diagnosed scenario."""
 
+    if any(issue.get("check_type") == "eligible_tracks" for issue in issues):
+        return ["library_gap"]
     causes: set[str] = set()
     selector = engines.get("selector") or {}
     clap = engines.get("clap") or {}
@@ -508,13 +555,13 @@ def scenario_root_causes(
     if any(issue.get("check_type") == "metadata_hygiene_warning" for issue in issues):
         causes.add("metadata_hygiene")
     if has_model_evidence_gap(selector_checks, selector_candidates) or any(
-        "cached CLAP evidence" in str(issue.get("message", "")) or "cached audio embeddings" in str(issue.get("message", ""))
+        issue.get("check_type") == "embedding_coverage"
         for issue in issues
     ):
         causes.add("model_evidence_weak")
     if has_selector_tuning_issue(selector_checks, selector_candidates):
         causes.add("selector_tuning")
-    if str(selector.get("result")) == "PASS" and str(clap.get("result")) == "FAIL":
+    if not deltas and str(selector.get("result")) == "PASS" and str(clap.get("result")) == "FAIL":
         causes.add("clap_regression")
     for delta in deltas:
         if delta.get("compared_engine") == "clap" and delta.get("verdict") == "regressed":
@@ -703,50 +750,42 @@ def diagnose_scenario_next_action(root_causes: list[str], selector_result: str) 
     return next_action_for_root_causes(root_causes)
 
 
-def evaluate_bakeoff_engine(store: TonepathStore, scenario: dict[str, object], engine: str, limit: int) -> dict[str, object]:
+def evaluate_bakeoff_engine(
+    store: TonepathStore, scenario: dict[str, object], engine: str, limit: int, pool: _BakeoffPool, guidance: str | None,
+) -> dict[str, object]:
     """Return one engine's benchmark result for a scenario."""
 
     prompt = str(scenario["prompt"])
     plan = plan_session(prompt)
     scenario_limit = min(limit, int(scenario["limit"]))
     if engine == "selector":
-        candidates = eval_candidates(store, plan, scenario_limit)
+        per_phase = max(1, math.ceil(scenario_limit / max(len(plan.phases), 1)))
+        candidates = select_from_tracks(store, plan, pool.tracks, pool.preferences, limit_per_phase=per_phase)[:scenario_limit]
     elif engine == "clap":
-        candidates = clap_candidates(store, plan, scenario_limit)
+        candidates = clap_candidates(store, plan, scenario_limit, pool=pool)
     elif engine == "hybrid":
-        candidates = hybrid_candidates(store, plan, scenario_limit)
+        candidates = hybrid_candidates(store, plan, scenario_limit, pool=pool)
     else:
         raise RuntimeError(f"Unsupported bake-off engine: {engine}")
     rows = [candidate_to_eval_row(store, candidate) for candidate in candidates]
     annotate_red_flags(rows, no_vocals=plan.request.no_vocals)
     annotate_yellow_flags(rows, no_vocals=plan.request.no_vocals)
     benchmark = evaluate_benchmark_scenario(scenario, request_intent_payload(plan), rows)
-    if engine == "clap" and not rows:
-        checks = list(benchmark["checks"])
-        checks.append(
-            {
-                "type": "engine_candidates",
-                "status": "fail",
-                "message": "CLAP has no cached audio embeddings. Run analyze --features embedding --method clap.",
-                "affected_ranks": [],
-            }
-        )
-        benchmark = {**benchmark, "checks": checks, "result": aggregate_result(checks)}
-    if engine == "hybrid" and not hybrid_has_clap_evidence(rows):
-        checks = list(benchmark["checks"])
-        checks.append(
-            {
-                "type": "engine_candidates",
-                "status": "warn" if rows else "fail",
-                "message": "Hybrid has no cached CLAP evidence in the selector-safe pool. Run analyze --features embedding --method clap.",
-                "affected_ranks": [],
-            }
-        )
-        benchmark = {**benchmark, "checks": checks, "result": aggregate_result(checks)}
+    checks = list(benchmark["checks"])
+    if guidance:
+        checks.append({"type": "eligible_tracks", "status": "fail", "message": guidance, "affected_ranks": []})
+    elif engine != "selector" and len(pool.audio) < len(pool.tracks):
+        checks.append({
+            "type": "embedding_coverage",
+            "status": "warn" if rows else "fail",
+            "message": f"CLAP covers {len(pool.audio)}/{len(pool.tracks)} eligible files. "
+                       "Run tonepath analyze --features embedding --method clap.",
+            "affected_ranks": [],
+        })
     return {
         "engine": engine,
-        "result": benchmark["result"],
-        "checks": benchmark["checks"],
+        "result": aggregate_result(checks),
+        "checks": checks,
         "red_flag_count": sum(len(row["red_flags"]) for row in rows),
         "yellow_flag_count": sum(len(row["yellow_flags"]) for row in rows),
         "candidates": rows,
@@ -768,31 +807,35 @@ def _unique_phase_picks(
     return picks
 
 
-def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list[CandidateScore]:
+def clap_candidates(
+    store: TonepathStore, plan: SessionPlan, limit: int, *, pool: _BakeoffPool | None = None,
+) -> list[CandidateScore]:
     """Return a CLAP text-audio reranked path from cached audio embeddings."""
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
-    tracks, _ = library_scope(store, effective_metadata=True)
+    pool = pool or _BakeoffPool.load(store)
+    if not pool.audio:
+        return []
     selected: list[CandidateScore] = []
-    tracks = without_disliked_tracks(tracks, store.preference_snapshot())
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
-        text_embedding = read_or_create_clap_text_embedding(probe)
+        text_embedding = pool.text_vector(probe)
         scored: list[CandidateScore] = []
-        for track in tracks:
+        for track in pool.tracks:
             if track.id is None or canonical_track_key(track) in used_keys:
                 continue
-            audio_embedding = read_clap_audio_embedding(track)
+            audio_embedding = pool.audio.get(track.id)
             if audio_embedding is None:
                 continue
             score = cosine_similarity(audio_embedding, text_embedding)
+            features = store.get_features(track.id)
             scored.append(
                 CandidateScore(
                     track=track,
                     phase=phase,
                     score=score,
-                    confidence="medium",
+                    confidence=features.confidence if features else "low",
                     reasons=(f"CLAP text-audio similarity for probe: {probe}",),
                 )
             )
@@ -801,33 +844,36 @@ def clap_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list
     return selected[:limit]
 
 
-def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> list[CandidateScore]:
+def hybrid_candidates(
+    store: TonepathStore, plan: SessionPlan, limit: int, *, pool: _BakeoffPool | None = None,
+) -> list[CandidateScore]:
     """Return selector-safe candidates with bounded CLAP semantic reranking."""
 
     per_phase = max(1, math.ceil(limit / max(len(plan.phases), 1)))
     pool_size = max(per_phase * 4, 12)
-    tracks, _ = library_scope(store, effective_metadata=True)
-    preferences = store.preference_snapshot()
-    tracks = without_disliked_tracks(tracks, preferences)
+    pool = pool or _BakeoffPool.load(store)
     selected: list[CandidateScore] = []
     used_keys: set[tuple[str, str, int]] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
-        text_embedding = read_or_create_clap_text_embedding(probe)
+        text_embedding = pool.text_vector(probe) if pool.audio else []
         selector_pool: list[CandidateScore] = []
-        for track in tracks:
+        for track in pool.tracks:
             if track.id is None or canonical_track_key(track) in used_keys:
                 continue
             selector_pool.append(score_track(
-                store, track, phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
+                store, track, phase, preferences=pool.preferences, avoid_gloom=plan.request.avoid_gloom,
             ))
-        selector_pool.sort(key=lambda candidate: candidate.score, reverse=True)
+        selector_pool.sort(key=fit_order)
 
         hybrid_pool = [
-            hybrid_candidate(store, candidate, text_embedding=text_embedding, probe=probe, no_vocals=plan.request.no_vocals)
-            for candidate in selector_pool[:pool_size]
+            hybrid_candidate(
+                store, candidate, audio_embedding=pool.audio.get(candidate.track.id),
+                text_embedding=text_embedding, probe=probe, no_vocals=plan.request.no_vocals,
+            )
+            for candidate in _unique_phase_picks(selector_pool, set(), pool_size)
         ]
-        hybrid_pool.sort(key=lambda candidate: candidate.score, reverse=True)
+        hybrid_pool.sort(key=fit_order)
         selected.extend(_unique_phase_picks(hybrid_pool, used_keys, per_phase))
     return selected[:limit]
 
@@ -835,6 +881,7 @@ def hybrid_candidates(store: TonepathStore, plan: SessionPlan, limit: int) -> li
 def hybrid_candidate(
     store: TonepathStore,
     candidate: CandidateScore,
+    audio_embedding: list[float] | None,
     text_embedding: list[float],
     probe: str,
     no_vocals: bool,
@@ -844,7 +891,6 @@ def hybrid_candidate(
     row = candidate_to_eval_row(store, candidate)
     red_flags = candidate_red_flags(row, no_vocals=no_vocals)
     yellow_flags = candidate_yellow_flags(row, no_vocals=no_vocals)
-    audio_embedding = read_clap_audio_embedding(candidate.track)
     clap_bonus = 0.0
     reasons = list(candidate.reasons)
     if audio_embedding is not None and not red_flags:
@@ -853,29 +899,17 @@ def hybrid_candidate(
         reasons.append(f"CLAP semantic bonus for probe: {probe}")
     elif audio_embedding is None:
         reasons.append("CLAP semantic evidence unavailable for hybrid rerank")
+    else:
+        reasons.append("CLAP bonus withheld due to local red flags")
 
     safety_penalty = len(red_flags) * HYBRID_RED_FLAG_PENALTY + len(yellow_flags) * HYBRID_YELLOW_FLAG_PENALTY
     if safety_penalty:
         reasons.append("hybrid safety penalty from local evidence")
-    return CandidateScore(
-        track=candidate.track,
-        phase=candidate.phase,
+    return replace(
+        candidate,
         score=candidate.score + clap_bonus - safety_penalty,
-        confidence=candidate.confidence,
         reasons=tuple(reasons),
     )
-
-
-def hybrid_has_clap_evidence(rows: list[dict[str, object]]) -> bool:
-    """Return whether a hybrid result includes at least one CLAP semantic reason."""
-
-    for row in rows:
-        reasons = row.get("reasons")
-        if not isinstance(reasons, list):
-            continue
-        if any(str(reason).startswith("CLAP semantic bonus for probe:") for reason in reasons):
-            return True
-    return False
 
 
 def clap_probes_for_scenarios(scenarios: list[dict[str, object]]) -> list[str]:
@@ -937,7 +971,9 @@ def bakeoff_delta(results: list[dict[str, object]]) -> dict[str, object]:
         return {"verdict": "inconclusive"}
     base_score = bakeoff_result_score(baseline)
     compared_score = bakeoff_result_score(compared)
-    if compared_score < base_score:
+    if any(check.get("type") in {"embedding_coverage", "eligible_tracks"} for check in compared.get("checks", [])):
+        verdict = "inconclusive"
+    elif compared_score < base_score:
         verdict = "improved"
     elif compared_score > base_score:
         verdict = "regressed"

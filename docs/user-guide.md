@@ -422,7 +422,9 @@ Song identity uses the player's title, artist and duration grouping. Each suppli
 
 `eval bakeoff` compares the normal selector against optional experimental engines. CLAP uses deterministic English text probes derived from parsed intent so Chinese prompts are evaluated through the same structured intent layer. The `hybrid` engine keeps the selector as the safety layer and only uses CLAP as a small semantic reranker. Bake-off output is advisory only.
 
-`eval diagnose` summarizes why benchmark or bake-off scenarios are failing. It reports root causes such as selector tuning, weak model evidence, library gaps, dirty metadata, benchmark thresholds, or CLAP regressions without printing the full candidate table.
+Both commands start from the same accessible, prepared files in your configured library, excluding Dislikes and verified copies. **CLAP coverage** counts eligible files with usable cached audio vectors, before duplicate songs are collapsed. With partial coverage, CLAP can only rank the covered subset; hybrid still scores the rest locally. Comparisons are then inconclusive. Run `tonepath analyze --features embedding --method clap` to fill gaps after setting up CLAP. If no files qualify, follow the library guidance instead.
+
+`eval diagnose` summarizes why scenarios are failing. The headline PASS/WARN/FAIL counts describe the selector, not all three engines. Each engine uses the same local feature confidence for a given file. Hybrid may withhold a semantic bonus because of a local risk even when the vector is present.
 
 **Did my preferences change the path?** `eval path --compare-preferences` uses the same parsed request and library twice. Baseline ignores Likes and applied rules; Personalized uses both. Both exclude Dislikes. Compare timing, added or removed tracks, changes in order or phase, and warnings that appeared or disappeared. A warning that follows the same song to a different position is not a new risk.
 
