@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 from tonepath import config
 from tonepath.db import TonepathStore
-from tonepath.display import METADATA_TITLE_FIELD
+from tonepath.display import METADATA_ARTIST_FIELD, METADATA_TITLE_FIELD
 from tonepath.models import EnrichmentRecord, TrackFeatures
 from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepare_mode, run_preparation, scan_library
 from tests.test_analysis import write_wave
@@ -29,10 +29,28 @@ class ScanMoveTest(unittest.TestCase):
         self.track_id = self.store.track_id_for_path(str(self.old))
         self.store.set_track_reaction(self.track_id, "liked")
 
+    def test_replacement_clears_manual_metadata_only_when_scan_commits(self) -> None:
+        self.store.upsert_metadata_override(self.track_id, METADATA_TITLE_FIELD, "My title")
+        self.store.upsert_metadata_override(self.track_id, METADATA_ARTIST_FIELD, "My artist")
+        write_wave(self.old, amplitude=100)
+
+        with patch.object(self.store, "_write_track", side_effect=RuntimeError("write failed")):
+            with self.assertRaisesRegex(RuntimeError, "write failed"):
+                scan_library(self.store, (self.a,))
+        original = self.store.get_track(self.track_id, effective_metadata=True)
+        self.assertEqual((original.title, original.artist), ("My title", "My artist"))
+
+        scan_library(self.store, (self.a,))
+        replacement = self.store.get_track(self.track_id, effective_metadata=True)
+        self.assertNotEqual(replacement.audio_hash, original.audio_hash)
+        self.assertEqual((replacement.title, replacement.artist), ("old", None))
+        self.assertEqual(self.store.metadata_overrides(self.track_id), {})
+
     def test_move_between_roots_in_either_order_and_retag(self) -> None:
         from mutagen.id3 import TIT2
         from mutagen.wave import WAVE
 
+        self.store.upsert_metadata_override(self.track_id, METADATA_TITLE_FIELD, "My title")
         self.old.rename(self.new)
         audio = WAVE(self.new)
         audio.add_tags()
@@ -46,6 +64,7 @@ class ScanMoveTest(unittest.TestCase):
         self.assertEqual(scan_library(self.store, (self.a, self.b)).pruned, 0)
         self.assertEqual(self.store.get_track(self.track_id).path, self.old)
         self.assertEqual(self.store.get_track_reaction(self.track_id), "liked")
+        self.assertEqual(self.store.get_track(self.track_id, effective_metadata=True).title, "My title")
         self.assertEqual(len(self.store.list_tracks()), 1)
 
     def test_failed_metadata_write_rolls_back_the_move(self) -> None:
@@ -177,7 +196,7 @@ class PreparationServiceTest(unittest.TestCase):
                 self.assertEqual(store.get_features(tracks["stable"]).loudness, -15)
                 self.assertEqual(store.list_enrichment(tracks["stable"])[0].value, "C")
 
-    def test_rescan_invalidates_old_evidence_and_reaction_but_keeps_local_display_override(self) -> None:
+    def test_file_change_without_audio_fingerprints_keeps_manual_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, closing(TonepathStore(Path(tmp) / "test.db")) as store:
             root = Path(tmp)
             path = root / "song.mp3"

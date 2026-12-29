@@ -258,6 +258,9 @@ class TonepathStore:
                 comparable = previous["audio_hash"] is not None and track.audio_hash is not None
                 replaced = previous["audio_hash"] != track.audio_hash if comparable else changed
                 if replaced:
+                    # A file-only change could be a tag edit. Discard manual corrections only for different audio.
+                    if comparable:
+                        self._delete_metadata_overrides(previous["id"])
                     self.conn.execute("DELETE FROM track_features WHERE track_id = ?", key)
                     self.conn.execute("DELETE FROM track_enrichment WHERE track_id = ? AND tier = 'features'", key)
                     self.conn.execute("DELETE FROM track_reactions WHERE track_id = ?", key)
@@ -1039,6 +1042,10 @@ class TonepathStore:
     def clear_metadata_overrides(self, track_id: int) -> int:
         """Delete manual title and artist overrides for one track."""
 
+        with self.conn:
+            return self._delete_metadata_overrides(track_id)
+
+    def _delete_metadata_overrides(self, track_id: int) -> int:
         cursor = self.conn.execute(
             """
             DELETE FROM track_enrichment
@@ -1055,7 +1062,6 @@ class TonepathStore:
                 METADATA_ARTIST_FIELD,
             ),
         )
-        self.conn.commit()
         return int(cursor.rowcount)
 
     def _clear_preferences(self) -> None:

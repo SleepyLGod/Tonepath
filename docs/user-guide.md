@@ -58,6 +58,8 @@ uv run tonepath library issues
 uv run tonepath library issues --json
 ```
 
+Local title and artist corrections follow a recording through tag edits and recognized moves. If a scan confirms different audio at the same path, it clears the old corrections. When either audio fingerprint is missing, Tonepath keeps the corrections; use `clear-meta` if the song changed.
+
 Use local display overrides for bad metadata without editing audio files:
 
 ```bash
