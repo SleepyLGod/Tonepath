@@ -417,6 +417,20 @@ The check reads saved measurements for the normal local queue. It does not decod
 
 These are listening prompts, not validated thresholds for disturbance. Only the strongest window is checked; an earlier change can go unnoticed. Other requests are comparisons only. The suite counts repeated positions separately from distinct tracks. Use `--json` to see all positions, including missing evidence. Refresh older summaries without the two reference levels once with `uv run tonepath analyze --features sections --force`.
 
+**Did you actually hear vocals?** Review short passages locally, without teaching Tonepath your preferences:
+
+```bash
+uv run tonepath eval review vocals --list
+uv run tonepath eval review vocals
+uv run tonepath eval review vocals --track 75  # replay or correct a listed ID
+```
+
+The list looks for a low whole-song vocal score (at most 0.40) but a high sustained score (at least 0.65). These are ambiguous examples, not confirmed singing or a representative sample. If voice windows are missing, run `uv run tonepath analyze --features sections --method essentia-tf --only-missing` with the local model installed. Review itself never runs analysis or contacts a provider.
+
+Stop regular playback first. The second command plays about 16 seconds per pending clip with mpv, without showing the song name or scores. Press **1** for audible lyrics, **2** for wordless vocals (including humming), **3** for instruments only or **4** if unsure. Label only what you heard in the clip. Press **r** to replay, **s** to leave it pending or **q** to quit. No Enter needed. An answer, including “unsure”, is saved immediately; run again to resume.
+
+`TONEPATH_HOME/reviews/vocals.jsonl` stores only the audio fingerprint, start, length and label. Copies of the same recording and window share an answer. The latest answer wins. These labels do not create playback history, feedback or rules, and do not affect recommendations.
+
 **What happens when I adjust a path?** Compare one player action on the first song or try all three independently:
 
 ```bash

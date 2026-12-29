@@ -73,10 +73,21 @@ class MpvAdapter:
     ) -> subprocess.Popen[bytes]:
         """Start local playback with mpv and return the process."""
 
+        return self._launch(self.build_command(paths, ipc_path=ipc_path, volume=volume))
+
+    def start_clip(self, path: Path, start_sec: float, length_sec: float) -> subprocess.Popen[bytes]:
+        """Preview one local excerpt without a playlist, resume position or IPC session."""
+
+        return self._launch([
+            *self.build_command([]), "--no-config", "--no-video", "--no-resume-playback",
+            f"--start={start_sec:g}", f"--length={length_sec:g}", "--", str(path),
+        ])
+
+    def _launch(self, command: list[str]) -> subprocess.Popen[bytes]:
         if not self.available():
             raise RuntimeError("mpv is not installed or not available on PATH. Install mpv or run tonepath doctor.")
         return subprocess.Popen(
-            self.build_command(paths, ipc_path=ipc_path, volume=volume),
+            command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

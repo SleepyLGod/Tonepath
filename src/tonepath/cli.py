@@ -77,7 +77,7 @@ from tonepath.path_evaluation import (
     request_comparison_text,
 )
 from tonepath.planner import plan_session, request_constraints
-from tonepath.playback import MpvAdapter, PlaybackControlError
+from tonepath.playback import MpvAdapter, PlaybackControlError, pid_running
 from tonepath.playback_controller import PlaybackController
 from tonepath import preparation as tonepath_preparation
 from tonepath.preparation import AnalysisFailure, PreparationEvent, PreparationOptions, ScanSummary
@@ -126,11 +126,12 @@ from tonepath.readiness import (
     requires_tags,
     status_next_action,
 )
-from tonepath.scanner import file_available, recording_matches_file
+from tonepath.scanner import audio_fingerprint, file_available, recording_matches_file
 from tonepath.section_evaluation import evaluate_sections, sections_text
 from tonepath.selector import empty_path_guidance, select_path
 from tonepath.setup import SetupDraft, setup_review, setup_summary, validate_music_directories
 from tonepath.tui import run_tui
+from tonepath.vocal_review import CLIP_SECONDS, LABELS, VocalClip, save_vocal_label, vocal_clips, vocal_labels
 from tonepath import config as tonepath_config
 
 
@@ -1243,6 +1244,82 @@ def eval_path(
             results = [(report[key] if key else report)["result"] for report in reports]
             label = f"{key.title()}: " if key else ""
             console.print(label + " · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
+
+
+@eval_app.command("review")
+def eval_review(
+    subject: Annotated[str, typer.Argument(help="Listening task: vocals.")],
+    list_only: Annotated[bool, typer.Option("--list", help="Show clips and answers without playing.")] = False,
+    track_id: Annotated[int | None, typer.Option("--track", help="Replay or correct one listed track ID.")] = None,
+) -> None:
+    """Listen to ambiguous vocal passages and label them locally without changing recommendations."""
+
+    if subject != "vocals":
+        raise typer.BadParameter("Use 'tonepath eval review vocals'.")
+    try:
+        with closing(TonepathStore(read_only=True)) as store:
+            clips, missing_whole, missing_section, unavailable = vocal_clips(store)
+            answers = vocal_labels()
+            if missing_whole:
+                console.print(f"Missing whole-track scores: {missing_whole}. Run tonepath analyze --features tags --method essentia-tf")
+            if missing_section:
+                console.print(f"Missing voice windows: {missing_section}. Run:")
+                console.print("tonepath analyze --features sections --method essentia-tf --only-missing")
+            if unavailable:
+                console.print(f"{unavailable} changed or unavailable. Check the files and run tonepath scan.")
+            if track_id is not None:
+                clips = [clip for clip in clips if clip.track.id == track_id]
+                if not clips:
+                    raise typer.BadParameter("Choose a track ID from 'tonepath eval review vocals --list'.")
+            pending = [clip for clip in clips if clip.key not in answers]
+            console.print(f"Vocal review · {len(clips)} clips · {len(pending)} pending · Local only")
+            queue = clips if list_only or track_id is not None else pending
+            for number, clip in enumerate(queue, 1):
+                if list_only:
+                    label = LABELS[answers[clip.key]] if clip.key in answers else "Pending"
+                    console.print(f"#{clip.track.id}  {clip.window}  {label}  {display_title(clip.track)}", markup=False)
+                    continue
+                console.print(f"{number}/{len(queue)}  #{clip.track.id}  {clip.window}  What do you hear?")
+                answer = listen_for_vocals(store, clip)
+                if answer == "q":
+                    break
+                if answer != "s":
+                    save_vocal_label(clip, answer)
+                    console.print(f"Saved: {LABELS[answer]} · {display_title(clip.track)}", markup=False)
+    except sqlite3.Error as exc:
+        raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        console.print(f"Vocal review failed: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
+
+
+def listen_for_vocals(store: TonepathStore, clip: VocalClip) -> str:
+    """Allow an immediate answer, replay or exit even while mpv is playing."""
+
+    adapter = MpvAdapter()
+    choices = {str(i): label for i, label in enumerate(LABELS, 1)}
+    console.print("   ".join(f"{key} {LABELS[label]}" for key, label in choices.items()))
+    console.print("r Replay   s Skip   q Quit")
+    while True:
+        pid = PlaybackController(store).current_pid()
+        if pid and pid_running(pid):
+            raise RuntimeError("Tonepath is already playing. Run 'tonepath stop' first.")
+        if audio_fingerprint(clip.track.path) != clip.audio_hash:
+            raise RuntimeError("Recording changed. Run tonepath scan and retry.")
+        process = adapter.start_clip(clip.track.path, clip.start_sec, CLIP_SECONDS)
+        try:
+            while True:
+                key = typer.getchar().lower()
+                if key in ("q", "s"):
+                    return key
+                if process.poll() not in (None, 0):
+                    raise RuntimeError("mpv could not play the clip. No answer saved.")
+                if key == "r":
+                    break
+                if key in choices:
+                    return choices[key]
+        finally:
+            adapter.stop_process(process)
 
 
 @eval_app.command("sections")
