@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from tonepath.db import TonepathStore
-from tonepath.models import CandidateScore, SessionPhase, SessionPlan, Track
+from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track
 from tonepath.planner import parse_request
 from tonepath.scanner import audio_fingerprint, fingerprint
 
@@ -78,6 +78,7 @@ class HistoryRecord:
     phases: tuple[SessionPhase, ...]
     queue: tuple[HistoryQueueItem, ...]
     feedback: tuple[HistoryFeedback, ...]
+    saved_request: SessionRequest | None = None
 
 
 @dataclass(frozen=True)
@@ -115,11 +116,13 @@ def load_history(store: TonepathStore, session_id: int, *, verify: bool = False)
     phases = tuple(_session_phase(row) for row in store.session_phase_rows(session_id))
     queue = tuple(_queue_item(store, row, verify=verify) for row in store.session_queue_items(session_id))
     feedback = tuple(_history_feedback(row) for row in store.session_feedback_rows(session_id))
+    session = _history_session(session_row)
     return HistoryRecord(
-        session=_history_session(session_row),
+        session=session,
         phases=phases,
         queue=queue,
         feedback=feedback,
+        saved_request=_saved_request(session, session_row),
     )
 
 
@@ -159,7 +162,8 @@ def prepare_replay(store: TonepathStore, session_id: int) -> ReplayPreparation:
     candidates, omitted = _resolve_queue(store, record)
     if not candidates:
         raise RuntimeError(f"No playable tracks remain for session {session_id}. Files are missing or changed.")
-    request = replace(
+    # Only legacy sessions need best-effort local interpretation of the original text.
+    request = record.saved_request or replace(
         parse_request(record.session.prompt),
         source_state=record.session.source_state,
         target_state=record.session.target_state,
@@ -205,7 +209,7 @@ def export_history_bundle(store: TonepathStore, session_id: int, output: Path) -
             "note": "This bundle contains local file paths and is intended for local storage.",
         },
         "session": asdict(record.session),
-        "request": {
+        "request": asdict(record.saved_request) if record.saved_request else {
             "prompt": record.session.prompt,
             "source_state": record.session.source_state,
             "target_state": record.session.target_state,
@@ -300,6 +304,22 @@ def _history_session(row: dict[str, object]) -> HistorySession:
         bookmarked_at=str(row["bookmarked_at"]) if row["bookmarked_at"] is not None else None,
         play_count=int(row["play_count"]),
         queue_count=int(row["queue_count"]),
+    )
+
+
+def _saved_request(session: HistorySession, row: dict[str, object]) -> SessionRequest | None:
+    time_mode = row.get("time_mode")
+    if time_mode not in ("default", "duration", "arrival"):
+        return None
+    return SessionRequest(
+        prompt=session.prompt,
+        source_state=session.source_state,
+        target_state=session.target_state,
+        duration_sec=session.duration_sec,
+        no_vocals=bool(row["no_vocals"]),
+        quiet=bool(row["quiet"]),
+        time_mode=time_mode,
+        avoid_gloom=bool(row["avoid_gloom"]),
     )
 
 

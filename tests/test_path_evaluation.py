@@ -17,6 +17,7 @@ from tonepath.benchmark import load_benchmark_scenarios
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.evaluation import clap_candidates, hybrid_candidates
+from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
 from tonepath.models import ProfileRule, TrackFeatures
 from tonepath.planner import plan_session
@@ -465,6 +466,21 @@ class PathEvaluationTest(unittest.TestCase):
         for record in affect_enrichment_records(1, {"sadness": .6, "darkness": .65}):
             self.store.upsert_enrichment(record)
         self.assertAlmostEqual(penalty(), original)
+
+    def test_smart_only_constraints_still_apply_when_replay_is_adjusted(self) -> None:
+        prompt = "写代码，别太闹，也别听得更丧"
+        plan = plan_from_llm_payload(prompt, {
+            "target_state": "focus", "constraints": ["quiet", "avoid_gloom", "no_vocals"],
+        })
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .35")
+        original = SessionRunner(self.store, prompt, plan=plan)
+        replay = prepare_replay(self.store, original.session_id)
+        resumed = SessionRunner(self.store, prompt, plan=replay.plan, initial_queue=replay.candidates)
+        self.assertEqual(resumed.queue, original.queue)
+        resumed.apply_feedback("skip")
+        self.assertIn("darker than you wanted", resumed.current_explanation())
+        self.assertEqual(resumed.active_plan().request, plan.request)
 
     def test_avoid_gloom_is_soft_and_survives_replay_feedback(self) -> None:
         with self.store.conn:

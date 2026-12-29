@@ -220,7 +220,9 @@ uv run tonepath history save 42 --name "写代码但别太困"
 uv run tonepath history unsave 42
 ```
 
-Exact replay uses the original saved queue and order; it does not call the selector again:
+Exact replay loads the saved queue in order without selecting tracks again. New sessions also save how Tonepath understood your timing and constraints, including Smart interpretations. If you skip or adjust a replay, those original requirements still apply. For older sessions, Tonepath uses the saved phases and local parsing to recover missing details where possible.
+
+To replay a saved queue:
 
 ```bash
 uv run tonepath history replay 42 --dry-run

@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import closing
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +21,7 @@ from tonepath.history import (
 )
 from tonepath.models import CandidateScore, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
+from tonepath.planner import plan_session
 from tonepath.preparation import scan_library
 from tonepath.scanner import fingerprint, read_track
 from tonepath.session import SessionRunner
@@ -393,6 +396,51 @@ class HistoryDomainTest(unittest.TestCase):
             )
         store.replace_session_queue(session_id, candidates)
         return session_id
+
+
+class HistoryRequestTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(self.root)}))
+        self.store = self.enterContext(closing(TonepathStore()))
+        track_id = HistoryPersistenceTest.add_track(self.store, str(self.root), "song.mp3")
+        self.track = self.store.get_track(track_id)
+
+    def save(self, plan: SessionPlan) -> int:
+        session_id = self.store.save_session(plan)
+        self.store.replace_session_queue(session_id, [CandidateScore(self.track, plan.phases[0], 1, "high")])
+        return session_id
+
+    def test_saved_requests_round_trip_without_reparsing(self) -> None:
+        for prompt in ("focus", "focus for 30 minutes", "focus in 30 minutes"):
+            with self.subTest(prompt=prompt):
+                plan = plan_session(prompt)
+                session_id = self.save(plan)
+                with patch("tonepath.history.parse_request", side_effect=AssertionError("unexpected reparse")):
+                    replay = prepare_replay(self.store, session_id)
+                    self.assertEqual(replay.plan, plan)
+                    new_id = create_replay_session(self.store, replay)
+                    self.assertEqual(prepare_replay(self.store, new_id).plan, plan)
+
+    def test_legacy_request_fallback_before_and_after_upgrade(self) -> None:
+        plan = plan_session("focus in 30 minutes, quiet, not gloomy, no vocals")
+        session_id = self.save(plan)
+        for column in ("no_vocals", "quiet", "time_mode", "avoid_gloom"):
+            self.store.conn.execute(f"ALTER TABLE sessions DROP COLUMN {column}")
+        self.store.conn.commit()
+        with closing(TonepathStore(self.store.path, read_only=True)) as legacy:
+            self.assertEqual(prepare_replay(legacy, session_id).plan, plan)
+        self.store.init_schema()
+        self.store.init_schema()
+        self.assertEqual(prepare_replay(self.store, session_id).plan, plan)
+        original = self.store.history_session_row(session_id)
+        self.assertIsNone(original["time_mode"])
+        self.assertIsNone(original["avoid_gloom"])
+        output = export_history_bundle(self.store, session_id, self.root / "legacy")
+        self.assertNotIn("avoid_gloom", json.loads((output / "session.json").read_text())["request"])
+        new_id = self.save(plan)
+        output = export_history_bundle(self.store, new_id, self.root / "new")
+        self.assertEqual(json.loads((output / "session.json").read_text())["request"], asdict(plan.request))
 
 
 class RecordingHistoryTest(unittest.TestCase):

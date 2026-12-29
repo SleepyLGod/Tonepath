@@ -76,6 +76,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   source_state TEXT NOT NULL,
   target_state TEXT NOT NULL,
   duration_sec INTEGER NOT NULL,
+  no_vocals INTEGER,
+  quiet INTEGER,
+  time_mode TEXT,
+  avoid_gloom INTEGER,
   started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   ended_at TEXT,
   network_mode TEXT NOT NULL DEFAULT 'offline'
@@ -191,6 +195,14 @@ class TonepathStore:
             for table in ("tracks", "session_queue_items"):
                 if "audio_hash" not in {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}:
                     self.conn.execute(f"ALTER TABLE {table} ADD COLUMN audio_hash TEXT")
+            # NULL means the original interpretation was never recorded, not False.
+            session_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(sessions)")}
+            for name, kind in (
+                ("no_vocals", "INTEGER"), ("quiet", "INTEGER"),
+                ("time_mode", "TEXT"), ("avoid_gloom", "INTEGER"),
+            ):
+                if name not in session_columns:
+                    self.conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {kind}")
             # SQLite cannot drop NOT NULL in place on older installations.
             columns = self.conn.execute("PRAGMA table_info(plays)").fetchall()
             if any(row["name"] == "track_id" and row["notnull"] for row in columns):
@@ -401,14 +413,19 @@ class TonepathStore:
 
         cursor = self.conn.execute(
             """
-            INSERT INTO sessions (prompt, source_state, target_state, duration_sec)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO sessions (
+              prompt, source_state, target_state, duration_sec, no_vocals, quiet, time_mode, avoid_gloom
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 plan.request.prompt,
                 plan.request.source_state,
                 plan.request.target_state,
                 plan.request.duration_sec,
+                plan.request.no_vocals,
+                plan.request.quiet,
+                plan.request.time_mode,
+                plan.request.avoid_gloom,
             ),
         )
         session_id = int(cursor.lastrowid)
