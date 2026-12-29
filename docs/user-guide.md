@@ -282,7 +282,7 @@ uv run tonepath analyze --features sections --only-missing
 uv run tonepath analyze --features sections --method essentia-tf --only-missing
 ```
 
-The first command needs only FFmpeg. It reports the opening and ending 15 seconds, the middle's median short-term loudness, and the loudest sustained 15 seconds **inside the middle** with its start time. Levels are in LUFS, not instantaneous peaks. Tracks under 30 seconds are skipped; the sustained middle window requires 45 seconds. These fixed windows do not identify musical structure.
+The first command needs only FFmpeg. It reports the opening and ending 15 seconds, the middle's median short-term loudness, and the loudest sustained 15 seconds **inside the middle** with its start time. It also records the preceding 15 seconds and the same meter's integrated loudness for the whole song. Levels are in LUFS, not instantaneous peaks. Tracks under 30 seconds are skipped; the sustained middle window requires 45 seconds. These fixed windows do not identify musical structure.
 
 The second command uses the installed local voice model to backfill the highest average over ten consecutive predictions (about 16 seconds) and its approximate start time. This is a model estimate, not proof of singing. New Essentia-TF tag analyses already save it without an extra inference pass.
 
@@ -401,6 +401,21 @@ uv run tonepath eval path "calm down" --compare-request "calm down without makin
 Look for three things: did Tonepath recognize the extra constraint, did it change scores or conflict flags, and did the actual queue change? The same songs can still win. A uniform score shift alone doesn't change the order. If the starting state, destination or timing changes, or the parser finds no single constraint difference, the report says `Not isolated` instead of attributing the changes to one phrase.
 
 For each phase the comparison scores the same eligible tracks before earlier picks and duplicate removal. The queue itself uses normal playback selection. Averages count each selected track once, skip missing measurements and show coverage. The range describes available candidates, not a pass threshold. Use `--json` for both full reports and individual changes. This comparison is local only; use it separately from `--suite`, `--compare-preferences` and `--llm`.
+
+**Where might a quiet path get loud?** After collecting FFmpeg section evidence, find passages to audition:
+
+```bash
+uv run tonepath eval sections "sleep, quiet for 20 minutes"
+uv run tonepath eval sections --suite
+uv run tonepath eval sections --suite --json
+```
+
+The check reads saved measurements for the normal local queue. It does not decode audio, play, call AI or change rankings. For calm, focus or explicitly quiet requests, check the timestamp in each marked song:
+
+- `above track`: the strongest middle 15 seconds are at least 6 LU above the song's integrated loudness. This can be a gradual build.
+- `local rise`: that passage is at least 6 LU above the preceding 15 seconds **and** at least 3 LU above the song overall. Both windows must be outside the opening 15 seconds. A quiet intro alone is not a reason to flag a song.
+
+These are listening prompts, not validated thresholds for disturbance. Only the strongest window is checked; an earlier change can go unnoticed. Other requests are comparisons only. The suite counts repeated positions separately from distinct tracks. Use `--json` to see all positions, including missing evidence. Refresh older summaries without the two reference levels once with `uv run tonepath analyze --features sections --force`.
 
 **What happens when I adjust a path?** Compare one player action on the first song or try all three independently:
 

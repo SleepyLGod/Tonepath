@@ -60,9 +60,19 @@ On the same 99 tracks, mean absolute error across 25 timed adjustments was 104.4
 
 This only addresses shortfalls. Eleven adjustments still had more error than before the user gave feedback. In particular, quieter feedback on the one-hour deep work path still yields 62:30; the more-energy path stays at 58:44. Do not trade away stage fit just to hit the clock.
 
+## K3: Sustained loud passages (evaluation only)
+
+`tonepath eval sections --suite` measured all 103 positions on the K1 library. In the 12 calm, focus or explicitly quiet requests (87 positions, 21 tracks), 20 positions pointed to just **five tracks**. One track accounted for nine positions right at the 6 LU local-rise cutoff. Raising both 6 LU cutoffs to 7 left five positions on three tracks. These are repeated recommendations, not independent listening judgments.
+
+A quiet opening alone would be misleading: one passage rose 23.8 LU from the opening but only 0.8 LU from the previous 15 seconds and 1.4 LU above the whole song. Conversely, the sleep path included a sustained passage 6.7 LU above the song but only 1.0 LU above the preceding window. Audition sustained levels separately from local rises before considering ranking changes.
+
+Checking every eligible one-second start in the K1 raw series found the same five tracks as checking only each song's strongest middle window on those 21 tracks. This does not establish recall on other libraries.
+
+Keeping the outer 15 seconds excluded and varying both the strongest and preceding window lengths (10/15/20 seconds) gave 5/5/1 tracks. Only one appeared at all three lengths. At 20 seconds two frequent examples landed just short of 6 LU (5.9 above the song and 5.8 above the preceding window). Do not use these cutoffs as automatic penalties.
+
 ## Open Questions
 
-- **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking. Next, evaluate sustained strong passages in low-stimulation paths separately from ordinary fades.
+- **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.
 - **Rhythm vs emotional color:** some songs have usable rhythm but feel gloomy or tense. Selector evidence needs better separation between movement, valence, tension, and darkness.
 - **Sad to gently uplifting:** the path should lift gradually without jumping to loud, vocal-heavy, or dramatic tracks.
 - **CLAP / hybrid promotion gate:** CLAP and hybrid remain evaluation-only until they show stable improvement over selector across emotion-transition scenarios.

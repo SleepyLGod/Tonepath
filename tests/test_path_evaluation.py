@@ -21,6 +21,7 @@ from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
 from tonepath.models import ProfileRule, TrackFeatures
 from tonepath.planner import plan_session
+from tonepath.sections import section_record
 from tonepath.selector import score_track, select_path
 from tonepath.session import SessionRunner
 
@@ -53,6 +54,78 @@ class PathEvaluationTest(unittest.TestCase):
         result = self.cli.invoke(app, ["eval", "feedback", *args, "--json"])
         self.assertEqual(result.exit_code, 0, result.output)
         return json.loads(result.output)
+
+    def test_sections_review_contrast_not_fades_or_returns_to_normal(self) -> None:
+        prompt = "focus for 15 minutes"
+        ids = [row["track"]["id"] for row in self.report(prompt)["queue"]]
+        base = dict(opening_lufs=-38, body_lufs=-19, integrated_lufs=-16, strongest_start_sec=45,
+                    previous_lufs=-13, strongest_lufs=-12)
+        for tid, changes in zip(ids, [
+            {},  # large opening contrast, gradual approach
+            dict(previous_lufs=-29, strongest_lufs=-15),  # back to normal
+            dict(previous_lufs=-11, strongest_lufs=-10),  # sustained, not a jump
+            dict(previous_lufs=-18),  # local rise into a strong passage
+            dict(previous_lufs=-30, strongest_start_sec=22),  # overlaps opening
+        ]):
+            self.store.upsert_enrichment(section_record(tid, "ffmpeg", base | changes))
+        before = self.store.path.read_bytes()
+        with patch("tonepath.cli.parse_prompt_with_llm") as parse, patch("tonepath.sections.subprocess.run") as decode:
+            result = self.cli.invoke(app, ["eval", "sections", prompt, "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        parse.assert_not_called()
+        decode.assert_not_called()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        report, = json.loads(result.output)
+        rows = report["queue"]
+        self.assertEqual([row["track_id"] for row in rows], ids)
+        self.assertEqual([row["reasons"] for row in rows[:5]], [[], [], ["above_track"], ["local_rise"], []])
+        self.assertEqual(rows[3]["evidence"]["vs_previous_lu"], 6)
+        self.assertEqual(rows[5]["status"], "missing")
+        self.assertEqual(report["measured"], 5)
+        text = self.cli.invoke(app, ["eval", "sections", prompt]).output
+        self.assertIn("0:45", text)
+        self.assertIn("analyze --features sections --only-missing", text)
+
+    def test_section_suite_keeps_controls_and_unknowns_separate(self) -> None:
+        for tid in range(1, 19):
+            self.store.upsert_enrichment(section_record(tid, "ffmpeg", dict(
+                opening_lufs=-35, body_lufs=-22, integrated_lufs=-18,
+                previous_lufs=-11, strongest_lufs=-10, strongest_start_sec=30,
+            )))
+        result = self.cli.invoke(app, ["eval", "sections", "--suite", "--json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        reports = {r["scenario_id"]: r for r in json.loads(result.output)}
+        self.assertEqual(len(reports), len(load_benchmark_scenarios()))
+        self.assertTrue(reports["sleep_quiet_zh"]["queue"][0]["reasons"])
+        wake = reports["wake_up_gentle_zh"]
+        self.assertFalse(wake["low_stimulation"])
+        self.assertEqual(wake["queue"][0]["reasons"], [])
+        self.assertEqual(wake["queue"][0]["evidence"]["vs_track_lu"], 8)
+
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_enrichment SET value='bad json'")
+        prompt = "focus"
+        tid = self.report(prompt)["queue"][0]["track"]["id"]
+        self.store.upsert_enrichment(section_record(tid, "ffmpeg", dict(
+            opening_lufs=-35, body_lufs=-22, strongest_lufs=-10, strongest_start_sec=30,
+        )))
+        result = self.cli.invoke(app, ["eval", "sections", prompt, "--json"])
+        report, = json.loads(result.output)
+        self.assertEqual(report["measured"], 0)
+        self.assertEqual({r["status"] for r in report["queue"]}, {"incomplete", "invalid"})
+        self.assertIn("insufficient evidence", self.cli.invoke(app, ["eval", "sections", prompt]).output)
+        for args in ([], [" "], ["focus", "--suite"]):
+            self.assertEqual(self.cli.invoke(app, ["eval", "sections", *args]).exit_code, 2)
+
+    def test_sections_do_not_claim_coverage_for_short_or_empty_paths(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration=40")
+        result = self.cli.invoke(app, ["eval", "sections", "focus", "--json"])
+        report, = json.loads(result.output)
+        self.assertEqual({r["status"] for r in report["queue"]}, {"too_short"})
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM tracks")
+        self.assertIn("No playable tracks", self.cli.invoke(app, ["eval", "sections", "focus"]).output)
 
     def test_feedback_replays_independent_player_actions_without_writes(self) -> None:
         prompt = "focus for 15 minutes"
@@ -647,6 +720,7 @@ class PathEvaluationTest(unittest.TestCase):
                 result = self.cli.invoke(app, ["eval", "path", *args])
                 self.assertNotEqual(result.exit_code, 0)
             self.assertIn("prepare", result.output)
+            self.assertIn("prepare", self.cli.invoke(app, ["eval", "sections", "--suite"]).output)
             self.assertFalse(home.exists())
 
     def test_smart_is_local_unless_configured_and_explicitly_confirmed(self) -> None:

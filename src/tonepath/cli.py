@@ -127,6 +127,7 @@ from tonepath.readiness import (
     status_next_action,
 )
 from tonepath.scanner import file_available, recording_matches_file
+from tonepath.section_evaluation import evaluate_sections, sections_text
 from tonepath.selector import empty_path_guidance, select_path
 from tonepath.setup import SetupDraft, setup_review, setup_summary, validate_music_directories
 from tonepath.tui import run_tui
@@ -1242,6 +1243,28 @@ def eval_path(
             results = [(report[key] if key else report)["result"] for report in reports]
             label = f"{key.title()}: " if key else ""
             console.print(label + " · ".join(f"{status} {results.count(status)}" for status in ("PASS", "WARN", "FAIL")))
+
+
+@eval_app.command("sections")
+def eval_sections(
+    prompt: Annotated[str | None, typer.Argument(help="Listening request to evaluate locally.")] = None,
+    suite: Annotated[bool, typer.Option("--suite", help="Evaluate all built-in requests.")] = False,
+    json_output: Annotated[bool, typer.Option("--json", help="Include every track and its measurements.")] = False,
+) -> None:
+    """Review sustained loud passages in quiet paths using saved section evidence."""
+
+    if (prompt is not None and not prompt.strip()) or suite == (prompt is not None):
+        raise typer.BadParameter("Provide one non-empty prompt or --suite, not both.")
+    try:
+        with closing(TonepathStore(read_only=True)) as store:
+            store.conn.execute("BEGIN")
+            reports = evaluate_sections(store, prompt)
+    except sqlite3.Error as exc:
+        raise typer.BadParameter(f"Cannot read the library: {exc}. Run 'tonepath prepare' first.") from exc
+    if json_output:
+        print_json_payload(reports)
+    else:
+        console.print(sections_text(reports, compact=suite), markup=False)
 
 
 @eval_app.command("feedback")

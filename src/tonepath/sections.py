@@ -27,9 +27,12 @@ def loudness_summary(levels: Sequence[float], duration: float | None = None) -> 
         summary["body_lufs"] = round(median(body), 2)
     if ticks >= 450:
         # Search whole seconds only, excluding both 15 s ends. First maximum wins.
-        windows = ((s, median(levels[s * 10:s * 10 + 121])) for s in range(15, ticks // 10 - 29))
-        start, level = max(windows, key=lambda pair: pair[1])
-        summary.update(strongest_lufs=level, strongest_start_sec=start)
+        def window(start_sec: int) -> float:
+            offset = start_sec * 10
+            return median(levels[offset:offset + 121])
+
+        start = max(range(15, ticks // 10 - 29), key=window)
+        summary.update(strongest_lufs=window(start), strongest_start_sec=start, previous_lufs=window(start - 15))
     return summary
 
 
@@ -60,7 +63,12 @@ def extract_loudness_sections(path: Path, duration: float | None) -> dict[str, f
         raise RuntimeError("Invalid FFmpeg loudness reading.") from exc
     if any(level == math.inf for level in levels) or not any(math.isfinite(level) for level in levels):
         raise RuntimeError("Invalid FFmpeg loudness reading.")
-    return loudness_summary([level if math.isfinite(level) else -120.7 for level in levels], duration)
+    summary = loudness_summary([level if math.isfinite(level) else -120.7 for level in levels], duration)
+    # Use this meter's integrated reading, not whole-track features that may be in dBFS.
+    integrated = re.findall(r"\bI:\s*(-?\d+\.\d+) LUFS", output)
+    if integrated:
+        summary["integrated_lufs"] = float(integrated[-1])
+    return summary
 
 
 def voice_summary(scores: Sequence[float]) -> dict[str, float] | None:

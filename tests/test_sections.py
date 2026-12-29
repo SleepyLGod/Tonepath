@@ -28,8 +28,16 @@ class SectionTest(unittest.TestCase):
         levels[-121:] = [-40.0] * 121
         self.assertEqual(loudness_summary(levels), {
             "opening_lufs": -32, "body_lufs": -24, "ending_lufs": -40,
-            "strongest_lufs": -10, "strongest_start_sec": 24,
+            "strongest_lufs": -10, "strongest_start_sec": 24, "previous_lufs": -24,
         })
+
+    def test_previous_window_ends_where_the_strongest_window_starts(self) -> None:
+        # A smooth rise gives a unique maximum at 45s. The preceding window
+        # covers 30-45s, not the opening or the last 15s of the track.
+        levels = [-60 + i / 10 for i in range(571)] + [-60.0] * 150
+        summary = loudness_summary(levels)
+        self.assertEqual(summary["strongest_start_sec"], 45)
+        self.assertEqual(summary["previous_lufs"], -24)
 
     def test_short_tracks_do_not_invent_a_middle_window(self) -> None:
         with self.assertRaises(RuntimeError):
@@ -53,6 +61,7 @@ class SectionTest(unittest.TestCase):
             summary = extract_loudness_sections(Path("test.flac"), 45.0)
             self.assertEqual(summary["ending_lufs"], -40)
             self.assertEqual(summary["strongest_lufs"], -12)
+            self.assertEqual(summary["integrated_lufs"], -15.4)
             with self.assertRaisesRegex(RuntimeError, "duration"):
                 extract_loudness_sections(Path("test.flac"), 90.0)
             run.return_value.stderr = "Not an audio stream"
