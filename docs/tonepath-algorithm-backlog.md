@@ -70,6 +70,16 @@ Checking every eligible one-second start in the K1 raw series found the same fiv
 
 Keeping the outer 15 seconds excluded and varying both the strongest and preceding window lengths (10/15/20 seconds) gave 5/5/1 tracks. Only one appeared at all three lengths. At 20 seconds two frequent examples landed just short of 6 LU (5.9 above the song and 5.8 above the preceding window). Do not use these cutoffs as automatic penalties.
 
+## L1: Request understanding before selection
+
+Run `tonepath eval intent --pairs --json` alongside the original 55 regression prompts. The paired suite checks only the fields named in each example. For now, “no lyrics” and “no vocals” both map to the existing `no_vocals` flag; the check says nothing about whether a recording contains speech or singing.
+
+Baseline at `a1ae866` (parser and selector unchanged in L1):
+
+- **Local:** 7/19 pairs passed. Of 38 inputs, 7 missed the destination, 4 missed or invented a vocal constraint and 1 inverted a quiet preference. Substring matching confuses “sleepy” with “sleep” and treats a negated destination as a goal. Fixed phrases miss variants such as “不要有人声”.
+- **Simulated Smart replies:** 2/6 pairs passed. Missing or non-string destinations can become focus, a missing source can overwrite a known starting state, and a valid uplift destination is not accepted unless the local fallback already picked it. These are integration checks, not model scores.
+- **Queue impact:** On one isolated 99-track library, hold preferences fixed, replace only mismatched request fields in memory, rebuild phases and rerun the same selector. The first three track IDs or their order changed in all 12 local mismatches (7 changed openers) and 3 of 4 Smart mismatches. Correcting the source alone left the queue unchanged. Several prompts exercise the same failure; these are not independent observations or evidence that a different queue sounds better.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

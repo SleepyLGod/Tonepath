@@ -366,6 +366,8 @@ Evaluate selection quality without playback or profile writes:
 ```bash
 uv run tonepath eval intent
 uv run tonepath eval intent --json
+uv run tonepath eval intent --pairs
+uv run tonepath eval intent --pairs --json
 uv run tonepath eval path "我很焦虑，想二十分钟后平静下来，不要压抑"
 uv run tonepath eval path "focus for 45 minutes, no vocals" --json
 uv run tonepath eval path --suite
@@ -383,7 +385,9 @@ uv run tonepath eval audit "我现在很烦，想半小时后进入写代码状�
 uv run tonepath eval rerank "我现在很烦，想半小时后进入写代码状态，不要人声" --latest
 ```
 
-`eval intent` checks the packaged Chinese/English prompt-intent fixture corpus. Tonepath uses a deterministic bilingual parser as its local baseline; public corpora such as MASSIVE, GoEmotions, Chinese emotion lexicons, MusicCaps, and MTG-Jamendo are useful references for vocabulary and test design, but Tonepath does not download or vendor those datasets at runtime.
+`eval intent` checks the packaged Chinese/English regression cases. Add `--pairs` to check harder comparisons: “sleepy” and “tired” should both allow a focus goal, while “focus for 30 minutes” and “focus in 30 minutes” need different timing. Each side must match its own expected fields. The text report shows failed pairs; `--json` includes both sides of every pair.
+
+The paired checks run offline without a library. Local cases test parsing. Smart cases pass simulated replies through the real response cleanup and planning code, not a provider. A reported mismatch is a diagnostic result, not a command error. These deliberately difficult examples do not estimate everyday accuracy or listening quality.
 
 **What would play?** `eval path` checks the complete queue for a new Request, using your current Likes, Dislikes and applied rules. It opens the library read-only and never starts playback. The report separates the first three tracks from the whole path, shows skipped phases, and names the track numbers behind warnings. Add `--json` for every track in playback order, with scores, reasons and missing evidence. A rule affecting a score doesn't necessarily change the order.
 

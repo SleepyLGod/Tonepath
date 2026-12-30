@@ -9,6 +9,7 @@ import subprocess
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from tonepath import config
 from tonepath.affect import affect_profile_from_enrichment
@@ -23,7 +24,9 @@ from tonepath.display import (
     normalize_key_part,
 )
 from tonepath.embedding import cosine_similarity, read_clap_audio_embedding, read_or_create_clap_text_embedding, read_or_create_clap_text_embeddings
-from tonepath.models import CandidateScore, PreferenceSnapshot, ProfileRule, SessionPlan, Track, TrackFeatures
+from tonepath.experience import plan_from_llm_payload
+from tonepath.llm import sanitize_intent
+from tonepath.models import CandidateScore, PreferenceSnapshot, ProfileRule, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
 from tonepath.selector import empty_path_guidance, fit_order, recommendation_tracks, score_track, select_from_tracks, select_path
 
@@ -1034,11 +1037,11 @@ def evaluate_intent() -> dict[str, object]:
     }
 
 
-def load_intent_cases() -> list[dict[str, object]]:
+def load_intent_cases(*, pairs: bool = False) -> list[dict[str, Any]]:
     """Load packaged bilingual intent fixtures."""
 
-    path = config.package_resource_path("intent_prompts.jsonl")
-    cases: list[dict[str, object]] = []
+    path = config.package_resource_path("intent_pairs.jsonl" if pairs else "intent_prompts.jsonl")
+    cases = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             payload = json.loads(line)
@@ -1046,6 +1049,44 @@ def load_intent_cases() -> list[dict[str, object]]:
                 raise RuntimeError("Intent fixture rows must be JSON objects.")
             cases.append(payload)
     return cases
+
+
+def _intent_fields(request: SessionRequest) -> dict[str, object]:
+    return {
+        "source_state": request.source_state,
+        "target_state": request.target_state,
+        "duration_min": request.duration_sec // 60,
+        "time_mode": request.time_mode,
+        "no_vocals": request.no_vocals,
+        "quiet": request.quiet,
+        "avoid_gloom": request.avoid_gloom,
+    }
+
+
+def evaluate_intent_pairs() -> dict[str, Any]:
+    """Score both requests against independent expectations, never against each other."""
+
+    results = []
+    for pair in load_intent_cases(pairs=True):
+        first, second = pair["cases"]
+        if ("reply" in first) != ("reply" in second):
+            raise ValueError(f"Mixed local and Smart inputs in {pair['id']}")
+        cases = []
+        for case in (first, second):
+            prompt = case["prompt"]
+            if "reply" in case:
+                request = plan_from_llm_payload(prompt, sanitize_intent(case["reply"])).request
+            else:
+                request = parse_request(prompt)
+            fields = _intent_fields(request)
+            actual = {key: fields[key] for key in case["expected"]}
+            cases.append({**case, "actual": actual, "passed": actual == case["expected"]})
+        results.append({
+            **pair, "mode": "smart_fixture" if "reply" in first else "local",
+            "cases": cases, "passed": all(row["passed"] for row in cases),
+        })
+    passed = sum(pair["passed"] for pair in results)
+    return {"total": len(results), "passed": passed, "failed": len(results) - passed, "pairs": results}
 
 
 def intent_case_result(case: dict[str, object]) -> dict[str, object]:
@@ -1060,13 +1101,8 @@ def intent_case_result(case: dict[str, object]) -> dict[str, object]:
         "no_vocals": case["no_vocals"],
         "quiet": case["quiet"],
     }
-    actual = {
-        "source_state": request.source_state,
-        "target_state": request.target_state,
-        "duration_min": request.duration_sec // 60,
-        "no_vocals": request.no_vocals,
-        "quiet": request.quiet,
-    }
+    fields = _intent_fields(request)
+    actual = {key: fields[key] for key in expected}
     return {
         "lang": case.get("lang", "unknown"),
         "prompt": prompt,

@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 try:
     import typer
@@ -35,6 +35,7 @@ from tonepath.evaluation import (
     evaluate_bakeoff,
     evaluate_diagnose,
     evaluate_intent,
+    evaluate_intent_pairs,
     evaluate_profile_comparison,
     evaluate_rerank,
     evaluate_selection,
@@ -1518,14 +1519,17 @@ def eval_diagnose(
 @eval_app.command("intent")
 def eval_intent(
     json_output: Annotated[bool, typer.Option("--json", help="Print stable JSON for comparison.")] = False,
+    pairs: Annotated[bool, typer.Option("--pairs", help="Diagnose paired requests and simulated Smart replies offline.")] = False,
 ) -> None:
     """Run the packaged bilingual prompt-intent parser corpus."""
 
-    payload = evaluate_intent()
+    payload = evaluate_intent_pairs() if pairs else evaluate_intent()
     if json_output:
         print_json_payload(payload)
-        return
-    render_eval_intent(payload)
+    elif pairs:
+        render_intent_pairs(payload)
+    else:
+        render_eval_intent(payload)
 
 
 @eval_app.command("audit")
@@ -2577,6 +2581,30 @@ def benchmark_check_summary(checks: list[object]) -> str:
         if status in counts:
             counts[status] += 1
     return f"pass {counts['pass']} · warn {counts['warn']} · fail {counts['fail']}"
+
+
+def render_intent_pairs(report: dict[str, Any]) -> None:
+    """Show both sides of a failed comparison with only the mismatched fields."""
+
+    console.print(f"Intent pairs: total {report['total']} · passed {report['passed']} · failed {report['failed']}")
+    for mode, name in (("local", "Local parser"), ("smart_fixture", "Smart · simulated replies, no network")):
+        group = [pair for pair in report["pairs"] if pair["mode"] == mode]
+        if not group:
+            continue
+        console.print(f"\n[bold]{name}[/bold] · {sum(p['passed'] for p in group)}/{len(group)} pairs passed")
+        for pair in group:
+            if pair["passed"]:
+                continue
+            console.print(pair["id"], style="yellow", markup=False)
+            for case in pair["cases"]:
+                status = "OK" if case["passed"] else "FAIL"
+                console.print(f"  {status:4}  {case['prompt']}", markup=False)
+                if "reply" in case:
+                    console.print("        Reply: " + json.dumps(case["reply"], ensure_ascii=False), markup=False)
+                for field, expected in case["expected"].items():
+                    actual = case["actual"][field]
+                    if actual != expected:
+                        console.print(f"        {field}: expected {expected}, got {actual}", markup=False)
 
 
 def render_eval_intent(payload: dict[str, object]) -> None:
