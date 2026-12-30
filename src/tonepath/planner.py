@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from functools import cache
 
 from tonepath.models import SessionPhase, SessionPlan, SessionRequest, TimeMode
 
@@ -38,8 +39,10 @@ TARGET_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "清醒",
         "动力",
         "energize",
+        "energized",
         "energizing",
         "wake up",
+        "wake me up",
         "alert",
         "motivation",
         "start a task",
@@ -53,9 +56,15 @@ TARGET_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "calm down",
         "calmer",
         "calm",
+        "calming",
         "relax",
+        "relaxing",
+        "relaxed",
         "relaxation",
         "sleep",
+        "sleeping",
+        "fall asleep",
+        "falling asleep",
         "meditate",
     ),
     "steady": (
@@ -82,24 +91,35 @@ TARGET_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "阅读",
         "focus",
         "focused",
+        "focusing",
         "code",
+        "coding",
         "study",
+        "studying",
         "write a paper",
         "paper",
         "deep work",
         "read quietly",
     ),
 }
-NO_VOCALS_KEYWORDS = (
-    "不要人声",
-    "无人声",
-    "纯音乐",
-    "不要歌词",
-    "no vocals",
-    "no vocal",
-    "instrumental",
-    "no lyrics",
-    "without vocals",
+_SLEEP_CONTEXT = re.compile(r"睡醒|(?<![a-z])i(?: am|['’]m) falling asleep(?![a-z])", re.IGNORECASE)
+_GOAL_SHIFT = re.compile(
+    r"(?:但是?|不过)\s*(?=我?(?:需要|想|要|希望))|"
+    r"\bbut\s+(?=(?:i\s+)?(?:need|want|help me)\b)",
+    re.IGNORECASE,
+)
+_NO_VOCALS = re.compile(
+    r"纯音乐(?!以外)|(?:不要|不想要?|不需要|不用|没|无|(?<!特)别|避免)\s*(?:有|带|出现|听到?|放)?\s*(?:人声|歌词)|"
+    r"(?<![a-z])(?:instrumentals?|(?:no|without|avoid|don['’]t want)\s+(?:any\s+)?(?:vocals?|lyrics|singing))(?![a-z])",
+    re.IGNORECASE,
+)
+# Match only the words immediately before a cue. A negation must not cancel
+# another goal later in the sentence ("no vocals, help me wake up").
+_NEGATED = re.compile(
+    r"(?:(?:不想要?|不要|不需要|不用|不一定要|不是|没有|(?<!特)别|避免)(?:让[我人]|听|来|放)?(?:太|再)?|"
+    r"(?<![a-z])(?:not|no|without|avoid|don['’]t|doesn['’]t)"
+    r"(?:\s+(?:want|need|have)(?:\s+it)?)?(?:\s+(?:to|for))?(?:\s+(?:be|make me))?(?:\s+(?:too|necessarily))?)\s*\Z",
+    re.IGNORECASE,
 )
 QUIET_KEYWORDS = (
     "安静",
@@ -109,6 +129,8 @@ QUIET_KEYWORDS = (
     "不太吵",
     "不吵",
     "quiet",
+    "quietly",
+    "quieter",
     "low stimulation",
     "low-stimulation",
     "not loud",
@@ -181,7 +203,7 @@ def parse_request(prompt: str) -> SessionRequest:
     duration_sec, time_mode = parse_timing(prompt)
     source_state = infer_source_state(prompt)
     target_state = infer_target_state(prompt)
-    no_vocals = contains_any(prompt, NO_VOCALS_KEYWORDS)
+    no_vocals = _has_cue(prompt, _NO_VOCALS)
     quiet = contains_any(prompt, QUIET_KEYWORDS)
     return SessionRequest(
         prompt=prompt,
@@ -255,20 +277,41 @@ def infer_source_state(prompt: str) -> str:
 def infer_target_state(prompt: str) -> str:
     """Infer the user's target state from the prompt."""
 
-    normalized = prompt.lower()
-    if "lift" in normalized and "uplift" not in normalized and "lift my mood" not in normalized and infer_source_state(prompt) != "low":
-        return "energized"
-    for state in ("energized", "calm", "steady", "focus", "uplift"):
-        if contains_any(prompt, TARGET_STATE_KEYWORDS[state]):
-            return state
+    # A description of the current state isn't a request to sleep.
+    prompt = _SLEEP_CONTEXT.sub(" ", prompt)
+    # Prefer a revised goal, but keep the original if the user only adds a constraint.
+    for clause in reversed(_GOAL_SHIFT.split(prompt)):
+        if contains_any(clause, ("lift",)) and "lift my mood" not in clause.lower() and infer_source_state(prompt) != "low":
+            return "energized"
+        for state in ("energized", "calm", "steady", "focus", "uplift"):
+            if contains_any(clause, TARGET_STATE_KEYWORDS[state]):
+                return state
     return "steady"
 
 
-def contains_any(prompt: str, keywords: tuple[str, ...]) -> bool:
-    """Return whether a prompt contains any keyword in a case-insensitive way."""
+@cache
+def _keyword_pattern(keywords: tuple[str, ...]) -> re.Pattern[str]:
+    # English words can sit directly next to Chinese characters, but not inside
+    # another English word (e.g. "sleep" in "sleepy").
+    alternatives = [
+        rf"(?<![a-z]){re.escape(word)}(?![a-z])" if word.isascii() else re.escape(word)
+        for word in sorted(keywords, key=len, reverse=True)
+    ]
+    return re.compile("|".join(alternatives), re.IGNORECASE)
 
-    normalized = prompt.lower()
-    return any(keyword.lower() in normalized for keyword in keywords)
+
+def _has_cue(prompt: str, pattern: re.Pattern[str]) -> bool:
+    # A later positive mention can still count after a negated one.
+    return any(
+        not _NEGATED.search(prompt, 0, match.start())
+        for match in pattern.finditer(prompt)
+    )
+
+
+def contains_any(prompt: str, keywords: tuple[str, ...]) -> bool:
+    """Return whether any keyword occurs outside an explicit negation."""
+
+    return _has_cue(prompt, _keyword_pattern(keywords))
 
 
 def parse_chinese_number(value: str) -> int:

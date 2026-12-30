@@ -80,6 +80,14 @@ Baseline at `a1ae866` (parser and selector unchanged in L1):
 - **Simulated Smart replies:** 2/6 pairs passed. Missing or non-string destinations can become focus, a missing source can overwrite a known starting state, and a valid uplift destination is not accepted unless the local fallback already picked it. These are integration checks, not model scores.
 - **Queue impact:** On one isolated 99-track library, hold preferences fixed, replace only mismatched request fields in memory, rebuild phases and rerun the same selector. The first three track IDs or their order changed in all 12 local mismatches (7 changed openers) and 3 of 4 Smart mismatches. Correcting the source alone left the queue unchanged. Several prompts exercise the same failure; these are not independent observations or evidence that a different queue sounds better.
 
+## L2.1: Local request understanding
+
+Local pairs improved from 7/19 to 19/19 without changing the examples or selector. The planner separates sleep context from sleep goals, checks negation next to each cue, and recognizes common variations in vocal and quiet requests. For example, “刚睡醒，想专注工作” leads to focus, while “刚睡醒，想再睡” still leads to calm.
+
+On the same 99 eligible tracks with fixed preferences, all 12 corrected inputs produced the exact track order from L1's in-memory corrections. Seven changed the opening track. The other 26 local queues, 55 original intent checks and 15 standard path reports were unchanged. This measures agreement with the intended request, not listening quality.
+
+Simulated Smart results stayed at 2/6. Check how partial replies are merged with the local plan separately. Local matching also does not resolve arbitrary compound requests or distinguish “fewer vocals” from a strict ban.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

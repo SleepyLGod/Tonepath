@@ -1,6 +1,6 @@
 import unittest
 
-from tonepath.evaluation import load_intent_cases
+from tonepath.evaluation import evaluate_intent_pairs, load_intent_cases
 from tonepath.experience import plan_from_llm_payload
 from tonepath.planner import parse_request, plan_session, request_constraints
 
@@ -38,6 +38,85 @@ class PlannerTest(unittest.TestCase):
         request = parse_request("我要写论文，四十五分钟，低刺激，最好不要人声")
 
         self.assertEqual(request_constraints(request), ["avoid_vocals", "low_stimulation"])
+
+    def test_local_intent_pairs(self) -> None:
+        for pair in evaluate_intent_pairs()["pairs"]:
+            if pair["mode"] == "local":
+                for case in pair["cases"]:
+                    with self.subTest(pair=pair["id"], prompt=case["prompt"]):
+                        self.assertEqual(case["actual"], case["expected"])
+
+    def test_sleep_context_is_not_a_destination(self) -> None:
+        for prompt, target in (
+            ("刚睡醒，想阅读", "focus"),
+            ("刚睡醒，还想睡一会儿", "calm"),
+            ("I'm sleepy, help me study", "focus"),
+            ("I'm half asleep, help me focus", "focus"),
+            ("I'm falling asleep, help me study", "focus"),
+            ("I'm sleepy, help me fall asleep", "calm"),
+            ("Quiet music for sleeping", "calm"),
+            ("Some relaxing music", "calm"),
+            ("Something calming", "calm"),
+            ("Study quietly", "focus"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(parse_request(prompt).target_state, target)
+        self.assertTrue(parse_request("Study quietly").quiet)
+
+    def test_explicit_goal_after_contrast_takes_priority(self) -> None:
+        for prompt, target in (
+            ("我现在想睡觉但需要专注工作", "focus"),
+            ("刚工作完，但是我想放松", "calm"),
+            ("想睡觉，但不要提神", "calm"),
+            ("准备睡觉，不过希望不要太吵", "calm"),
+            ("I want to relax, but I need to study", "focus"),
+            ("Help me relax, but not fall asleep", "calm"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(parse_request(prompt).target_state, target)
+
+    def test_negation_applies_only_to_the_nearby_cue(self) -> None:
+        for prompt, target in (
+            ("不想睡觉，想工作", "focus"),
+            ("我想放松，不需要提神", "calm"),
+            ("不要人声，想提神", "energized"),
+            ("别让我睡着，先工作", "focus"),
+            ("工作，别让人睡着", "focus"),
+            ("不想提神，想放松", "calm"),
+            ("写代码，不想要提神的", "focus"),
+            ("我现在没有动力，想学习", "focus"),
+            ("别让我太清醒，准备睡觉", "calm"),
+            ("不要睡太久，只想睡十分钟", "calm"),
+            ("Don't wake me up, help me sleep", "calm"),
+            ("Help me study, not fall asleep", "focus"),
+            ("Help me focus without falling asleep", "focus"),
+            ("我想focus，不要提神", "focus"),
+            ("Not too loud, help me wake up", "energized"),
+            ("Relax, no lift", "calm"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(parse_request(prompt).target_state, target)
+        self.assertNotIn("gentle_uplift", request_constraints(parse_request("focus, not uplifting")))
+
+    def test_optional_and_required_constraints(self) -> None:
+        for prompt in (
+            "不要带歌词的歌", "别有人声", "学习，不想听人声", "不想听到人声", "不想要人声", "别放人声",
+            "study, without any vocals", "NO LYRICS", "no singing",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(parse_request(prompt).no_vocals)
+        for prompt in (
+            "不要纯音乐", "不想要纯音乐", "不一定要纯音乐", "想要纯音乐以外的", "not necessarily instrumental", "vocals are fine",
+            "no need to avoid vocals", "no need for instrumental music", "I don't need it to be instrumental",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(parse_request(prompt).no_vocals)
+        for prompt in ("别太安静", "不需要低刺激", "doesn't need to be quiet"):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(parse_request(prompt).quiet)
+        for prompt in ("特别安静", "别太吵", "not too loud", "low-stimulation"):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(parse_request(prompt).quiet)
 
     def test_sad_to_gently_uplift_uses_hold_stabilize_lift(self) -> None:
         request = parse_request("我有点难过，想慢慢开心一点，但不要太吵")
