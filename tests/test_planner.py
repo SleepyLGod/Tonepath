@@ -39,12 +39,11 @@ class PlannerTest(unittest.TestCase):
 
         self.assertEqual(request_constraints(request), ["avoid_vocals", "low_stimulation"])
 
-    def test_local_intent_pairs(self) -> None:
+    def test_local_and_smart_intent_pairs(self) -> None:
         for pair in evaluate_intent_pairs()["pairs"]:
-            if pair["mode"] == "local":
-                for case in pair["cases"]:
-                    with self.subTest(pair=pair["id"], prompt=case["prompt"]):
-                        self.assertEqual(case["actual"], case["expected"])
+            for case in pair["cases"]:
+                with self.subTest(pair=pair["id"], prompt=case["prompt"], reply=case.get("reply")):
+                    self.assertEqual(case["actual"], case["expected"])
 
     def test_sleep_context_is_not_a_destination(self) -> None:
         for prompt, target in (

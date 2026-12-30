@@ -24,6 +24,8 @@ PROVIDER_MODELS = {
     "deepseek": "deepseek-chat",
     "qwen": "qwen-plus",
 }
+# The session stores seconds in a signed SQLite INTEGER.
+_MAX_DURATION_MIN = (2**63 - 1) // 60
 
 
 @dataclass(frozen=True)
@@ -119,11 +121,14 @@ def parse_prompt_with_llm(prompt: str, provider: str | None = None) -> dict[str,
     )
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read().decode("utf-8")
+            body = response.read()
     except urllib.error.URLError as exc:
         raise RuntimeError(f"{settings.provider} request failed.") from exc
-    content = extract_chat_content(json.loads(body))
-    parsed = json.loads(content)
+    try:
+        content = extract_chat_content(json.loads(body))
+        parsed = json.loads(content)
+    except ValueError as exc:
+        raise RuntimeError("LLM returned invalid JSON.") from exc
     if not isinstance(parsed, dict):
         raise RuntimeError("LLM returned a non-object intent.")
     return sanitize_intent(parsed)
@@ -132,8 +137,8 @@ def parse_prompt_with_llm(prompt: str, provider: str | None = None) -> dict[str,
 def extract_chat_content(payload: dict[str, Any]) -> str:
     """Extract OpenAI-compatible assistant content from a chat response."""
 
-    choices = payload.get("choices")
-    if not isinstance(choices, list) or not choices:
+    choices = payload.get("choices") if isinstance(payload, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise RuntimeError("LLM response did not include choices.")
     message = choices[0].get("message")
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
@@ -142,32 +147,23 @@ def extract_chat_content(payload: dict[str, Any]) -> str:
 
 
 def sanitize_intent(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return only the allowed intent keys with simple value types."""
+    """Keep supplied intent fields only. Defaults belong to the local request."""
 
-    constraints = payload.get("constraints", [])
-    if not isinstance(constraints, list):
-        constraints = []
-    return {
-        "source_state": string_or_default(payload.get("source_state"), "unspecified"),
-        "target_state": string_or_default(payload.get("target_state"), "focus"),
-        "duration_min": int_or_default(payload.get("duration_min"), 30),
-        "constraints": [str(item) for item in constraints if isinstance(item, str)],
-    }
-
-
-def string_or_default(value: object, default: str) -> str:
-    """Return a non-empty string value or a default."""
-
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return default
-
-
-def int_or_default(value: object, default: int) -> int:
-    """Return a positive integer value or a default."""
-
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return default
-    return number if number > 0 else default
+    intent: dict[str, Any] = {}
+    for key in ("source_state", "target_state"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            intent[key] = value.strip()
+    minutes = payload.get("duration_min")
+    if isinstance(minutes, str):
+        minutes = minutes.strip()
+        if len(minutes) <= len(str(_MAX_DURATION_MIN)) and minutes.isdecimal():
+            minutes = int(minutes)
+    elif isinstance(minutes, float) and minutes.is_integer():
+        minutes = int(minutes)
+    if type(minutes) is int and 0 < minutes <= _MAX_DURATION_MIN:
+        intent["duration_min"] = minutes
+    constraints = payload.get("constraints")
+    if isinstance(constraints, list):
+        intent["constraints"] = [item.strip() for item in constraints if isinstance(item, str)]
+    return intent

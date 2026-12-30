@@ -88,6 +88,14 @@ On the same 99 eligible tracks with fixed preferences, all 12 corrected inputs p
 
 Simulated Smart results stayed at 2/6. Check how partial replies are merged with the local plan separately. Local matching also does not resolve arbitrary compound requests or distinguish “fewer vocals” from a strict ban.
 
+## L2.2: Partial Smart replies
+
+The same six simulated Smart pairs improved from 2/6 to 6/6. Missing or invalid fields no longer supply a default goal or overwrite a known source. A valid `uplift` goal now selects the planner's existing hold, stabilize and lift stages.
+
+On the same 99 tracks and preferences, three of the 50 inputs changed track order or membership from L2.1 (two changed openers). Correcting the missing source changed the starting state but not the queue. All 50 orders matched L1's reference orders, including the 26 originally correct local inputs. The 55 original intent checks and 15 local path reports were unchanged.
+
+These fixtures test how Tonepath handles responses, not how often a provider understands a prompt. A supported but incorrect goal can still override the local one.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

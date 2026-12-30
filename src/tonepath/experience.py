@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Set
 from dataclasses import replace
 
 from tonepath import config
 from tonepath.llm import parse_prompt_with_llm, provider_config
 from tonepath.models import SessionPlan
-from tonepath.planner import build_phases, parse_request, plan_session
+from tonepath.planner import SOURCE_STATE_KEYWORDS, TARGET_STATE_KEYWORDS, build_phases, parse_request, plan_session
 
 
 def setup_next_step(settings: config.TonepathConfig) -> str:
@@ -57,13 +58,17 @@ def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPla
     """Build a safe session plan from a validated LLM intent payload."""
 
     fallback = parse_request(prompt)
-    source_state = safe_state(payload.get("source_state"), {fallback.source_state, "unspecified", "tired", "irritated", "low"})
-    target_state = safe_state(payload.get("target_state"), {"energized", "calm", "steady", "focus"})
+    # "unspecified" is not a concrete state and must not erase a known source.
+    source_state = safe_state(payload.get("source_state"), SOURCE_STATE_KEYWORDS.keys())
+    target_state = safe_state(payload.get("target_state"), TARGET_STATE_KEYWORDS.keys())
     duration_sec = fallback.duration_sec
-    if fallback.time_mode == "default":
-        duration_sec = max(1, safe_int(payload.get("duration_min"), duration_sec // 60)) * 60
+    minutes = payload.get("duration_min")
+    if fallback.time_mode == "default" and type(minutes) is int and minutes > 0:
+        duration_sec = minutes * 60
     constraints = payload.get("constraints")
-    constraint_labels = {str(item).lower() for item in constraints} if isinstance(constraints, list) else set()
+    constraint_labels = set()
+    if isinstance(constraints, list):
+        constraint_labels = {item.lower() for item in constraints if isinstance(item, str)}
     request = replace(
         fallback,
         source_state=source_state or fallback.source_state,
@@ -76,17 +81,8 @@ def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPla
     return SessionPlan(request=request, phases=tuple(build_phases(request)))
 
 
-def safe_state(value: object, allowed: set[str]) -> str | None:
-    """Return an allowed state label from external input."""
+def safe_state(value: object, allowed: Set[str]) -> str | None:
+    """Accept only concrete states supported by the planner."""
 
-    text = str(value or "").strip()
+    text = value.strip() if isinstance(value, str) else ""
     return text if text in allowed else None
-
-
-def safe_int(value: object, default: int) -> int:
-    """Return an integer from external input, falling back on invalid values."""
-
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default

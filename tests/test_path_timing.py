@@ -50,7 +50,11 @@ class RequestTimeTest(unittest.TestCase):
         self.assertEqual(plan.request.duration_sec, 720)
         with patch("tonepath.cli.parse_prompt_with_llm", return_value={"duration_min": 30}):
             result = CliRunner().invoke(app, ["parse", "--llm", "focus in 12 minutes"])
-        self.assertEqual(json.loads(result.output), {"time_mode": "arrival", "duration_min": 12})
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(json.loads(result.output), {
+            "source_state": "unspecified", "target_state": "focus", "constraints": [],
+            "time_mode": "arrival", "duration_min": 12,
+        })
 
     def test_short_paths_have_ordered_boundaries(self) -> None:
         phases = plan_session("focus for 1 minute").phases

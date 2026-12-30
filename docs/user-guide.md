@@ -618,6 +618,8 @@ uv run tonepath parse --llm "我现在很烦，想半小时后进入写代码状
 
 LLM parsing uses DeepSeek or Qwen API keys from environment variables or `.env`. It only parses user intent; it must not invent BPM, vocalness, genre, artist metadata, or other audio facts.
 
+`parse --llm` shows the request the player would use, not the raw reply. Missing or invalid fields keep their local values. For example, if you ask for quiet sleep music and AI omits the goal, the path still leads to calm. AI can add constraints but cannot remove locally recognized constraints or change an explicit listening duration or arrival time.
+
 ## Config
 
 Tonepath reads `config.toml` from `TONEPATH_HOME` when set. Otherwise a source checkout named `tonepath` uses `.tonepath/` next to the checkout; other installations default to `~/.tonepath/`. Run `uv run tonepath status` to see the data directory in use.

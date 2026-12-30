@@ -1086,25 +1086,22 @@ def parse_command(
 ) -> None:
     """Parse a prompt into a structured state-transition intent."""
 
-    if not use_llm:
-        plan = plan_session(prompt)
-        payload = {
-            "source_state": plan.request.source_state,
-            "target_state": plan.request.target_state,
-            "duration_min": plan.request.duration_sec // 60,
-            "time_mode": plan.request.time_mode,
-            "constraints": request_constraints(plan.request),
-        }
-        console.print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
-    try:
-        payload = parse_prompt_with_llm(prompt, provider=provider)
-    except (RuntimeError, ValueError) as exc:
-        raise typer.BadParameter(str(exc)) from exc
-    request = plan_from_llm_payload(prompt, payload).request
-    payload["time_mode"] = request.time_mode
-    payload["duration_min"] = request.duration_sec // 60
-    console.print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if use_llm:
+        try:
+            intent = parse_prompt_with_llm(prompt, provider=provider)
+        except (RuntimeError, ValueError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        request = plan_from_llm_payload(prompt, intent).request
+    else:
+        request = plan_session(prompt).request
+    payload = {
+        "source_state": request.source_state,
+        "target_state": request.target_state,
+        "duration_min": request.duration_sec // 60,
+        "time_mode": request.time_mode,
+        "constraints": request_constraints(request),
+    }
+    print_json_payload(payload)
 
 
 @app.command()
