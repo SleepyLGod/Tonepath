@@ -52,7 +52,7 @@ _CATEGORY_METADATA: dict[str, dict[str, object]] = {
         "sensitivity": "high",
         "rebuildable": False,
         "capabilities": ("inspect", "export", "delete"),
-        "effects": ("Deleting Personalization removes future recommendation adjustments.",),
+        "effects": ("Removes preferences and clears Memory evidence and audit caches, not notes or saved paths.",),
     },
     "history": {
         "label": "Listening History",
@@ -423,12 +423,13 @@ def export_personal_data(output: Path, store: TonepathStore | None = None) -> Pa
 
     _write_private_json(output / "personalization.json", _sanitize_payload(personalization))
     _write_private_json(output / "history.json", _sanitize_payload(history))
-    _write_private_json(output / "settings.json", settings_payload)
+    _write_private_json(output / "settings.json", _sanitize_payload(settings_payload))
     _write_private_text(
         output / "README.md",
         "# Tonepath Personal Data Export\n\n"
         "This owner-only bundle contains Memory, personalization, and listening history.\n"
-        "It excludes API keys, absolute music paths, audio files, the SQLite database, models, runtimes, and rebuildable caches.\n"
+        "Recognizable credentials and local paths are redacted. Review free text before sharing.\n"
+        "Audio files, the SQLite database, models, runtimes, and rebuildable caches are excluded.\n"
         "Tonepath does not record a history of optional LLM transmissions.\n",
     )
     manifest = {
@@ -461,7 +462,8 @@ def plan_privacy_delete(
     """Build a zero-write deletion preview for the requested personal categories."""
 
     normalized = _normalize_delete_categories(categories)
-    _check_delete_targets(normalized, store)
+    roots = _deletion_roots(normalized)
+    _check_delete_targets(roots, store)
     inventory = build_privacy_inventory(store)
     report_by_id = {report.id: report for report in inventory.categories}
     will_delete: list[str] = []
@@ -474,6 +476,13 @@ def plan_privacy_delete(
             f"{report.label}: {report.record_count} database records and "
             f"{report.file_count} {_plural(report.file_count, 'file')} ({human_bytes(report.file_size_bytes)})"
         )
+        for root in roots[category]:
+            if str(root) not in report.locations and root.exists():
+                count, size, _ = _safe_tree_stats(root)
+                will_delete.append(
+                    f"Shared evidence in {root.relative_to(config.data_dir())}: "
+                    f"{count} {_plural(count, 'file')} ({human_bytes(size)})"
+                )
     if "memory" in normalized and "personalization" not in normalized:
         active_rules = report_by_id["personalization"].records.get("profile_rules", 0)
         if active_rules:
@@ -498,7 +507,7 @@ def plan_privacy_delete(
         will_delete=tuple(will_delete),
         retained=tuple(retained),
         warnings=tuple(warnings),
-        fingerprint=_inventory_fingerprint(inventory, normalized),
+        fingerprint=_inventory_fingerprint(inventory, roots),
     )
 
 
@@ -521,9 +530,9 @@ def execute_privacy_delete(
     try:
         if mutable_store is not None:
             mutable_store.conn.execute("PRAGMA secure_delete = ON")
-        for category in plan.categories:
+        for category, paths in _deletion_roots(current.categories).items():
             results.append(_delete_database_category(category, mutable_store))
-            for root in _deletion_roots(config.data_dir(), category):
+            for root in paths:
                 results.append(_delete_path_component(category, root))
     finally:
         if owned_store and mutable_store is not None:
@@ -578,10 +587,18 @@ def _category_roots(home: Path, category: str) -> tuple[Path, ...]:
     raise ValueError(f"Unknown privacy category: {category}")
 
 
-def _deletion_roots(home: Path, category: str) -> tuple[Path, ...]:
-    if category not in DELETABLE_CATEGORY_IDS:
-        raise ValueError(f"Privacy category is read-only: {category}")
-    return _category_roots(home, category)
+def _deletion_roots(categories: tuple[str, ...]) -> dict[str, tuple[Path, ...]]:
+    """Keep inventory ownership unique, but invalidate copies of deleted preferences."""
+
+    home = config.data_dir()
+    roots = {category: _category_roots(home, category) for category in categories}
+    if "personalization" in roots:
+        # Memory evidence embeds reactions/feedback; audits include personalized reasons.
+        if "memory" not in roots:
+            roots["personalization"] += (home / "cache/memory",)
+        if "history" not in roots:
+            roots["personalization"] += (home / "cache/audit",)
+    return roots
 
 
 def _inventory_connection(
@@ -656,7 +673,7 @@ _OWNED_FILES = {
 }
 
 
-def _check_delete_targets(categories: tuple[str, ...], store: TonepathStore | None) -> None:
+def _check_delete_targets(roots: dict[str, tuple[Path, ...]], store: TonepathStore | None) -> None:
     """Reject unsafe targets before opening a writable database or removing any records."""
 
     home = config.data_dir()
@@ -666,8 +683,8 @@ def _check_delete_targets(categories: tuple[str, ...], store: TonepathStore | No
     if store is not None and store.path.resolve() != database.resolve():
         raise ValueError("The open database does not belong to this Tonepath home.")
     music_dirs = tuple(path.resolve() for path in config.load_config().expanded_music_dirs())
-    for category in categories:
-        for root in _deletion_roots(home, category):
+    for paths in roots.values():
+        for root in paths:
             if root.parent.is_symlink() or root.is_symlink():
                 raise ValueError(f"Refusing to delete through a symlink: {root}")
             target = root.resolve()
@@ -675,16 +692,16 @@ def _check_delete_targets(categories: tuple[str, ...], store: TonepathStore | No
                 raise ValueError(f"Deletion target overlaps a music directory: {root}")
 
 
-def _inventory_fingerprint(inventory: PrivacyInventory, categories: tuple[str, ...]) -> str:
+def _inventory_fingerprint(inventory: PrivacyInventory, roots: dict[str, tuple[Path, ...]]) -> str:
     reports = {report.id: report for report in inventory.categories}
     payload: dict[str, object] = {
-        "categories": [reports[category].to_payload() for category in categories],
+        "categories": [reports[category].to_payload() for category in roots],
         "database": _path_fingerprint(config.db_path()),
         "paths": [],
     }
     paths: list[dict[str, object]] = []
-    for category in categories:
-        for root in _deletion_roots(config.data_dir(), category):
+    for directories in roots.values():
+        for root in directories:
             paths.extend(_tree_fingerprint(root))
     payload["paths"] = paths
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")

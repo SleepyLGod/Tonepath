@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from tonepath.cli import app
 from tonepath.db import TonepathStore
-from tonepath.memory import LAST_CONSOLIDATED_SEQUENCE_KEY
+from tonepath.memory import LAST_CONSOLIDATED_SEQUENCE_KEY, build_memory_evidence, write_memory_evidence
 from tonepath.models import ProfileRule, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.planner import build_phases
 from tonepath.privacy import (
@@ -267,10 +267,21 @@ class PrivacyDeleteTest(unittest.TestCase):
             with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}, clear=True):
                 store = populated_store(home)
                 make_personal_files(home)
+                store.set_track_reaction(1, "liked")
+                evidence = write_memory_evidence(build_memory_evidence(store))
+                self.assertIn("liked", evidence.read_text())
                 plan = plan_privacy_delete(("personalization",), store=store)
+                self.assertIn("cache/memory", " ".join(plan.will_delete))
+                self.assertIn("cache/audit", " ".join(plan.will_delete))
+                self.assertTrue(evidence.exists())
 
-                execute_privacy_delete(plan, store=store)
+                result = execute_privacy_delete(plan, store=store)
 
+                self.assertEqual(result.changed_categories, ("personalization",))
+                self.assertFalse(evidence.exists())
+                self.assertFalse((home / "cache/audit").exists())
+                self.assertEqual(store.get_app_state(LAST_CONSOLIDATED_SEQUENCE_KEY), "1")
+                self.assertEqual((home / "memory/logs/memory-log.jsonl").read_text(), "{}\n")
                 summary = store.profile_summary()
                 self.assertEqual(summary["feedback"], 0)
                 self.assertEqual(summary["profile_rules"], 0)
@@ -280,6 +291,21 @@ class PrivacyDeleteTest(unittest.TestCase):
                 self.assertFalse((home / "profile").exists())
                 self.assertFalse((home / "cache" / "profile").exists())
                 store.close()
+
+    def test_shared_cache_changes_require_a_new_preview_before_any_deletion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}):
+            home = Path(tmp)
+            store = populated_store(home)
+            self.addCleanup(store.close)
+            make_personal_files(home)
+            plan = plan_privacy_delete(("personalization",), store)
+            write_memory_evidence(build_memory_evidence(store))
+            with self.assertRaisesRegex(RuntimeError, "changed since the preview"):
+                execute_privacy_delete(plan, store)
+            (home / "cache/memory/run/unknown").write_text("keep")
+            with self.assertRaisesRegex(ValueError, "Unrecognized"):
+                plan_privacy_delete(("personalization",), store)
+            self.assertEqual(store.profile_summary()["feedback"], 1)
 
     def test_delete_history_preserves_feedback_but_clears_session_link(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -323,7 +349,9 @@ class PrivacyDeleteTest(unittest.TestCase):
                 (home / "cache" / "models" / "model.bin").write_bytes(b"model")
                 plan = plan_privacy_delete(ALL_PERSONAL_CATEGORIES, store=store)
 
-                execute_privacy_delete(plan, store=store)
+                result = execute_privacy_delete(plan, store=store)
+                components = [item.component for item in result.items]
+                self.assertEqual(len(components), len(set(components)))
 
                 summary = store.profile_summary()
                 self.assertEqual(summary["tracks"], 1)
@@ -443,6 +471,18 @@ class PrivacyCliTest(unittest.TestCase):
             self.assertIn("Preview only", result.output)
             self.assertEqual(check.profile_summary()["feedback"], 1)
             check.close()
+
+    def test_profile_delete_clears_shared_cache_but_keeps_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            with patch.dict(os.environ, {"TONEPATH_HOME": str(home)}, clear=True):
+                store = populated_store(home)
+                store.close()
+                make_personal_files(home)
+                result = CliRunner().invoke(app, ["profile", "delete", "--all"])
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertFalse((home / "cache/memory").exists())
+                self.assertTrue((home / "memory/profile.md").exists())
 
     def test_delete_with_confirm_executes_selected_category(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

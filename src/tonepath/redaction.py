@@ -6,12 +6,14 @@ import os
 import re
 
 
+# Tokens have ASCII boundaries even when pasted directly into Chinese prose.
 API_KEY_RE = re.compile(
-    r"(?i)(bearer\s+|(?:[\w-]*api[_-]?key)\s*[:=]\s*['\"]?)[A-Za-z0-9._~+/=-]+|"
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{16,})\b"
+    r"(bearer\s+|[a-z0-9_-]*api[_-]?key\s*[:=：]\s*['\"]?)[A-Za-z0-9._~+/=-]+|"
+    r"(?a:\b(?:sk-[A-Za-z0-9_-]{12,}|[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{16,})\b)",
+    re.IGNORECASE,
 )
 ABSOLUTE_PATH_RE = re.compile(
-    r"(?<![\w./-])(?:/(?!/)(?=[\w.-]+/)|[A-Za-z]:\\)[^\n\r\"'<>|]+"
+    r"(?<![a-zA-Z0-9_./-])(?:/(?=[\w.-]+/)|[A-Za-z]:[\\/])[^\n\r\"'<>|，。；！？]+"
 )
 
 

@@ -708,7 +708,7 @@ Export an owner-only, sanitized personal-data package:
 uv run tonepath privacy export --output ~/tonepath-personal-data
 ```
 
-The bundle contains Memory, personalization, feedback, listening history, and sanitized settings. It excludes API keys, absolute music paths, raw SQLite, audio files, models, runtimes, and rebuildable caches. Tonepath shows the current external-processing policy, provider, and whether a key exists, but it does not record a transmission history.
+The bundle contains Memory, personalization, feedback, listening history, and sanitized settings. It excludes raw SQLite, audio files, models, runtimes, and rebuildable caches. Tonepath filters recognizable keys and local paths in exports and AI evidence without editing your original notes. Review free text before sharing. Tonepath shows the current external-processing policy, provider, and whether a key exists, but it does not record a transmission history.
 
 Deletion is preview-first. Without `--confirm`, nothing is changed:
 
@@ -720,7 +720,9 @@ uv run tonepath privacy delete --all-personal
 
 After reading the exact delete/keep list, rerun the same command with `--confirm`. `--all-personal` removes Memory, Personalization, and Listening History while preserving config, tracks, audio features, model/runtime storage, caches outside those personal categories, and original music.
 
-Deleting Memory by itself keeps active profile rules and track reactions, which may continue to affect future recommendations. Deleting History while preserving Personalization detaches feedback from deleted sessions and keeps track reactions. Deletion enables SQLite secure deletion, but Tonepath cannot promise removal from system backups, APFS snapshots, or SSD forensic recovery.
+Deleting Personalization also clears `cache/memory` and `cache/audit`: those generated files can contain copies of reactions, feedback or personalized reasons. This keeps your original notes, editable Memory Profile, consolidation progress and saved listening paths, including their original explanations. Run a new audit to use rerank again.
+
+Deleting Memory alone keeps pending preference suggestions, active rules and track reactions. To remove those as well, select both Memory and Personalization. Deleting History while preserving Personalization detaches feedback from deleted sessions and keeps track reactions. Deletion enables SQLite secure deletion, but Tonepath cannot promise removal from system backups, APFS snapshots, or SSD forensic recovery.
 
 The same controls are available in the TUI. Outside the Request and Memory editors, press `d` to open **Data & Privacy**. Use `Up/Down` or `j/k` to browse, `e` to export, and `d` to open a deletion preview. Deletion runs only after you type the exact lowercase word `delete`; `Esc` returns without changing data. Inventory, export, preview, and deletion work run in the background so the interface remains responsive.
 

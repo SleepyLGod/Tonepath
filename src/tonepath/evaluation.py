@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -28,6 +29,7 @@ from tonepath.experience import plan_from_llm_payload
 from tonepath.llm import sanitize_intent
 from tonepath.models import CandidateScore, PreferenceSnapshot, ProfileRule, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
+from tonepath.redaction import sanitize_evidence
 from tonepath.selector import empty_path_guidance, fit_order, recommendation_tracks, score_track, select_from_tracks, select_path
 
 
@@ -83,8 +85,11 @@ def evaluate_audit(store: TonepathStore, prompt: str, limit: int) -> dict[str, o
     rows = [candidate_to_eval_row(store, candidate) for candidate in eval_candidates(store, plan, limit)]
     annotate_red_flags(rows, no_vocals=plan.request.no_vocals)
     annotate_yellow_flags(rows, no_vocals=plan.request.no_vocals)
+    # The local duplicate key is derived from unredacted labels with punctuation removed.
+    for row in rows:
+        row["track"].pop("canonical_key")
     run_id = uuid.uuid4().hex
-    payload: dict[str, object] = {
+    payload = sanitize_evidence({
         "run_id": run_id,
         "prompt": prompt,
         "source_state": plan.request.source_state,
@@ -92,7 +97,10 @@ def evaluate_audit(store: TonepathStore, prompt: str, limit: int) -> dict[str, o
         "duration_min": plan.request.duration_sec // 60,
         "constraints": request_constraints(plan.request),
         "candidates": rows,
-    }
+    })
+    if payload["prompt"] != prompt:
+        # Distinct requests can have identical text after redaction.
+        payload["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
     audit_dir = audit_cache_dir(run_id)
     audit_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = audit_dir / "evidence.json"
@@ -1164,7 +1172,12 @@ def latest_codex_audit_for_prompt(prompt: str) -> tuple[dict[str, object], dict[
             evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if not isinstance(evidence, dict) or evidence.get("prompt") != prompt:
+        if not isinstance(evidence, dict):
+            continue
+        if "prompt_sha256" in evidence:
+            if evidence["prompt_sha256"] != hashlib.sha256(prompt.encode()).hexdigest():
+                continue
+        elif evidence.get("prompt") != prompt:
             continue
         return evidence, load_codex_audit_result(result_path), result_path
     return None

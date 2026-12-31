@@ -2103,7 +2103,8 @@ def privacy_export_command(
     except (RuntimeError, ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     console.print(f"Exported personal data to {escape(str(exported))}.")
-    console.print("The bundle is owner-only and excludes API keys, music paths, audio, SQLite, models, and caches.")
+    console.print("The owner-only bundle excludes audio, SQLite, models, and caches.")
+    console.print("Recognizable credentials and local paths are redacted. Review free text before sharing.")
 
 
 @privacy_app.command("delete")
