@@ -2183,7 +2183,7 @@ def record_feedback(feedback_type: str) -> None:
             console.print(f"{exc} Feedback was not saved.", markup=False)
             raise typer.Exit(code=1) from exc
         if not store.record_feedback(feedback_type, session_id=session_id, track_id=candidate.track.id):
-            console.print("History is off. Feedback was not saved.")
+            console.print("History is off or the session was deleted. Feedback was not saved.")
             raise typer.Exit(code=1)
     console.print(f"Recorded feedback: {feedback_type} · {display_label(candidate.track)}", markup=False)
     console.print("Playback and queue unchanged. Use the TUI to adjust a live path.")

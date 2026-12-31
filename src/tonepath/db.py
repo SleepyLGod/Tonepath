@@ -29,13 +29,24 @@ PREFERENCE_GENERATION_KEY = "personalization_reset_generation"
 PLAYS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS plays (
   id INTEGER PRIMARY KEY,
-  session_id INTEGER,
+  session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
   track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
   phase_id INTEGER,
   started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   ended_at TEXT,
   skipped INTEGER NOT NULL DEFAULT 0,
   position_sec REAL
+);
+"""
+
+FEEDBACK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  track_id INTEGER,
+  type TEXT NOT NULL,
+  value TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """
 
@@ -121,14 +132,7 @@ CREATE TABLE IF NOT EXISTS session_bookmarks (
 
 {PLAYS_SCHEMA}
 
-CREATE TABLE IF NOT EXISTS feedback (
-  id INTEGER PRIMARY KEY,
-  session_id INTEGER,
-  track_id INTEGER,
-  type TEXT NOT NULL,
-  value TEXT,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+{FEEDBACK_SCHEMA}
 
 CREATE TABLE IF NOT EXISTS track_reactions (
   track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -203,15 +207,35 @@ class TonepathStore:
             ):
                 if name not in session_columns:
                     self.conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {kind}")
-            # SQLite cannot drop NOT NULL in place on older installations.
-            columns = self.conn.execute("PRAGMA table_info(plays)").fetchall()
-            if any(row["name"] == "track_id" and row["notnull"] for row in columns):
-                self.conn.execute("ALTER TABLE plays RENAME TO legacy_plays")
-                self.conn.execute(PLAYS_SCHEMA)
-                self.conn.execute("INSERT INTO plays SELECT * FROM legacy_plays")
-                self.conn.execute("DROP TABLE legacy_plays")
+            self._migrate_session_links()
         self.migrate_track_reactions()
         self.conn.commit()
+
+    def _migrate_session_links(self) -> None:
+        """Keep legacy events, but never attach an orphan to a later Request."""
+
+        # Reserve all previously used IDs before detaching orphaned events. Do not
+        # rebuild the sessions table: phases, snapshots and bookmarks reference it.
+        if self.get_app_state("last_session_id") is None:
+            self.conn.execute("""
+                INSERT INTO app_state (key, value)
+                SELECT 'last_session_id', COALESCE(MAX(id), 0) FROM (
+                    SELECT id FROM sessions
+                    UNION ALL SELECT session_id FROM plays
+                    UNION ALL SELECT session_id FROM feedback
+                )
+            """)
+        for table, schema in (("plays", PLAYS_SCHEMA), ("feedback", FEEDBACK_SCHEMA)):
+            links = self.conn.execute(f"PRAGMA foreign_key_list({table})")
+            if any(link["from"] == "session_id" and link["table"] == "sessions" for link in links):
+                continue
+            self.conn.execute(f"ALTER TABLE {table} RENAME TO legacy_{table}")
+            self.conn.execute(schema)
+            self.conn.execute(
+                f"UPDATE legacy_{table} SET session_id = NULL WHERE session_id NOT IN (SELECT id FROM sessions)"
+            )
+            self.conn.execute(f"INSERT INTO {table} SELECT * FROM legacy_{table}")
+            self.conn.execute(f"DROP TABLE legacy_{table}")
 
     def migrate_track_reactions(self) -> None:
         """Import track-bound legacy likes into stable reactions once."""
@@ -430,17 +454,22 @@ class TonepathStore:
             session_id = self._insert_session(plan)
             self._insert_queue_rows(session_id, rows)
             self.conn.execute(
-                "INSERT OR REPLACE INTO app_state (key, value) VALUES ('current_session_id', ?)",
+                "INSERT OR REPLACE INTO app_state (key, value) "
+                "VALUES ('current_session_id', ?1), ('last_session_id', ?1)",
                 (str(session_id),),
             )
         return session_id
 
     def _insert_session(self, plan: SessionPlan) -> int:
+        # INTEGER PRIMARY KEY alone restarts at 1 after history is cleared.
         cursor = self.conn.execute(
             """
             INSERT INTO sessions (
-              prompt, source_state, target_state, duration_sec, no_vocals, quiet, time_mode, avoid_gloom
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              id, prompt, source_state, target_state, duration_sec, no_vocals, quiet, time_mode, avoid_gloom
+            ) VALUES (
+              (SELECT value + 1 FROM app_state WHERE key = 'last_session_id'),
+              ?, ?, ?, ?, ?, ?, ?, ?
+            )
             """,
             (
                 plan.request.prompt,
@@ -486,18 +515,30 @@ class TonepathStore:
     def replace_session_queue(
         self, session_id: int | None, candidates: Iterable[CandidateScore], *,
         feedback: tuple[str, int | None] | None = None,
-    ) -> None:
-        """Commit a queue and the feedback that produced it together."""
+    ) -> bool:
+        """Commit queue and feedback together, or stay ephemeral after a history reset."""
 
         if session_id is None or not self.history_enabled:
-            return
+            return False
         rows = self._queue_rows(candidates)
         with self.conn:
+            if not self._begin_session_write(session_id):
+                return False
             if feedback is not None:
                 kind, track_id = feedback
                 self._insert_feedback(kind, None, session_id, track_id)
             self.conn.execute("DELETE FROM session_queue_items WHERE session_id = ?", (session_id,))
             self._insert_queue_rows(session_id, rows)
+        return True
+
+    def _begin_session_write(self, session_id: int | None) -> bool:
+        """Check the session in the write transaction; previews have no session."""
+
+        if session_id is None:
+            return True
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN IMMEDIATE")
+        return self.conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone() is not None
 
     def _queue_rows(self, candidates: Iterable[CandidateScore]) -> list[tuple[object, ...]]:
         # Resolve file fingerprints before taking the SQLite write lock.
@@ -699,6 +740,8 @@ class TonepathStore:
         if not self.history_enabled:
             return False
         with self.conn:
+            if not self._begin_session_write(session_id):
+                return False
             self._insert_feedback(feedback_type, value, session_id, track_id)
         return True
 
@@ -787,12 +830,14 @@ class TonepathStore:
 
         if not self.history_enabled:
             return None
-        cursor = self.conn.execute(
-            "INSERT INTO plays (session_id, track_id) VALUES (?, ?)",
-            (session_id, track_id),
-        )
-        self.conn.commit()
-        return int(cursor.lastrowid)
+        with self.conn:
+            if not self._begin_session_write(session_id):
+                return None
+            cursor = self.conn.execute(
+                "INSERT INTO plays (session_id, track_id) VALUES (?, ?)",
+                (session_id, track_id),
+            )
+            return int(cursor.lastrowid)
 
     def end_play(self, play_id: int, skipped: bool = False) -> None:
         """Mark one local playback event as ended."""
@@ -1108,15 +1153,13 @@ class TonepathStore:
         with self.conn:
             self.conn.execute("PRAGMA secure_delete = ON")
             self._clear_preferences()
-            for table in (
-                "plays",
-                "session_bookmarks",
-                "session_queue_items",
-                "session_phases",
-                "sessions",
-            ):
-                self.conn.execute(f"DELETE FROM {table}")
-            self.conn.execute("DELETE FROM app_state WHERE key = 'current_session_id'")
+            self._clear_history()
+
+    def _clear_history(self) -> None:
+        # Bulk clear before deleting parents, rather than scanning children for each session.
+        for table in ("plays", "session_bookmarks", "session_queue_items", "session_phases", "sessions"):
+            self.conn.execute(f"DELETE FROM {table}")
+        self.conn.execute("DELETE FROM app_state WHERE key IN ('current_session_id', 'current_play_id')")
 
     def delete_personalization_data(self) -> None:
         """Delete feedback and active profile rules while preserving sessions."""
@@ -1134,15 +1177,7 @@ class TonepathStore:
                 self.conn.execute("UPDATE feedback SET session_id = NULL")
             else:
                 self.conn.execute("DELETE FROM feedback")
-            for table in (
-                "plays",
-                "session_bookmarks",
-                "session_queue_items",
-                "session_phases",
-                "sessions",
-            ):
-                self.conn.execute(f"DELETE FROM {table}")
-            self.conn.execute("DELETE FROM app_state WHERE key = 'current_session_id'")
+            self._clear_history()
 
 
 def track_from_row(row: sqlite3.Row) -> Track:

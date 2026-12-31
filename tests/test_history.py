@@ -411,6 +411,83 @@ class HistoryRequestTest(unittest.TestCase):
         self.store.replace_session_queue(session_id, [CandidateScore(self.track, plan.phases[0], 1, "high")])
         return session_id
 
+    def test_old_player_cannot_attach_to_a_new_path_after_history_reset(self) -> None:
+        self.store.upsert_features(TrackFeatures(self.track.id, energy=.3, bpm=85, loudness=-16))
+        old = SessionRunner(self.store, "sleep")
+        erased = old.session_id
+        self.assertIsNotNone(erased)
+        play = self.store.start_play(erased, self.track.id)
+        self.store.set_app_state("current_play_id", str(play))
+        with closing(TonepathStore(self.store.path)) as other:
+            other.delete_history_data()
+            self.assertIsNone(self.store.get_app_state("current_play_id"))
+            self.assertIsNone(self.store.start_play(erased, self.track.id))
+            self.assertFalse(self.store.record_feedback("skip", session_id=erased, track_id=self.track.id))
+            fresh = self.save(plan_session("focus"))
+            self.assertNotEqual(fresh, erased)
+            before = load_history(other, fresh)
+            old.apply_feedback("no-vocals")
+            self.assertTrue(old.force_no_vocals)
+            self.assertIsNone(old.session_id)
+            self.assertEqual(load_history(other, fresh), before)
+            self.assertEqual(list_history(other), [])
+            self.assertEqual(other.profile_summary()["plays"], 0)
+            self.assertEqual(other.profile_summary()["feedback"], 0)
+            with self.assertRaisesRegex(RuntimeError, "not found"):
+                prepare_replay(other, erased)
+
+    def test_deleted_session_ids_stay_retired_across_profile_reset_and_reopen(self) -> None:
+        first = self.save(plan_session("sleep"))
+        self.store.delete_profile_data()
+        with closing(TonepathStore(self.store.path)) as reopened:
+            second = reopened.save_session(plan_session("focus"))
+            self.assertGreater(second, first)
+            self.assertIsNotNone(reopened.start_play(None, self.track.id))
+            self.assertTrue(reopened.record_feedback("skip", track_id=self.track.id))
+            self.assertEqual(list_history(reopened), [])
+            self.assertEqual(reopened.session_feedback_rows(second), [])
+
+    def test_session_deletion_detaches_events_without_losing_feedback(self) -> None:
+        original = self.save(plan_session("focus"))
+        play = self.store.start_play(original, self.track.id)
+        self.store.record_feedback("skip", session_id=original, track_id=self.track.id)
+        with self.store.conn:
+            self.store.conn.execute("DELETE FROM sessions WHERE id = ?", (original,))
+        self.assertIsNone(self.store.playing_session_id(play))
+        other = self.save(plan_session("sleep"))
+        self.assertGreater(other, original)
+        self.assertFalse(list_history(self.store))
+        self.assertFalse(self.store.session_feedback_rows(other))
+        feedback = self.store.conn.execute("SELECT session_id, type, track_id FROM feedback").fetchone()
+        self.assertEqual(tuple(feedback), (None, "skip", self.track.id))
+
+    def test_legacy_events_keep_valid_links_and_detach_orphans_on_upgrade(self) -> None:
+        session = self.save(plan_session("focus"))
+        self.store.save_session_bookmark(session, "work")
+        self.store.start_play(session, self.track.id)
+        self.store.record_feedback("too-loud", session_id=session, track_id=self.track.id)
+        before = load_history(self.store, session)
+        # Pre-upgrade tables allowed session numbers even if no such session existed.
+        self.store.delete_app_state("last_session_id")
+        for table in ("plays", "feedback"):
+            self.store.conn.executescript(f"""
+                CREATE TABLE old_{table} AS SELECT * FROM {table};
+                INSERT INTO old_{table} SELECT * FROM {table};
+                UPDATE old_{table} SET id = 2, session_id = {session + 1} WHERE rowid = 2;
+                DROP TABLE {table};
+                ALTER TABLE old_{table} RENAME TO {table};
+            """)
+        self.store.init_schema()
+        self.store.init_schema()
+        self.assertEqual(load_history(self.store, session), before)
+        for table in ("plays", "feedback"):
+            rows = self.store.conn.execute(f"SELECT session_id, track_id FROM {table} ORDER BY id")
+            self.assertEqual([tuple(row) for row in rows], [(session, self.track.id), (None, self.track.id)])
+        self.assertFalse(self.store.conn.execute("PRAGMA foreign_key_check").fetchall())
+        new_id = self.save(plan_session("sleep"))
+        self.assertGreater(new_id, session + 1)
+        self.assertEqual([s.id for s in list_history(self.store)], [session])
+
     def test_saved_requests_round_trip_without_reparsing(self) -> None:
         for prompt in ("focus", "focus for 30 minutes", "focus in 30 minutes"):
             with self.subTest(prompt=prompt):

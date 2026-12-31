@@ -215,6 +215,8 @@ With playback history on, Tonepath stores the final queue for every non-dry-run 
 
 With history off, new Requests, queue snapshots, plays and temporary feedback are not saved, including on replay. Skip and other adjustments still work in the TUI. Explicit Memory saves, Likes, Dislikes and applied preferences persist. Switching history off does not erase existing data or change AI consent.
 
+Clearing History retires the session IDs in this database. If you clear it from another terminal, an already loaded path can still play and respond to adjustments, but it cannot write back to History. Submit a new Request to start recording again with history enabled.
+
 List sessions that were actually played or explicitly saved:
 
 ```bash

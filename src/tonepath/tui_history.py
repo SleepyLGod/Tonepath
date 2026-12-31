@@ -234,18 +234,19 @@ class HistoryScreen(Screen[HistoryLoadResult | HistoryRerunRequest | None]):
     def action_rerun_history(self) -> None:
         """Return the selected prompt for a fresh recommendation path."""
 
-        session = next(
-            (item for item in self.sessions if item.id == self.selected_session_id),
-            None,
-        )
-        if session is None:
+        if self.selected_session_id is None:
             self.status_message = "No played or saved path is selected."
+            self.refresh_details()
+            return
+        # A separate CLI can erase History while this screen is open.
+        session = self.store.history_session_row(self.selected_session_id)
+        if session is None:
             self.refresh_details()
             return
         self.dismiss(
             HistoryRerunRequest(
-                source_session_id=session.id,
-                prompt=session.prompt,
+                source_session_id=self.selected_session_id,
+                prompt=str(session["prompt"]),
             )
         )
 

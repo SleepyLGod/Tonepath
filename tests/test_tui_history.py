@@ -232,6 +232,27 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("listening history", app.help_panel_text())
                     await pilot.press("ctrl+q")
 
+    async def test_open_history_cannot_replay_or_rerun_a_deleted_session(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}))
+        original = self.seed_history(tmp)
+        app = TonepathApp("focus")
+        async with app.run_test() as pilot:
+            runner = app.runner
+            await pilot.press("ctrl+l")
+            self.assertEqual(app.screen.selected_session_id, original)
+            other = TonepathStore()
+            self.addCleanup(other.close)
+            other.delete_history_data()
+            fresh = other.save_session(plan_session("sleep"))
+            for key in ("enter", "r"):
+                await pilot.press(key)
+                self.assertIsInstance(app.screen, HistoryScreen)
+                self.assertIn("not found", app.screen.query_one("#history-details").render().plain)
+                self.assertIs(app.runner, runner)
+                self.assertEqual(other.current_session_id(), fresh)
+                self.assertEqual(other.profile_summary()["sessions"], 1)
+
     async def test_history_selection_refreshes_and_only_lists_played_or_saved_sessions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

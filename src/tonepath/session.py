@@ -150,9 +150,6 @@ class SessionRunner:
         candidate = self.current(refresh_path=True)
         if candidate is None:
             raise RuntimeError("No current track to adjust.")
-        if not self.store.history_enabled:
-            self.session_id = None
-
         previous_adjustments = (self.energy_delta, self.force_no_vocals)
         if feedback_type == "skip":
             message = "Skipped"
@@ -224,7 +221,8 @@ class SessionRunner:
             require_tags=self.require_tags,
         )
         new_queue = [*keep, *future]
-        self.store.replace_session_queue(self.session_id, new_queue, feedback=feedback)
+        if not self.store.replace_session_queue(self.session_id, new_queue, feedback=feedback):
+            self.session_id = None
         self.queue = new_queue
 
     def adjust_phase(self, phase: SessionPhase) -> SessionPhase:
