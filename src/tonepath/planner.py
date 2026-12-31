@@ -104,6 +104,24 @@ TARGET_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
     ),
 }
 _SLEEP_CONTEXT = re.compile(r"睡醒|(?<![a-z])i(?: am|['’]m) falling asleep(?![a-z])", re.IGNORECASE)
+# Only split a stated starting point from a goal. A bare activity such as
+# "工作三十分钟，想开心一点" is itself the goal, not a description of the listener.
+_TRANSITION = re.compile(r"^\s*(?:我?想?从(.+?)到|from\s+(.+?)\s+to\s+)", re.IGNORECASE)
+_CURRENT = re.compile(
+    r"(?:^|[，,。.;；]|但是?|\bbut\b)\s*(?:我?(?:现在|目前|已经|感觉|正在)|我在|"
+    r"i(?: am|['’]m| feel)\b|currently\b)|^\s*我?(?:很|有点)", re.IGNORECASE,
+)
+_FEELING = re.compile(r"很|有点|感觉|已经|\bi(?: am|['’]m| feel)\b", re.IGNORECASE)
+_GOAL_START = re.compile(
+    r"[，,。.;；]|(?<!冥)想|我要|需要|希望|打算|准备|帮我|让我|进入|"
+    r"\b(?:want|need|would like|help me|make me|get me|trying to)\b",
+    re.IGNORECASE,
+)
+_CURRENT_STATES = {
+    "calm": ("平静", "冷静", "放松", "calm", "relaxed"),
+    "energized": ("清醒", "alert", "energized"),
+    "focus": ("专注", "focused"),
+}
 _GOAL_SHIFT = re.compile(
     r"(?:但是?|不过)\s*(?=我?(?:需要|想|要|希望))|"
     r"\bbut\s+(?=(?:i\s+)?(?:need|want|help me)\b)",
@@ -117,9 +135,11 @@ _NO_VOCALS = re.compile(
 # Match only the words immediately before a cue. A negation must not cancel
 # another goal later in the sentence ("no vocals, help me wake up").
 _NEGATED = re.compile(
-    r"(?:(?:不想要?|不要|不需要|不用|不一定要|不是|没有|(?<!特)别|避免)(?:让[我人]|听|来|放)?(?:太|再)?|"
+    r"(?:(?:不|不想要?|不要|不需要|不用|不一定要|不是|没有|(?<!特)别|避免)"
+    r"(?:让[我人]|听|来|放)?(?:太|再|很|更|犯)?|"
     r"(?<![a-z])(?:not|no|without|avoid|don['’]t|doesn['’]t)"
-    r"(?:\s+(?:want|need|have)(?:\s+it)?)?(?:\s+(?:to|for))?(?:\s+(?:be|make me))?(?:\s+(?:too|necessarily))?)\s*\Z",
+    r"(?:\s+(?:want|need|have)(?:\s+it)?)?(?:\s+(?:to|for))?(?:\s+(?:be|make me|feel|feeling))?"
+    r"(?:\s+(?:too|very|necessarily))?)\s*\Z",
     re.IGNORECASE,
 )
 QUIET_KEYWORDS = (
@@ -213,8 +233,7 @@ def parse_request(prompt: str) -> SessionRequest:
     """Parse a user prompt into a state-transition request."""
 
     duration_sec, time_mode = parse_timing(prompt)
-    source_state = infer_source_state(prompt)
-    target_state = infer_target_state(prompt)
+    source_state, target_state = _infer_transition(prompt)
     no_vocals = _has_cue(prompt, _NO_VOCALS)
     quiet = contains_any(prompt, QUIET_KEYWORDS)
     return SessionRequest(
@@ -299,28 +318,66 @@ def parse_timing(prompt: str) -> tuple[int, TimeMode]:
     return DEFAULT_DURATION_SEC, "default"
 
 
+def _transition_parts(prompt: str) -> tuple[str, str]:
+    """Separate an explicit starting description from the rest of the request."""
+
+    if transition := _TRANSITION.match(prompt):
+        return transition[1] or transition[2], prompt[transition.end():]
+    current = _CURRENT.search(prompt)
+    if not current:
+        return "", prompt
+    end = len(prompt)
+    for boundary in _GOAL_START.finditer(prompt, current.end()):
+        if not _NEGATED.search(prompt, 0, boundary.start()):
+            end = boundary.start()
+            break
+    return prompt[current.start():end], prompt[:current.start()] + " " + prompt[end:]
+
+
+def _infer_transition(prompt: str) -> tuple[str, str]:
+    context, goal = _transition_parts(prompt)
+    current = _matching_state(context, _CURRENT_STATES) if context else None
+    source = _matching_state(context, SOURCE_STATE_KEYWORDS) or current
+    source = source or _matching_state(goal, SOURCE_STATE_KEYWORDS) or "unspecified"
+    # Keep an activity as the fallback ("I'm studying, quiet music"), but
+    # don't turn an explicit feeling ("I'm alert") into a request for more.
+    target = _goal_state(goal, source)
+    if not target and context:
+        if current and _FEELING.search(context):
+            context = _keyword_pattern(_CURRENT_STATES[current]).sub(" ", context)
+        elif current:
+            source = _matching_state(prompt, SOURCE_STATE_KEYWORDS) or "unspecified"
+        target = _goal_state(context, source)
+    return source, target or "steady"
+
+
+def _matching_state(text: str, states: dict[str, tuple[str, ...]]) -> str | None:
+    return next((state for state, keywords in states.items() if contains_any(text, keywords)), None)
+
+
 def infer_source_state(prompt: str) -> str:
     """Infer the user's starting state from the prompt."""
 
-    for state, keywords in SOURCE_STATE_KEYWORDS.items():
-        if contains_any(prompt, keywords):
-            return state
-    return "unspecified"
+    return _infer_transition(prompt)[0]
 
 
 def infer_target_state(prompt: str) -> str:
     """Infer the user's target state from the prompt."""
 
+    return _infer_transition(prompt)[1]
+
+
+def _goal_state(prompt: str, source_state: str) -> str | None:
     # A description of the current state isn't a request to sleep.
     prompt = _SLEEP_CONTEXT.sub(" ", prompt)
     # Prefer a revised goal, but keep the original if the user only adds a constraint.
     for clause in reversed(_GOAL_SHIFT.split(prompt)):
-        if contains_any(clause, ("lift",)) and "lift my mood" not in clause.lower() and infer_source_state(prompt) != "low":
+        if contains_any(clause, ("lift",)) and "lift my mood" not in clause.lower() and source_state != "low":
             return "energized"
         for state in ("energized", "calm", "steady", "focus", "uplift"):
             if contains_any(clause, TARGET_STATE_KEYWORDS[state]):
                 return state
-    return "steady"
+    return None
 
 
 @cache

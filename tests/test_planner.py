@@ -45,6 +45,54 @@ class PlannerTest(unittest.TestCase):
                 with self.subTest(pair=pair["id"], prompt=case["prompt"], reply=case.get("reply")):
                     self.assertEqual(case["actual"], case["expected"])
 
+    def test_context_does_not_erase_activity_or_constraints(self) -> None:
+        for prompt in (
+            "我现在在写代码，想听点安静的歌",
+            "我正在工作，希望不要太吵",
+            "I'm studying and want quiet music",
+        ):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertEqual(request.target_state, "focus")
+                self.assertTrue(request.quiet)
+        request = parse_request("不要人声，我现在很清醒，想半小时后入睡")
+        self.assertEqual(request.target_state, "calm")
+        self.assertEqual(request.time_mode, "arrival")
+        self.assertTrue(request.no_vocals)
+
+    def test_current_state_is_not_a_goal_or_a_negated_feeling(self) -> None:
+        for prompt, source, target in (
+            ("我现在很不平静，想专注", "unspecified", "focus"),
+            ("我现在不想睡觉，想专注", "unspecified", "focus"),
+            ("我现在不困，但是很烦，想专注", "irritated", "focus"),
+            ("我很焦虑，想平静下来，别让我犯困", "irritated", "calm"),
+            ("我想工作，不想犯困", "unspecified", "focus"),
+            ("我想提神，别让我更累", "unspecified", "energized"),
+            ("我想专注，但我现在很清醒", "energized", "focus"),
+            ("I am tired and don't want to sleep, help me study", "tired", "focus"),
+            ("我现在很清醒，半小时后进入睡眠", "energized", "calm"),
+            ("我现在很清醒，想听点安静的歌", "energized", "steady"),
+            ("我很清醒。", "energized", "steady"),
+            ("I feel calm", "calm", "steady"),
+            ("现在放松一下，20分钟", "unspecified", "calm"),
+            ("我现在专注工作三十分钟，不要人声", "unspecified", "focus"),
+            ("我想睡觉，现在还很清醒", "energized", "calm"),
+            ("我很平静，打算学习", "calm", "focus"),
+            ("我想从平静到专注", "calm", "focus"),
+            ("我很平静，我要写代码", "calm", "focus"),
+            ("I'm calm, focus for 30 minutes", "calm", "focus"),
+            ("I feel calm and would like to study", "calm", "focus"),
+            ("I want to sleep, I feel alert", "energized", "calm"),
+            ("I am calm but I don't want to sleep, help me focus", "calm", "focus"),
+            ("I'm not very tired, help me focus", "unspecified", "focus"),
+            ("我不太累，但有点难过，想专注", "low", "focus"),
+            ("我现在想平静下来", "unspecified", "calm"),
+            ("I want to feel calm", "unspecified", "calm"),
+        ):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertEqual((request.source_state, request.target_state), (source, target))
+
     def test_sleep_context_is_not_a_destination(self) -> None:
         for prompt, target in (
             ("刚睡醒，想阅读", "focus"),

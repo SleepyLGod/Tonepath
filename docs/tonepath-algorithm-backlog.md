@@ -108,6 +108,14 @@ At `0376558`, “想提神，但不要太吵” parsed as quiet but changed none
 
 On 99 eligible tracks with fixed preferences, mean track loudness fell in 13 of 16 quiet wake-up comparisons and stayed the same in three. All retained the same stages. For “想提神三十分钟，但不要太吵”, 69 scores changed with no new conflicts. Mean loudness went from -9.77 to -10.89 dBFS, mean tempo from 123 to 127 BPM and queue length from 30:18 to 30:14. “工作三十分钟，想开心一点” changed scores but kept the same queue. The 15 standard path reports were unchanged. These are local estimates, not listening tests.
 
+## M1: Current state versus destination
+
+The local planner used to rank goal keywords across the entire request. In “我现在很清醒，想安静入睡二十分钟”, being alert won over the request to sleep. The planner now separates explicit starting descriptions from goals. It still reads timing and constraints from the whole request. A different starting label alone does not change ranking.
+
+At `65a4aa2`, none of ten new pairs passed both sides. After M1, all 35 pairs passed (28 local, 7 simulated Smart). On the same 99 eligible tracks and preferences, 9 local inputs and 2 simulated replies corrected the destination and changed the opener. Six source-only corrections left the queues intact. All 20 new queues matched the original selector run with just the expected states substituted. The sleep example moved from warmup/lift/energize to soften/settle/calm (mean estimated energy 0.664 to 0.414).
+
+The original 55 inputs, 50 paired inputs and 15 standard path reports were unchanged. These checks cover common bilingual phrases, not arbitrary multi-goal requests, live provider accuracy or listening quality.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

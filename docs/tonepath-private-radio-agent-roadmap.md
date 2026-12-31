@@ -264,4 +264,10 @@ Engineering rules:
 
 **K0: Comparable evaluations.** Selector, CLAP and hybrid start with the same eligible files. Check CLAP cache coverage before interpreting differences. Incomplete coverage is not a ranking verdict; no eligible music is a library issue. See the [evaluation guide](user-guide.md#evaluation-and-audit).
 
+**Phase K: Audio evidence.** Local section summaries, sustained loudness checks and vocal listening reviews help identify passages worth checking. They do not automatically change rankings.
+
+**Phase L: Request understanding.** Paired local and simulated Smart checks cover negation, partial replies, timing and secondary preferences. Duration and arrival have different whole-song targets.
+
+**M1: Starting point versus destination.** The local planner distinguishes explicit current-state descriptions from requested goals. Whether the starting state should change the opening music is still an open question.
+
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.
