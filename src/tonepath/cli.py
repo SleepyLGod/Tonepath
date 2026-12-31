@@ -57,8 +57,10 @@ from tonepath.library import clear_metadata_override, library_issues, set_metada
 from tonepath.memory import (
     add_memory_log,
     begin_memory_task,
+    begin_profile_task,
     consolidate_memory_with_llm,
     ensure_memory_profile,
+    memory_lock,
     memory_profile_path,
     memory_profile_text,
     memory_suggestions_from_llm,
@@ -88,10 +90,8 @@ from tonepath.profile import (
     deterministic_suggestions,
     dismiss_suggestion,
     list_pending_suggestions,
-    memory_context_text,
     profile_evidence_latest_path,
     profile_learning_hint,
-    profile_memory_path,
     profile_readiness,
     pending_suggestion_groups,
     preference_effect,
@@ -99,9 +99,7 @@ from tonepath.profile import (
     preference_scope,
     preference_source,
     run_codex_profile_suggest,
-    save_suggestions,
     suggest_with_llm,
-    write_profile_evidence,
     write_profile_evidence_markdown,
     write_profile_memory,
 )
@@ -138,7 +136,7 @@ app = typer.Typer(help="Local-first music state-transition agent.")
 config_app = typer.Typer(help="Manage local config.")
 feedback_app = typer.Typer(help="Record local feedback.")
 profile_app = typer.Typer(help="Inspect, export, or delete local profile data.")
-profile_memory_app = typer.Typer(help="Manage human-editable profile memory.")
+profile_memory_app = typer.Typer(help="Refresh the legacy feedback report. Use memory edit for the Memory Profile.")
 profile_evidence_app = typer.Typer(help="Manage human-readable profile evidence.")
 privacy_app = typer.Typer(help="Inspect local privacy status.")
 explain_app = typer.Typer(help="Explain selections.")
@@ -1794,27 +1792,28 @@ def profile_inspect(json_output: Annotated[bool, typer.Option("--json", help="Pr
 
 @profile_memory_app.command("write")
 def profile_memory_write() -> None:
-    """Write or refresh the human-editable profile memory Markdown file."""
+    """Refresh the legacy feedback report, not the Memory Profile."""
 
-    store = TonepathStore()
     try:
-        path = write_profile_memory(store)
-    finally:
-        store.close()
-    console.print(f"Profile memory written: {path}")
+        with closing(TonepathStore()) as store, memory_lock():
+            path = write_profile_memory(store)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    console.print(f"Legacy feedback report written: {path}", markup=False)
+    console.print("Edit your Memory Profile with: tonepath memory edit")
 
 
 @profile_evidence_app.command("write")
 def profile_evidence_write() -> None:
     """Write a human-readable profile evidence Markdown snapshot."""
 
-    store = TonepathStore()
     try:
-        evidence = build_profile_evidence(store)
-        rules = store.list_profile_rules()
-    finally:
-        store.close()
-    path = write_profile_evidence_markdown(evidence, rules=rules, pending_suggestions=list_pending_suggestions())
+        with closing(TonepathStore()) as store, memory_lock():
+            path = write_profile_evidence_markdown(
+                build_profile_evidence(store), rules=store.list_profile_rules(), pending_suggestions=list_pending_suggestions()
+            )
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     console.print(f"Profile evidence written: {path}")
 
 
@@ -1830,7 +1829,7 @@ def profile_export() -> None:
 def profile_suggest(
     use_llm: Annotated[bool, typer.Option("--llm", help="Use configured DeepSeek/Qwen LLM to suggest profile rules.")] = False,
     use_codex: Annotated[bool, typer.Option("--codex", help="Use Codex to suggest profile rules from local evidence.")] = False,
-    use_memory: Annotated[bool, typer.Option("--memory", help="Include editable Markdown profile memory/evidence as context.")] = False,
+    use_memory: Annotated[bool, typer.Option("--memory", help="Include the Memory Profile with --llm or --codex, not raw notes.")] = False,
     provider: Annotated[str | None, typer.Option(help="LLM provider: deepseek or qwen.")] = None,
     confirm: Annotated[bool, typer.Option("--confirm", help="Confirm sending a privacy-safe evidence summary to the LLM.")] = False,
     web: Annotated[bool, typer.Option("--web", help="Allow Codex web search for public music context.")] = False,
@@ -1844,33 +1843,31 @@ def profile_suggest(
         raise typer.BadParameter("profile suggest --llm requires --confirm or privacy.send_to_llm = true.")
     store = TonepathStore()
     try:
-        evidence = build_profile_evidence(store)
-        rules = store.list_profile_rules()
-        memory_path = write_profile_memory(store) if use_memory else None
-    finally:
-        store.close()
-    evidence_path = write_profile_evidence(evidence)
-    memory_paths: list[Path] = []
-    memory_context = None
-    if use_memory:
-        evidence_markdown_path = write_profile_evidence_markdown(evidence, rules=rules, pending_suggestions=list_pending_suggestions())
-        memory_paths = [path for path in (memory_path, evidence_markdown_path) if path is not None]
-        memory_context = memory_context_text(memory_paths)
-    try:
+        task = begin_profile_task(store, use_memory=use_memory and (use_llm or use_codex))
+        context = task.context
+        if use_memory and context is None:
+            console.print("Local suggestions use feedback only. Use --llm or --codex for profile context.")
+        elif context and not context.text:
+            console.print("No profile context. Using feedback only.")
+        elif context and context.legacy:
+            console.print("No Memory Profile. Using legacy Human Notes only as context. See: tonepath memory edit")
         if use_llm:
-            suggestions = suggest_with_llm(evidence, provider=provider, memory_context=memory_context)
+            markdown = context.text if context else None
+            suggestions = suggest_with_llm(task.evidence, provider=provider, memory_context=markdown or None)
             source = "llm"
         elif use_codex:
-            payload = run_codex_profile_suggest(evidence_path, web=web, memory_paths=memory_paths)
+            payload = run_codex_profile_suggest(task.evidence_path, web=web)
             suggestions = payload["suggestions"]
             source = "codex"
         else:
-            suggestions = deterministic_suggestions(evidence)
+            suggestions = deterministic_suggestions(task.evidence)
             source = "deterministic"
-    except RuntimeError as exc:
+        suggestions_path = task.save_suggestions(store, suggestions, source=source)
+    except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    suggestions_path = save_suggestions(evidence, suggestions, source=source)
-    render_profile_suggestions(suggestions, evidence_path, suggestions_path)
+    finally:
+        store.close()
+    render_profile_suggestions(suggestions, task.evidence_path, suggestions_path)
 
 
 @profile_app.command("apply")

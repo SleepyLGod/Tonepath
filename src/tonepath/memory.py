@@ -19,7 +19,13 @@ from typing import TextIO
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.llm import extract_chat_content, provider_config
-from tonepath.profile import build_profile_evidence, sanitize_suggestions, save_suggestions
+from tonepath.profile import (
+    build_profile_evidence,
+    legacy_profile_notes,
+    sanitize_suggestions,
+    save_suggestions,
+    write_profile_evidence,
+)
 from tonepath.redaction import redact_memory_text, sanitize_evidence
 
 
@@ -348,26 +354,74 @@ class NoNewMemoryNotes(RuntimeError):
 
 
 @dataclass(frozen=True)
-class MemoryTask:
+class ProfileContext:
+    """Distinguish an absent profile from an intentionally empty one."""
+
+    text: str | None = field(repr=False)
+    legacy: bool = False
+
+    @classmethod
+    def read(cls, *, allow_legacy: bool = False) -> ProfileContext:
+        """Only the old explicit --memory option can fall back to report notes."""
+
+        profile = _stored_profile()
+        if profile is None and allow_legacy:
+            return cls(legacy_profile_notes(), legacy=True)
+        return cls(profile)
+
+
+@dataclass(frozen=True)
+class SuggestionTask:
     """Keep local comparison data separate from the sanitized provider payload."""
 
     evidence: dict[str, object] = field(repr=False)
     evidence_path: Path
-    logs: list[dict[str, object]] = field(repr=False)
-    profile: str | None = field(repr=False)
-    checkpoint: int
     preference_generation: int
+    context: ProfileContext | None
 
     def _check_current(self, store: TonepathStore) -> None:
-        # Both privacy resets clear this run's unique evidence. Log sequence
-        # numbers alone can repeat after a reset. A later append is harmless.
+        # A missing run file also detects a reset followed by identical new data.
         if (
             not self.evidence_path.is_file()
             or store.preference_generation() != self.preference_generation
-            or last_consolidated_sequence(store) != self.checkpoint
-            or read_memory_logs()[:len(self.logs)] != self.logs
-            or _stored_profile() != self.profile
+            or (self.context is not None and ProfileContext.read(allow_legacy=self.context.legacy) != self.context)
         ):
+            raise MemoryChangedError("Memory or preferences changed. Discarded the old result.")
+
+    def save_suggestions(
+        self, store: TonepathStore, suggestions: list[dict[str, object]], *, source: str = "memory-llm"
+    ) -> Path:
+        """Publish a pending batch only while its inputs remain current."""
+
+        with memory_lock():
+            self._check_current(store)
+            return save_suggestions(self.evidence, suggestions, source=source)
+
+
+def begin_profile_task(store: TonepathStore, *, use_memory: bool) -> SuggestionTask:
+    """Snapshot feedback and optional profile context, never raw Memory logs."""
+
+    with memory_lock():
+        evidence = build_profile_evidence(store)
+        context = ProfileContext.read(allow_legacy=True) if use_memory else None
+        if context is not None:
+            # Delete this mixed evidence on either Memory or Personalization reset.
+            path = write_memory_evidence({**evidence, "memory_profile_markdown": context.text})
+        else:
+            path = write_profile_evidence(evidence)
+        return SuggestionTask(evidence, path, store.preference_generation(), context)
+
+
+@dataclass(frozen=True)
+class MemoryTask(SuggestionTask):
+    """A Memory run also depends on a prefix of the append-only notes."""
+
+    logs: list[dict[str, object]] = field(repr=False)
+    checkpoint: int
+
+    def _check_current(self, store: TonepathStore) -> None:
+        super()._check_current(store)
+        if last_consolidated_sequence(store) != self.checkpoint or read_memory_logs()[:len(self.logs)] != self.logs:
             raise MemoryChangedError("Memory or preferences changed. Discarded the old result.")
 
     def save_profile(self, store: TonepathStore, markdown: str) -> Path:
@@ -382,13 +436,6 @@ class MemoryTask:
             store.set_app_state(LAST_CONSOLIDATED_SEQUENCE_KEY, str(sequence))
             return path
 
-    def save_suggestions(self, store: TonepathStore, suggestions: list[dict[str, object]]) -> Path:
-        """Publish a pending batch only while its inputs remain current."""
-
-        with memory_lock():
-            self._check_current(store)
-            return save_suggestions(self.evidence, suggestions, source="memory-llm")
-
 
 def begin_memory_task(store: TonepathStore, *, require_new_notes: bool) -> MemoryTask:
     """Snapshot inputs and publish evidence before releasing the lock for AI."""
@@ -398,10 +445,11 @@ def begin_memory_task(store: TonepathStore, *, require_new_notes: bool) -> Memor
         checkpoint = last_consolidated_sequence(store)
         if require_new_notes and (not logs or int(logs[-1]["sequence"]) <= checkpoint):
             raise NoNewMemoryNotes("No new memory logs to consolidate.")
-        profile = _stored_profile()
+        context = ProfileContext.read()
         generation = store.preference_generation()
-        evidence = _memory_evidence(store, logs, checkpoint, DEFAULT_MEMORY_PROFILE if profile is None else profile)
-        return MemoryTask(evidence, write_memory_evidence(evidence), logs, profile, checkpoint, generation)
+        profile = DEFAULT_MEMORY_PROFILE if context.text is None else context.text
+        evidence = _memory_evidence(store, logs, checkpoint, profile)
+        return MemoryTask(evidence, write_memory_evidence(evidence), generation, context, logs, checkpoint)
 
 
 def memory_context_markdown(evidence: dict[str, object]) -> str:

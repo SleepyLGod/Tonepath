@@ -18,6 +18,7 @@ from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.memory import add_memory_log, build_memory_evidence, consolidate_memory_with_llm, memory_log_path, memory_profile_path, read_memory_logs
 from tonepath.privacy import execute_privacy_delete, plan_privacy_delete
+from tonepath.profile import DEFAULT_HUMAN_NOTES, profile_evidence_latest_path, profile_memory_path
 
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -81,6 +82,72 @@ class MemoryWritebackTest(unittest.TestCase):
                 self.assertIn("changed", result.output)
                 self.assertFalse((self.home / "cache/profile").exists())
                 self.assertFalse((self.home / "cache/memory").exists())
+
+    def test_legacy_reports_are_read_only_fallback_not_a_second_profile(self) -> None:
+        reports = {}
+        for name, path in (("memory", profile_memory_path()), ("evidence", profile_evidence_latest_path())):
+            result = self.cli.invoke(app, ["profile", name, "write"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            reports[path] = path.read_text().replace(DEFAULT_HUMAN_NOTES, f"note in {name}")
+            path.write_text(reports[path])
+
+        command = ["profile", "suggest", "--llm", "--confirm", "--memory"]
+        with patch("tonepath.cli.suggest_with_llm", return_value=[]) as suggest:
+            result = self.cli.invoke(app, command)
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIn("legacy Human Notes", result.output)
+            self.assertEqual(suggest.call_args.kwargs["memory_context"], "note in memory\n\nnote in evidence")
+            self.assertFalse(memory_profile_path().exists())
+            for text in ("# New preference", ""):
+                memory_profile_path().write_text(text)
+                result = self.cli.invoke(app, command)
+                self.assertEqual(result.exit_code, 0, result.output)
+                self.assertEqual(suggest.call_args.kwargs["memory_context"], text or None)
+        for path, original in reports.items():
+            self.assertEqual(path.read_text(), original)
+
+    def test_profile_suggest_rechecks_inputs_before_publishing(self) -> None:
+        for category, options in (("personalization", []), ("personalization", ["--memory"]), ("memory", ["--memory"])):
+            with self.subTest(category=category, options=options):
+                def reset(*args: object, **kwargs: object) -> list[dict[str, object]]:
+                    self.assertFalse(execute_privacy_delete(plan_privacy_delete((category,))).failed)
+                    return []
+
+                with patch("tonepath.cli.suggest_with_llm", side_effect=reset):
+                    result = self.cli.invoke(app, ["profile", "suggest", "--llm", "--confirm", *options])
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("changed", result.output)
+                self.assertFalse((self.home / "cache/profile").exists())
+                self.assertFalse((self.home / "cache/memory").exists())
+
+    def test_feedback_only_suggestions_do_not_read_or_depend_on_memory(self) -> None:
+        with (
+            patch("tonepath.memory._stored_profile", side_effect=AssertionError),
+            patch("tonepath.memory.read_memory_logs", side_effect=AssertionError),
+            patch("tonepath.cli.suggest_with_llm", return_value=[]) as suggest,
+        ):
+            result = self.cli.invoke(app, ["profile", "suggest", "--llm", "--confirm"])
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.assertIsNone(suggest.call_args.kwargs["memory_context"])
+            self.assertNotIn("first note", str(suggest.call_args))
+
+    def test_codex_uses_snapshot_and_discards_reply_after_profile_edit(self) -> None:
+        profile = memory_profile_path()
+        profile.write_text("# /home/example/old")
+
+        def edit(command: list[str], **kwargs: object) -> MagicMock:
+            snapshot, = (self.home / "cache/memory").glob("*/evidence.json")
+            self.assertIn(str(snapshot), kwargs["input"])
+            self.assertNotIn("-o", command)
+            self.assertNotIn("/home/example", snapshot.read_text())
+            profile.write_text("# /home/example/new")
+            return MagicMock(stdout='{"suggestions":[]}')
+
+        with patch("tonepath.profile.shutil.which", return_value="codex"), patch("tonepath.profile.subprocess.run", side_effect=edit):
+            result = self.cli.invoke(app, ["profile", "suggest", "--codex", "--memory"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("changed", result.output)
+        self.assertFalse((self.home / "cache/profile").exists())
 
     def test_append_is_left_for_next_run_and_late_summary_cannot_roll_back_progress(self) -> None:
         def append(*args: object, **kwargs: object) -> str:

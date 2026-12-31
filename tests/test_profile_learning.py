@@ -351,8 +351,9 @@ class ProfileLearningTest(unittest.TestCase):
 
                 result = CliRunner().invoke(app, ["profile", "memory", "write"])
 
-                self.assertEqual(result.exit_code, 0, result.output)
-                self.assertIn("Tonepath preserves this section", memory_path.read_text(encoding="utf-8"))
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("not overwritten", plain_output(result.output))
+                self.assertEqual(memory_path.read_text(), "<!-- tonepath:human-notes:start -->\nunfinished note")
 
     def test_profile_evidence_write_creates_markdown_without_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -409,6 +410,10 @@ class ProfileLearningTest(unittest.TestCase):
                 session_id = store.save_session(plan_session("focus 30m"))
                 store.record_feedback("too-loud", session_id=session_id, track_id=track_id)
                 store.close()
+                memory = home / "memory" / "profile.md"
+                memory.parent.mkdir()
+                memory.write_text("# My edited profile\nQuiet rhythm\n/Users/example/private")
+                self.assertEqual(CliRunner().invoke(app, ["memory", "add", "raw note"]).exit_code, 0)
                 with patch("tonepath.profile.urllib.request.urlopen", return_value=response) as mocked:
                     result = CliRunner().invoke(app, ["profile", "suggest", "--llm", "--confirm", "--memory"])
 
@@ -417,10 +422,12 @@ class ProfileLearningTest(unittest.TestCase):
                 payload = json.loads(request.data.decode("utf-8"))
                 user_message = json.loads(payload["messages"][1]["content"])
                 self.assertIn("profile_memory_markdown", user_message)
-                self.assertIn("Tonepath Profile Memory", user_message["profile_memory_markdown"])
-                self.assertIn("Tonepath Profile Evidence", user_message["profile_memory_markdown"])
-                self.assertTrue((home / "profile" / "memory.md").exists())
-                self.assertTrue((home / "profile" / "evidence" / "latest.md").exists())
+                self.assertIn("Quiet rhythm", user_message["profile_memory_markdown"])
+                self.assertIn("[redacted-absolute-path]", user_message["profile_memory_markdown"])
+                self.assertNotIn("raw note", str(user_message))
+                self.assertIn("too-loud", str(user_message["profile_evidence_json"]))
+                self.assertFalse((home / "profile").exists())
+                self.assertIn("/Users/example/private", memory.read_text())
 
     def test_llm_profile_prompt_contains_rule_guidance(self) -> None:
         response = MagicMock()

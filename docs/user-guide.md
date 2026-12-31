@@ -554,7 +554,13 @@ uv run tonepath profile remove-rule <rule-id> --confirm
 uv run tonepath eval profile "我要写论文，四十五分钟，低刺激，最好不要人声" --limit 8
 ```
 
-Profile suggestions are pending until explicitly applied. Applied suggestions become local `profile_rules`; selector explanations show profile-rule impact when a rule changes a candidate score. Suggestion groups are a review/apply convenience so complementary rules, such as lower vocalness plus high-BPM demotion, can be applied together.
+Choose what to include:
+
+- `profile suggest` uses feedback and track reactions locally. Adding `--llm` or `--codex` still excludes Memory unless you also pass `--memory`.
+- `profile suggest --llm --memory --confirm` and `profile suggest --codex --memory` add the Memory Profile, not raw notes.
+- `memory suggest --llm --confirm` and `Ctrl+G` then `g` in the TUI also include up to 20 recent unconsolidated notes.
+
+All three share one pending list. Nothing changes until you apply a suggestion. Applied suggestions become local `profile_rules`; selector explanations show profile-rule impact when a rule changes a candidate score. Suggestion groups let you apply complementary rules together.
 
 Review the full set of changes before applying a group. Use the group ID from the latest `profile inspect`, not an old position or a scope name. If the rules have changed, review the refreshed list and confirm again.
 
@@ -578,6 +584,8 @@ TONEPATH_HOME/memory/profile.md
 ```
 
 `memory/profile.md` is the single user-facing Memory Profile shown by both `memory show` and `profile inspect`. It is local context for you and optional LLM/Codex suggestions; it does not directly change selection.
+
+Older installations may have feedback reports in `profile/memory.md` and `profile/evidence/latest.md`. Only `profile memory write` and `profile evidence write` refresh these reports. If the Memory Profile is missing, an explicit AI request with `profile suggest --memory` falls back to the reports' marked Human Notes, not generated sections. An existing profile, even an empty one, takes precedence. Use `memory edit` to bring over any notes you want to keep. Reports belong to Personalization, not Memory; nothing is migrated automatically.
 
 Add memory without changing recommendations:
 

@@ -12,8 +12,10 @@ from tonepath.evaluation import evaluate_audit, latest_codex_audit_for_prompt
 from tonepath.llm import parse_prompt_with_llm
 from tonepath.memory import (
     add_memory_log,
+    begin_profile_task,
     build_memory_evidence,
     consolidate_memory_with_llm,
+    memory_profile_path,
     read_memory_logs,
     write_memory_evidence,
 )
@@ -101,11 +103,18 @@ class EvidencePrivacyTest(unittest.TestCase):
     def test_cache_and_external_boundaries_recheck_late_context(self) -> None:
         raw = f"note {self.secret} {self.path}"
         evidence = {"run_id": "test", "nested": [{"label": raw}]}
-        markdown = self.home / "notes.md"
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        add_memory_log("unconsolidated note")
+        markdown = memory_profile_path()
         markdown.write_text(raw)
         path = write_profile_evidence(evidence)
-        prompt = profile_codex_prompt(path, web=False, memory_paths=[markdown])
+        snapshot = begin_profile_task(store, use_memory=True).evidence_path
+        prompt = profile_codex_prompt(snapshot, web=False)
         self.assertNotIn(str(markdown), prompt)
+        self.assertIn(str(snapshot), prompt)
+        self.assertNotIn("unconsolidated note", snapshot.read_text())
+        self.assertFalse(snapshot.with_name("context.md").exists())
         self.assertEqual(markdown.read_text(), raw)
         response = MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps({
@@ -114,7 +123,7 @@ class EvidencePrivacyTest(unittest.TestCase):
         with patch("tonepath.memory.urllib.request.urlopen", return_value=response) as send:
             consolidate_memory_with_llm(evidence)
         for body in (send.call_args.args[0].data.decode(), llm_profile_payload(evidence, raw),
-                     path.read_text(), path.with_name("context.md").read_text(),
+                     path.read_text(), snapshot.read_text(),
                      write_memory_evidence(evidence).read_text()):
             self.assertNotIn(self.secret, body)
             self.assertNotIn("one.mp3", body)
