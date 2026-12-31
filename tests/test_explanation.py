@@ -30,6 +30,7 @@ class ExplanationTest(unittest.TestCase):
         phase = SessionPhase("focus", 0, 600, 0.5, 0.6, 0.5, "avoid")
         for reason in (
             "no-vocals requested but vocalness is unknown",
+            "vocalness feature weakly supports no-vocals constraint",
             "vocalness feature is inconclusive for no-vocals constraint",
             "genre may be vocal-heavy; confidence is low",
         ):

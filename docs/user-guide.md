@@ -390,6 +390,8 @@ The paired checks run offline without a library. Local cases test parsing. Smart
 
 **What would play?** `eval path` checks the complete queue for a new Request, using your current Likes, Dislikes and applied rules. It opens the library read-only and never starts playback. The report separates the first three tracks from the whole path, shows skipped phases, and names the track numbers behind warnings. Add `--json` for every track in playback order, with scores, reasons and missing evidence. A rule affecting a score doesn't necessarily change the order.
 
+If a phase runs out of suitable choices, the player marks the fallback with `!` and `eval path` reports a `request_conflict` warning at that track number. Independent checks can still flag other risks or fail the path. A `?` for weak evidence about vocals is uncertainty, not a confirmed conflict.
+
 “Calm down in 20 minutes” measures when the first calm track starts. “Listen for 20 minutes” measures the whole queue. Whole songs may run short or long; the report shows the difference, not a timing grade. Without a time request there's no target. A pass does not measure how the music makes you feel.
 
 Even in Smart mode, evaluation parses locally by default. To evaluate a single request with your configured Smart provider, use `uv run tonepath eval path "focus in 20 minutes" --llm --confirm`. This requires AI Assist consent and a provider key. Only the request goes to the intent parser; provider errors stop the evaluation. `eval path --suite` always runs locally and applies the built-in checks to complete paths.

@@ -113,8 +113,14 @@ class CandidateScore:
     score: float
     confidence: str
     reasons: tuple[str, ...] = field(default_factory=tuple)
-    # Used only while ranking; exact replay already has the chosen order.
+    # Live ranking flag; History retains the fallback reason instead.
     request_conflict: bool = field(default=False, compare=False)
+
+    @property
+    def is_fallback(self) -> bool:
+        """Whether selection exhausted the conflict-free choices for this phase."""
+
+        return any(reason.startswith("fallback:") for reason in self.reasons)
 
 
 @dataclass(frozen=True)

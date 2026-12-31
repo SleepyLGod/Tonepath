@@ -382,6 +382,12 @@ def _evaluate_path(
             checks.extend(benchmark["checks"])
         if not any(check["type"] == "no_duplicate_candidates" for check in checks):
             checks.append(no_duplicate_candidates({"type": "no_duplicate_candidates"}, rows, duplicate_ranks=duplicates))
+        # Selection can flag a phase-specific conflict below an independent audit threshold.
+        conflicts = [rank for rank, item in enumerate(queue, 1) if item.request_conflict or item.is_fallback]
+        if conflicts:
+            checks.append(check_result(
+                "request_conflict", "warn", "Selected despite a conflict with the request or phase.", conflicts,
+            ))
         checks.extend(_queue_checks(rows))
     opening = [check for check in checks if any(rank <= 3 for rank in check["affected_ranks"])]
     return {

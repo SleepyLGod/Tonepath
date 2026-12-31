@@ -48,19 +48,18 @@ def fit_note(candidate: CandidateScore) -> tuple[str, str]:
     ):
         return "!", "vocals may be more prominent than you wanted."
 
-    # History keeps the fallback reason, but not the live request_conflict flag.
-    fallback = any(r.startswith("fallback:") for r in reasons)
     if (
         candidate.request_conflict
         or "low vocalness but overstimulating for this phase" in reasons
-        or (fallback and "phase stimulation penalty adjusted the score" in reasons)
+        or (candidate.is_fallback and "phase stimulation penalty adjusted the score" in reasons)
     ):
         return "!", "this track may be too intense for this stage."
-    if fallback:
+    if candidate.is_fallback:
         return "!", FALLBACK_NOTE
     if (
         "no-vocals requested but vocalness is unknown" in reasons
         or "genre may be vocal-heavy; confidence is low" in reasons
+        or "vocalness feature weakly supports no-vocals constraint" in reasons
         or "vocalness feature is inconclusive for no-vocals constraint" in reasons
     ):
         return "?", "the analysis can't rule out vocals."
@@ -97,7 +96,7 @@ def phase_summary(candidate: CandidateScore) -> str:
 
     mark, note = fit_note(candidate)
     text = f"{candidate.phase.label.capitalize()}: {note}"
-    if mark == "!" and note != FALLBACK_NOTE and any(r.startswith("fallback:") for r in candidate.reasons):
+    if mark == "!" and note != FALLBACK_NOTE and candidate.is_fallback:
         text += f" {FALLBACK_NOTE}"
     return f"{mark} {text}" if mark else text
 

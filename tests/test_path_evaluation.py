@@ -506,6 +506,48 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(report["queue"][-1]["track"]["id"], 18)
         self.assertIn([18], [check["affected_ranks"] for check in report["checks"]])
 
+    def test_late_fallback_warns_even_outside_the_independent_phase_checks(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET energy = .75 WHERE track_id = 18")
+        prompt = "play music for 36 minutes"
+        report = self.report(prompt)
+        self.assertEqual(report["queue"][-1]["phase"], "steady")
+        self.assertEqual(report["first_three"], "PASS")
+        self.assertEqual(report["result"], "WARN")
+        conflict, = [c for c in report["checks"] if c["type"] == "request_conflict"]
+        self.assertEqual(conflict["affected_ranks"], [18])
+        runner = SessionRunner(self.store, prompt)
+        replay = prepare_replay(self.store, runner.session_id)
+        self.assertTrue(runner.queue[-1].request_conflict)
+        self.assertFalse(replay.candidates[-1].request_conflict)
+        with patch("tonepath.path_evaluation.select_path", return_value=list(replay.candidates)):
+            self.assertEqual(self.report(prompt)["checks"], report["checks"])
+
+    def test_selection_conflicts_and_independent_checks_do_not_mask_each_other(self) -> None:
+        prompt = "play music, no vocals"
+        queue = select_path(self.store, plan_session(prompt))
+        queue[0] = replace(queue[0], request_conflict=True)
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = .9 WHERE track_id = ?", (queue[-1].track.id,))
+        with patch("tonepath.path_evaluation.select_path", return_value=queue):
+            report = self.report(prompt)
+        self.assertEqual(report["first_three"], "WARN")
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["queue"][-1]["red_flags"], ["high vocalness in no-vocals candidate"])
+
+    def test_weak_vocal_evidence_is_uncertain_not_a_conflict_on_replay(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET vocalness = .36")
+        prompt = "play music, no vocals"
+        report = self.report(prompt)
+        self.assertEqual(report["result"], "WARN")
+        self.assertNotIn("request_conflict", [c["type"] for c in report["checks"]])
+        runner = SessionRunner(self.store, prompt)
+        replay = prepare_replay(self.store, runner.session_id)
+        resumed = SessionRunner(self.store, prompt, plan=replay.plan, initial_queue=replay.candidates)
+        for session in (runner, resumed):
+            self.assertTrue(session.current_explanation().startswith("? "))
+
     def test_empty_path_does_not_claim_success_or_invent_an_arrival(self) -> None:
         for track in self.store.list_tracks():
             self.store.set_track_reaction(track.id, "disliked")
