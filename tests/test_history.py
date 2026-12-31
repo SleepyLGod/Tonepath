@@ -614,6 +614,12 @@ class RecordingHistoryTest(unittest.TestCase):
         runner = SessionRunner(self.store, "focus", plan=replay.plan, initial_queue=replay.candidates)
         first = runner.current().track
         self.assertTrue(runner.move_next())
+        # A copy of the played recording survives under a different name.
+        copy = self.root / "copy.wav"
+        write_wave(copy, amplitude=9000)
+        copy_id = self.store.upsert_track(read_track(copy))
+        self.store.upsert_features(TrackFeatures(copy_id, energy=.4, bpm=90, loudness=-16))
+        self.store.set_track_reaction(copy_id, "liked")
         write_wave(first.path, amplitude=100)
         self.store.upsert_track(read_track(first.path))
         self.store.upsert_features(TrackFeatures(self.track_id, energy=.4, bpm=90, loudness=-16))
@@ -625,6 +631,19 @@ class RecordingHistoryTest(unittest.TestCase):
         self.assertEqual([item.track.id for item in runner.upcoming()], [self.track_id])
         self.assertEqual(rows[2]["track_id"], self.track_id)
         self.assertNotEqual(rows[2]["audio_hash"], first.audio_hash)
+
+    def test_replay_keeps_saved_copies_but_feedback_respects_a_legacy_index(self) -> None:
+        self.store.set_track_reaction(self.track_id, "liked")
+        self.store.upsert_features(TrackFeatures(self.track_id, energy=.4, bpm=90, loudness=-16))
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET audio_hash = NULL")
+        ids = [self.track_id, self.track_id]
+        replay = prepare_replay(self.store, HistoryDomainTest.save_queue(self.store, ids))
+        self.assertEqual([item.track.id for item in replay.candidates], ids)
+        self.assertTrue(replay.candidates[0].track.audio_hash)
+        runner = SessionRunner(self.store, "focus", plan=replay.plan, initial_queue=replay.candidates)
+        runner.apply_feedback("skip")
+        self.assertIsNone(runner.current())
 
     def test_upgrade_preserves_legacy_queue_without_guessing_original_audio(self) -> None:
         self.store.conn.executescript("""

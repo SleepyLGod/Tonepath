@@ -51,7 +51,7 @@ def scenario_from_prompt(prompt: str, limit: int) -> Scenario:
         "prompt": prompt,
         "limit": limit,
         "expected_intent": {},
-        "checks": [],
+        "checks": [{"type": "no_duplicate_candidates"}],
     }
 
 
@@ -85,6 +85,8 @@ def evaluate_benchmark_scenario(
     scenario: Scenario,
     actual_intent: dict[str, object],
     candidates: list[dict[str, object]],
+    *,
+    duplicate_ranks: list[int] | None = None,
 ) -> dict[str, object]:
     """Return benchmark check results for one scenario and selected candidates."""
 
@@ -95,7 +97,7 @@ def evaluate_benchmark_scenario(
     for check in raw_checks:
         if not isinstance(check, dict):
             raise RuntimeError("Benchmark check entries must be objects.")
-        check_results.append(run_check(check, candidates))
+        check_results.append(run_check(check, candidates, duplicate_ranks=duplicate_ranks))
     return {
         "scenario_id": scenario["id"],
         "lang": scenario["lang"],
@@ -120,7 +122,9 @@ def intent_check_result(scenario: Scenario, actual_intent: dict[str, object]) ->
     return check_result("expected_intent", "pass", "Parsed intent matches scenario.", [])
 
 
-def run_check(check: dict[str, object], candidates: list[dict[str, object]]) -> dict[str, object]:
+def run_check(
+    check: dict[str, object], candidates: list[dict[str, object]], *, duplicate_ranks: list[int] | None = None,
+) -> dict[str, object]:
     """Run one configured benchmark check."""
 
     check_type = str(check["type"])
@@ -131,7 +135,7 @@ def run_check(check: dict[str, object], candidates: list[dict[str, object]]) -> 
     if check_type == "prefer_low_vocalness_top_k":
         return prefer_low_vocalness_top_k(check, candidates)
     if check_type == "no_duplicate_candidates":
-        return no_duplicate_candidates(check, candidates)
+        return no_duplicate_candidates(check, candidates, duplicate_ranks=duplicate_ranks)
     if check_type == "required_confidence_top_k":
         return required_confidence_top_k(check, candidates)
     if check_type == "metadata_hygiene_warning":
@@ -195,8 +199,13 @@ def prefer_low_vocalness_top_k(check: dict[str, object], candidates: list[dict[s
     return violation_result(check, affected, f"Top {k} has only {low_count}/{min_count} low-vocalness candidate(s).")
 
 
-def no_duplicate_candidates(check: dict[str, object], candidates: list[dict[str, object]]) -> dict[str, object]:
-    """Check that candidates do not repeat canonical tracks."""
+def no_duplicate_candidates(
+    check: dict[str, object], candidates: list[dict[str, object]], *, duplicate_ranks: list[int] | None = None,
+) -> dict[str, object]:
+    """Prefer local recording checks; standalone rows only have display keys."""
+
+    if duplicate_ranks is not None:
+        return violation_result(check, duplicate_ranks, "Duplicate recordings found.")
 
     seen: set[tuple[object, ...]] = set()
     affected: list[int] = []

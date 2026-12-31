@@ -23,6 +23,15 @@ from tonepath.display import (
 from tonepath.models import PreferenceSnapshot, Track
 
 
+RecordingKey = str | tuple[str, str, int]
+
+
+def recording_key(track: Track) -> RecordingKey:
+    """Group picks by audio, falling back to display metadata for unverified tracks."""
+
+    return track.audio_hash or canonical_track_key(track)
+
+
 def library_scope(
     store: TonepathStore, *, effective_metadata: bool = False, roots: tuple[Path, ...] | None = None,
 ) -> tuple[list[Track], list[Track]]:

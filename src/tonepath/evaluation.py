@@ -22,10 +22,10 @@ from tonepath.display import (
     display_artist,
     display_label,
     display_title,
-    normalize_key_part,
 )
 from tonepath.embedding import cosine_similarity, read_clap_audio_embedding, read_or_create_clap_text_embedding, read_or_create_clap_text_embeddings
 from tonepath.experience import plan_from_llm_payload
+from tonepath.library import RecordingKey, recording_key
 from tonepath.llm import sanitize_intent
 from tonepath.models import CandidateScore, PreferenceSnapshot, ProfileRule, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.planner import parse_request, plan_session, request_constraints
@@ -291,11 +291,13 @@ def evaluate_suite(store: TonepathStore, limit: int, prompts: tuple[str, ...] | 
         prompt = str(scenario["prompt"])
         plan = plan_session(prompt)
         scenario_limit = min(limit, int(scenario["limit"]))
-        rows = [candidate_to_eval_row(store, candidate) for candidate in eval_candidates(store, plan, scenario_limit)]
+        candidates = eval_candidates(store, plan, scenario_limit)
+        duplicates = duplicate_recording_ranks(candidates)
+        rows = [candidate_to_eval_row(store, candidate) for candidate in candidates]
         annotate_red_flags(rows, no_vocals=plan.request.no_vocals)
         annotate_yellow_flags(rows, no_vocals=plan.request.no_vocals)
         actual_intent = request_intent_payload(plan)
-        benchmark = evaluate_benchmark_scenario(scenario, actual_intent, rows)
+        benchmark = evaluate_benchmark_scenario(scenario, actual_intent, rows, duplicate_ranks=duplicates)
         payload.append(
             {
                 "scenario_id": scenario["id"],
@@ -312,7 +314,7 @@ def evaluate_suite(store: TonepathStore, limit: int, prompts: tuple[str, ...] | 
                 "red_flag_count": sum(len(row["red_flags"]) for row in rows),
                 "yellow_flag_count": sum(len(row["yellow_flags"]) for row in rows),
                 "dirty_metadata_count": candidate_dirty_metadata_count(rows),
-                "duplicate_candidate_count": duplicate_candidate_count(rows),
+                "duplicate_candidate_count": len(duplicates),
                 "candidates": rows,
             }
         )
@@ -781,7 +783,9 @@ def evaluate_bakeoff_engine(
     rows = [candidate_to_eval_row(store, candidate) for candidate in candidates]
     annotate_red_flags(rows, no_vocals=plan.request.no_vocals)
     annotate_yellow_flags(rows, no_vocals=plan.request.no_vocals)
-    benchmark = evaluate_benchmark_scenario(scenario, request_intent_payload(plan), rows)
+    benchmark = evaluate_benchmark_scenario(
+        scenario, request_intent_payload(plan), rows, duplicate_ranks=duplicate_recording_ranks(candidates),
+    )
     checks = list(benchmark["checks"])
     if guidance:
         checks.append({"type": "eligible_tracks", "status": "fail", "message": guidance, "affected_ranks": []})
@@ -804,11 +808,11 @@ def evaluate_bakeoff_engine(
 
 
 def _unique_phase_picks(
-    ranked: list[CandidateScore], used_keys: set[tuple[str, str, int]], limit: int,
+    ranked: list[CandidateScore], used_keys: set[RecordingKey], limit: int,
 ) -> list[CandidateScore]:
     picks: list[CandidateScore] = []
     for candidate in ranked:
-        key = canonical_track_key(candidate.track)
+        key = recording_key(candidate.track)
         if key in used_keys:
             continue
         used_keys.add(key)
@@ -828,13 +832,13 @@ def clap_candidates(
     if not pool.audio:
         return []
     selected: list[CandidateScore] = []
-    used_keys: set[tuple[str, str, int]] = set()
+    used_keys: set[RecordingKey] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
         text_embedding = pool.text_vector(probe)
         scored: list[CandidateScore] = []
         for track in pool.tracks:
-            if track.id is None or canonical_track_key(track) in used_keys:
+            if track.id is None or recording_key(track) in used_keys:
                 continue
             audio_embedding = pool.audio.get(track.id)
             if audio_embedding is None:
@@ -864,13 +868,13 @@ def hybrid_candidates(
     pool_size = max(per_phase * 4, 12)
     pool = pool or _BakeoffPool.load(store)
     selected: list[CandidateScore] = []
-    used_keys: set[tuple[str, str, int]] = set()
+    used_keys: set[RecordingKey] = set()
     for phase in plan.phases:
         probe = clap_probe_for_phase(plan, phase.label)
         text_embedding = pool.text_vector(probe) if pool.audio else []
         selector_pool: list[CandidateScore] = []
         for track in pool.tracks:
-            if track.id is None or canonical_track_key(track) in used_keys:
+            if track.id is None or recording_key(track) in used_keys:
                 continue
             selector_pool.append(score_track(
                 store, track, phase, preferences=pool.preferences, request=plan.request,
@@ -1317,35 +1321,17 @@ def candidate_dirty_metadata_count(rows: list[dict[str, object]]) -> int:
     return count
 
 
-def duplicate_candidate_count(rows: list[dict[str, object]]) -> int:
-    """Return duplicate displayed candidates beyond the first occurrence."""
+def duplicate_recording_ranks(candidates: list[CandidateScore]) -> list[int]:
+    """Check actual picks before turning them into fingerprint-free report rows."""
 
-    keys: list[tuple[str, str, int]] = []
-    for row in rows:
-        track = row.get("track")
-        if not isinstance(track, dict):
-            continue
-        raw_key = track.get("canonical_key")
-        if isinstance(raw_key, list) and len(raw_key) == 3:
-            keys.append((str(raw_key[0]), str(raw_key[1]), int(raw_key[2])))
-            continue
-        keys.append(
-            (
-                normalize_key_part(str(track.get("display_title") or track.get("title") or "")),
-                normalize_key_part(str(track.get("display_artist") or track.get("artist") or "")),
-                -1,
-            )
-        )
-    return duplicate_track_count_from_keys(keys)
-
-
-def duplicate_track_count_from_keys(keys: list[tuple[str, str, int]]) -> int:
-    """Return duplicate count from canonical keys."""
-
-    counts: dict[tuple[str, str, int], int] = {}
-    for key in keys:
-        counts[key] = counts.get(key, 0) + 1
-    return sum(count - 1 for count in counts.values() if count > 1)
+    seen: set[RecordingKey] = set()
+    duplicates = []
+    for rank, candidate in enumerate(candidates, 1):
+        key = recording_key(candidate.track)
+        if key in seen:
+            duplicates.append(rank)
+        seen.add(key)
+    return duplicates
 
 
 def annotate_red_flags(rows: list[dict[str, object]], no_vocals: bool) -> None:

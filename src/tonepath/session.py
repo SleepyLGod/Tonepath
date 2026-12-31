@@ -193,6 +193,8 @@ class SessionRunner:
 
         self.discard_erased_preferences()
         keep = self.queue[: self.current_index + 1]
+        # Keep audio identity across replacements and matching IDs for legacy indexes.
+        played_audio = {item.track.audio_hash for item in keep if item.track.audio_hash}
         used_ids = {
             item.track.id for item in keep
             if item.track.id is not None and self.store.matching_track(item.track)
@@ -217,6 +219,7 @@ class SessionRunner:
             remaining_slots=slots,
             elapsed_sec=sum(item.track.duration or 0 for item in keep),
             excluded_track_ids=used_ids,
+            played_audio=played_audio,
             preferences=self.preferences,
             require_tags=self.require_tags,
         )

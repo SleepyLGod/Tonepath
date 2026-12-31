@@ -73,7 +73,9 @@ uv run tonepath library set-meta 42 --title "A Better Title" --artist "A Better 
 uv run tonepath library clear-meta 42
 ```
 
-Overrides are stored in Tonepath's SQLite `track_enrichment` table as local metadata evidence. They affect display, duplicate detection, `status`, `listen`, TUI, and evaluation output, but they do not modify scanned raw tags, model caches, or the music files themselves.
+Overrides are stored in Tonepath's SQLite `track_enrichment` table as local metadata evidence. They affect display and the possible duplicates shown by library diagnostics, but do not modify scanned tags, model caches, or music files.
+
+New paths and evaluations count matching audio fingerprints once, even if the files have different names or tags. Different fingerprints stay separate, so two performances of the same piece can both play. This is an exact match, not a similarity test: a re-encode may count separately. Entries without fingerprints fall back to title, artist and duration grouping. Run `uv run tonepath scan` to refresh an older index. Exact History replay keeps the saved order.
 
 `tonepath listen "..."` checks readiness and previews or plays a local listening path. It uses local planning by default. Smart mode can use AI Assist to interpret your Request when configured. Like and Dislike are saved directly; suggested preferences only take effect after you apply them.
 
@@ -460,7 +462,7 @@ This read-only check builds new paths locally. It doesn't read listening history
 - **Overlap** averages the fraction of shared songs over all distinct songs in each pair of queues, ignoring order. **Across goals** only compares different destinations, so two translations of the same goal won't count against each other there. Empty paths are skipped; no pairs means `n/a`.
 - **Pool** counts distinct songs without known conflicts for the actual opening phase. **Close** excludes the opener and counts others within one point of the best conflict-free score. **New** counts those not already in the queue. This is a score comparison, not a guarantee that a swap would fit the timing or sound right.
 
-Song identity uses the player's title, artist and duration grouping. Each supplied request counts once per occurrence. Use `--json` for the ordered track IDs, opening phase and alternative counts under each preference setting.
+Repetition uses the same recording matches as new paths. Each supplied request counts once per occurrence. Use `--json` for the ordered track IDs, opening phase and alternative counts under each preference setting.
 
 `eval suite` runs a small built-in set of product prompts on fixed-size candidate samples and flags likely quality problems such as high vocalness in no-vocals results, high stimulation in focus/decompress phases, or low-evidence top candidates. It is read-only: it does not create sessions, playback rows, feedback, or profile rules.
 

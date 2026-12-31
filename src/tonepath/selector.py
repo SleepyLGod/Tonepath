@@ -9,8 +9,7 @@ from math import isfinite
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
 from tonepath.db import TonepathStore
-from tonepath.display import canonical_track_key
-from tonepath.library import library_scope, without_disliked_tracks
+from tonepath.library import RecordingKey, library_scope, recording_key, without_disliked_tracks
 from tonepath.models import (
     AUDIO_SEPARATOR_FEATURE_SOURCE, DEMUCS_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE,
     CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
@@ -62,20 +61,23 @@ SLEEP_CALM_RISK_LABELS = {
 
 def recommendation_tracks(
     store: TonepathStore, preferences: PreferenceSnapshot, *, excluded_track_ids: set[int] | None = None,
+    played_audio: set[str] | None = None,
     diagnostic: bool = False, require_tags: bool | None = None,
 ) -> list[Track]:
     """Filter by analysis without losing Dislikes attached to unprepared copies."""
 
     tracks, _ = library_scope(store, effective_metadata=True)
     used_ids = excluded_track_ids or set()
-    used_keys = {canonical_track_key(track) for track in tracks if track.id in used_ids}
+    used_keys: set[RecordingKey] = set(played_audio or ())
+    if used_ids:
+        used_keys.update(recording_key(track) for track in tracks if track.id in used_ids)
     tracks = [track for track in tracks if file_available(track.path)]
     ready = prepared_ids(store, tracks, require_tags)
     # Only diagnostic samples may explain a completely unprepared library.
     return [
         track for track in without_disliked_tracks(tracks, preferences)
         if (track.id in ready or (diagnostic and not ready))
-        and track.id not in used_ids and canonical_track_key(track) not in used_keys
+        and recording_key(track) not in used_keys
     ]
 
 
@@ -86,6 +88,7 @@ def select_path(
     excluded_track_ids: set[int] | None = None,
     profile_enabled: bool = True,
     *,
+    played_audio: set[str] | None = None,
     preferences: PreferenceSnapshot | None = None,
     require_tags: bool | None = None,
     diagnostic: bool = False,
@@ -99,7 +102,8 @@ def select_path(
 
     preferences = preferences or store.preference_snapshot()
     tracks = recommendation_tracks(
-        store, preferences, excluded_track_ids=excluded_track_ids, require_tags=require_tags, diagnostic=diagnostic,
+        store, preferences, excluded_track_ids=excluded_track_ids, played_audio=played_audio,
+        require_tags=require_tags, diagnostic=diagnostic,
     )
     return select_from_tracks(
         store, plan, tracks, preferences, limit_per_phase=limit_per_phase, profile_enabled=profile_enabled,
@@ -150,7 +154,7 @@ def select_from_tracks(
             tracks = measured
         else:
             timed = False
-    remaining = {canonical_track_key(track) for track in tracks}
+    remaining = {recording_key(track) for track in tracks}
     evidence: dict[int | None, _TrackEvidence] = {}
     rules = preferences.rules if profile_enabled else ()
     transition: list[CandidateScore] = []
@@ -178,13 +182,13 @@ def select_from_tracks(
                 liked=preferences.reaction_for(item.track) == "liked", rules=rules,
             )
             for item in evidence.values()
-            if canonical_track_key(item.track) in remaining
+            if recording_key(item.track) in remaining
         ]
         # Preferences and timing break ties within a fit tier, never across tiers.
         candidates.sort(key=fit_order)
-        ranked: dict[tuple[str, str, int], CandidateScore] = {}
+        ranked: dict[RecordingKey, CandidateScore] = {}
         for candidate in candidates:
-            ranked.setdefault(canonical_track_key(candidate.track), candidate)
+            ranked.setdefault(recording_key(candidate.track), candidate)
         landing = timed and last and plan.request.time_mode == "arrival"
         if not timed:
             if limit_per_phase is not None:
@@ -222,7 +226,7 @@ def select_from_tracks(
                     *candidate.reasons, "fallback: no remaining track without a known conflict for this phase",
                 ))
             selected.append(candidate)
-            remaining.remove(canonical_track_key(candidate.track))
+            remaining.remove(recording_key(candidate.track))
             elapsed_sec += candidate.track.duration or 0
         if last and transition:
             bridged = _bridge_transition(selected, start, transition, time_left)
@@ -235,7 +239,7 @@ def select_from_tracks(
     if recovery:
         # Pick the landing song first so optional music can never displace it.
         reserve, boundary, shortfall = recovery
-        available = [c for c in reserve if canonical_track_key(c.track) in remaining]
+        available = [c for c in reserve if recording_key(c.track) in remaining]
         selected[boundary:boundary] = _recover_time(
             store, evidence, available, shortfall, selected[boundary - 1], energy_feedback,
         )

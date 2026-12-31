@@ -15,10 +15,12 @@ from tonepath.benchmark import (
     no_duplicate_candidates,
 )
 from tonepath.db import TonepathStore
-from tonepath.display import canonical_track_key, display_label, format_length, measure_path, queue_seconds
+from tonepath.display import display_label, format_length, measure_path, queue_seconds
 from tonepath.evaluation import (
-    annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, profile_reasons, request_intent_payload,
+    annotate_red_flags, annotate_yellow_flags, candidate_to_eval_row, duplicate_recording_ranks, profile_reasons,
+    request_intent_payload,
 )
+from tonepath.library import RecordingKey, recording_key
 from tonepath.models import CandidateScore, PreferenceSnapshot, SessionPlan, Track
 from tonepath.planner import plan_session
 from tonepath.selector import TIMING_SCORE_WINDOW, empty_path_guidance, recommendation_tracks, score_track, select_path
@@ -214,7 +216,7 @@ def compare_requests(
 
 def _opening_choices(
     store: TonepathStore, preferences: PreferenceSnapshot, plan: SessionPlan, first: CandidateScore,
-    picked: set[tuple[str, str, int]],
+    picked: set[RecordingKey],
 ) -> dict[str, Any]:
     """Count nearby scores for the actual opening phase, not guaranteed time-compatible swaps."""
 
@@ -222,12 +224,12 @@ def _opening_choices(
     for track in _eligible_tracks(store, preferences, plan):
         item = score_track(store, track, first.phase, preferences=preferences, request=plan.request)
         if not item.request_conflict:
-            key = canonical_track_key(track)
+            key = recording_key(track)
             if key not in scores or item.score > scores[key]:
                 scores[key] = item.score
     cutoff = max(scores.values(), default=0) - TIMING_SCORE_WINDOW
     close = {key for key, score in scores.items() if score >= cutoff}
-    close.discard(canonical_track_key(first.track))
+    close.discard(recording_key(first.track))
     return {
         "phase": first.phase.label, "opener": display_label(first.track), "conflict": first.request_conflict,
         "conflict_free": len(scores), "close_alternatives": len(close), "outside_queue": len(close - picked),
@@ -250,8 +252,8 @@ def _repetition_group(
         paths.append(row)
         if not queue:
             continue
-        opener = canonical_track_key(queue[0].track)
-        keys = {canonical_track_key(item.track) for item in queue}
+        opener = recording_key(queue[0].track)
+        keys = {recording_key(item.track) for item in queue}
         row.update(_opening_choices(store, preferences, plan, queue[0], keys))
         songs.update(keys)
         openings[opener].append(len(paths) - 1)
@@ -374,11 +376,12 @@ def _evaluate_path(
     if not rows:
         checks.append(check_result("empty_path", "fail", empty_path_guidance(store), []))
     else:
+        duplicates = duplicate_recording_ranks(queue)
         if scenario is not None:
-            benchmark = evaluate_benchmark_scenario(scenario, intent, rows)
+            benchmark = evaluate_benchmark_scenario(scenario, intent, rows, duplicate_ranks=duplicates)
             checks.extend(benchmark["checks"])
         if not any(check["type"] == "no_duplicate_candidates" for check in checks):
-            checks.append(no_duplicate_candidates({"type": "no_duplicate_candidates"}, rows))
+            checks.append(no_duplicate_candidates({"type": "no_duplicate_candidates"}, rows, duplicate_ranks=duplicates))
         checks.extend(_queue_checks(rows))
     opening = [check for check in checks if any(rank <= 3 for rank in check["affected_ranks"])]
     return {

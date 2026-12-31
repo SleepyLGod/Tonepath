@@ -10,17 +10,19 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
+from tests.test_analysis import write_wave
 from tests.test_reactions import add_track
 from tonepath import config
 from tonepath.affect import affect_enrichment_records
 from tonepath.benchmark import load_benchmark_scenarios
 from tonepath.cli import app
 from tonepath.db import TonepathStore
-from tonepath.evaluation import clap_candidates, hybrid_candidates
+from tonepath.evaluation import clap_candidates, evaluate_suite, hybrid_candidates
 from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
 from tonepath.models import ProfileRule, TrackFeatures
 from tonepath.planner import plan_session
+from tonepath.scanner import read_track
 from tonepath.sections import section_record
 from tonepath.selector import score_track, select_path
 from tonepath.session import SessionRunner
@@ -304,6 +306,60 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertEqual(group["paths"][0]["queue"],
                          [r["track"]["id"] for r in self.report("calm")["queue"]])
 
+    def test_recording_copies_compete_once_and_cannot_return_after_feedback(self) -> None:
+        ids = []
+        for name in ("copy.wav", "original.wav"):
+            path = config.app_home().parent / name
+            write_wave(path, amplitude=500)
+            track_id = self.store.upsert_track(read_track(path))
+            self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16, vocalness=.1))
+            ids.append(track_id)
+        copy, original = ids
+        self.store.set_track_reaction(original, "liked")
+        runner = SessionRunner(self.store, "focus", limit_per_phase=1)
+        self.assertEqual(runner.queue[0].track.id, original)
+        self.assertNotIn(copy, [item.track.id for item in runner.queue])
+        runner.apply_feedback("skip")
+        self.assertNotIn(copy, [item.track.id for item in runner.queue])
+        group = self.repetition("focus", "focus for 36 minutes")["personalized"]
+        self.assertEqual(group["paths"][0]["conflict_free"], 19)
+
+    def test_each_engine_keeps_different_performances_with_matching_labels(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET audio_hash = 'first-take' WHERE id IN (1, 3)")
+            self.store.conn.execute("UPDATE tracks SET audio_hash = 'second-take', title = 'song-00.mp3' WHERE id = 2")
+        plan = plan_session("focus")
+        with patch("tonepath.evaluation.read_or_create_clap_text_embedding", return_value=[1.0]), patch(
+            "tonepath.evaluation.read_clap_audio_embedding", return_value=[1.0]
+        ):
+            for engine in (select_path, clap_candidates, hybrid_candidates):
+                with self.subTest(engine=engine.__name__):
+                    ids = [item.track.id for item in engine(self.store, plan, 18)]
+                    self.assertIn(2, ids)
+                    self.assertEqual(len({1, 3}.intersection(ids)), 1)
+                    self.assertEqual(len(ids), 17)
+
+    def test_duplicate_checks_use_recordings_even_if_selector_returns_bad_queue(self) -> None:
+        prompt = "我现在很累，想用二十分钟提神"
+        queue = select_path(self.store, plan_session(prompt))
+        first = queue[0].track
+        queue[0] = replace(queue[0], track=replace(first, audio_hash="private-fingerprint"))
+        queue[1] = replace(queue[1], track=replace(
+            queue[1].track, title=first.title, artist=first.artist, audio_hash="other-take",
+        ))
+        queue[3] = replace(queue[3], track=replace(queue[3].track, audio_hash="private-fingerprint"))
+        with patch("tonepath.path_evaluation.select_path", return_value=queue):
+            report = self.report(prompt)
+        with patch("tonepath.evaluation.eval_candidates", return_value=queue):
+            suite = next(row for row in evaluate_suite(self.store, 8) if row["prompt"] == prompt)
+            custom = evaluate_suite(self.store, 8, (prompt,))[0]
+        self.assertEqual(suite["duplicate_candidate_count"], 1)
+        self.assertEqual(custom["result"], "FAIL")
+        for result in (report, suite, custom):
+            check = next(c for c in result["checks"] if c["type"] == "no_duplicate_candidates")
+            self.assertEqual((check["status"], check["affected_ranks"]), ("fail", [4]))
+            self.assertNotIn("private-fingerprint", json.dumps(result))
+
     def test_repetition_counts_songs_not_files_and_excludes_conflicts(self) -> None:
         with self.store.conn:
             self.store.conn.execute("UPDATE tracks SET title = 'song-01.mp3' WHERE id = 1")
@@ -321,7 +377,7 @@ class PathEvaluationTest(unittest.TestCase):
 
     def test_repetition_groups_two_copies_of_one_opener_across_paths(self) -> None:
         with self.store.conn:
-            self.store.conn.execute("UPDATE tracks SET title = 'song-01.mp3' WHERE id = 1")
+            self.store.conn.execute("UPDATE tracks SET audio_hash = 'same-recording' WHERE id IN (1, 2)")
             # Conflicts with no-vocals, but below the general vocal-heavy threshold.
             self.store.conn.execute("UPDATE track_features SET vocalness = .7 WHERE track_id = 1")
         self.store.set_track_reaction(1, "liked")
