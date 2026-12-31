@@ -417,6 +417,52 @@ class CliListenSetupTest(unittest.TestCase):
                 self.assertIsNone(store.current_session_id())
                 store.close()
 
+    def test_setup_and_listen_agree_on_override_without_saving_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "TONEPATH_HOME": str(Path(tmp) / "home"), "TONEPATH_LLM_PROVIDER": "qwen",
+            "QWEN_API_KEY": "private-value",
+        }, clear=True), patch("tonepath.experience.parse_prompt_with_llm", return_value={}) as parse:
+            cli = CliRunner()
+            setup = cli.invoke(app, ["setup"], input=f"{tmp}\nsmart\ny\ny\nn\n")
+            self.assertEqual(setup.exit_code, 0, setup.output)
+            self.assertIn("Qwen ready", setup.output)
+            self.assertIn("environment override", setup.output)
+            self.assertNotIn("private-value", setup.output)
+            self.assertEqual(config.load_config().llm.provider, "deepseek")
+            preset = cli.invoke(app, ["setup", "--preset", "smart", "--send-to-llm"])
+            self.assertEqual(preset.exit_code, 0, preset.output)
+            self.assertIn("Qwen ready (environment override; setup: deepseek)", preset.output)
+            self.assertEqual(config.load_config().llm.provider, "deepseek")
+            parse.assert_not_called()
+            self.add_ready_track(tmp)
+            listen = cli.invoke(app, ["listen", "focus", "--dry-run"])
+            self.assertEqual(listen.exit_code, 0, listen.output)
+            self.assertIn("Request: qwen", listen.output)
+            parse.assert_called_once_with("focus", provider="qwen")
+
+    def test_listen_local_parser_when_memory_only_or_provider_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "TONEPATH_HOME": str(Path(tmp) / "home"), "DEEPSEEK_API_KEY": "private-value",
+        }, clear=True), patch("tonepath.experience.parse_prompt_with_llm") as parse:
+            self.add_ready_track(tmp)
+            for mode, consent, override, memory in (
+                ("private", False, "", "local"),
+                ("smart", False, "", "local"),
+                ("custom", True, "", "on request"),
+                ("smart", True, "qwen", "local"),
+                ("smart", True, "invalid-secret", "local"),
+            ):
+                with self.subTest(mode=mode, override=override):
+                    os.environ["TONEPATH_LLM_PROVIDER"] = override
+                    config.write_config(config.preset_config(mode, send_to_llm=consent))
+                    result = CliRunner().invoke(app, ["listen", "focus", "--dry-run"])
+                    self.assertEqual(result.exit_code, 0, result.output)
+                    self.assertIn("Request: local", result.output)
+                    self.assertIn(f"Memory: {memory}", result.output)
+                    self.assertNotIn("private-value", result.output)
+                    self.assertNotIn("invalid-secret", result.output)
+                    parse.assert_not_called()
+
     def test_listen_smart_falls_back_when_llm_key_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

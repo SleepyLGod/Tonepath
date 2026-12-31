@@ -29,7 +29,7 @@ On first use, `tonepath setup` asks only three things:
 2. **Experience**: choose `Private` or `Smart`; `Custom` exposes advanced choices.
 3. **Review & Start**: read what stays local, confirm the config, then separately choose whether to prepare the library and whether to set up optional local models.
 
-`Private` keeps Request and Memory text local. `Smart` still analyzes audio locally and asks separately whether optional AI Assist may receive Request or Memory text. Choosing Smart alone does not grant that consent. Setup detects whether the selected provider key exists, but it never asks for, prints, or stores the key.
+`Private` keeps listening Requests and Memory local by default. `Smart` asks separately for permission to parse new Requests with AI. Choosing Smart alone does not grant consent. `Custom` keeps Requests local even if you enable AI for manual Memory tasks. Setup checks for a key without asking for, printing or storing it.
 
 Run `tonepath setup` again to see the current Music Library, Experience & AI, Local Models, Local Data, and Prepare Library settings. Choose only the section you want to change. Adding a music directory preserves the existing list; removing one is explicit.
 
@@ -41,7 +41,7 @@ uv run tonepath setup --preset smart --music-dir ~/Music --send-to-llm --llm-pro
 uv run tonepath setup --preset custom --llm-provider qwen --dry-run
 ```
 
-`--preset smart` does not send text unless `--send-to-llm` is also present. Provider selection is non-secret configuration; keys remain in environment variables or the local `.env`. `TONEPATH_LLM_PROVIDER` can still override the saved provider for one process.
+`--preset smart` does not send text unless `--send-to-llm` is also present. Keys remain in environment variables or the local `.env`. An explicit CLI `--provider` takes precedence where supported. Otherwise `TONEPATH_LLM_PROVIDER` overrides the saved provider for this process. Setup shows the effective choice without saving the override. An invalid override or missing key keeps new Requests local; Tonepath does not silently try a different provider.
 
 `tonepath prepare` scans configured music directories, prunes missing tracks, analyzes missing or changed features, and follows the configured model policy. The default `balanced` policy uses the workspace-local Essentia-TF runtime for vocalness/tagging when that runtime is ready. If the tagging runtime is missing, `prepare` prints the setup command and still leaves the local library usable.
 
@@ -183,7 +183,7 @@ Use `>` when you simply want to hear the next candidate. Use `s` when the track 
 
 Press `h` outside Request or Memory input to open **Disliked Tracks**. Browsing does not interrupt the current song. `Space` explicitly previews the selected track, `x` stops the preview, and `Enter` restores the track to Neutral. Returning with `Esc` keeps the original path loaded; press `Space` in the player to start its current track again.
 
-`AI Assist Off` means Tonepath is using only local deterministic intent parsing for new prompts. `AI Assist Ready: deepseek` or `AI Assist Ready: qwen` means Smart mode can call the configured LLM for intent parsing on new prompts. AI Assist does not judge BPM, vocalness, tags, artist metadata, or other audio facts; those remain local evidence.
+Press `i` to see where new Requests go and whether Memory can use AI. `AI Assist Ready` means Smart has consent and a provider key, not that a network call succeeded. `Memory AI` means Requests stay local. Saving a note with `Ctrl+S` is always local; only an explicit summary or suggestion action can send Memory text. CLI Memory and profile commands can still use `--llm --confirm` for one task without changing the saved policy. Audio analysis stays local.
 
 Preview the selected path and `mpv` command without playing audio:
 

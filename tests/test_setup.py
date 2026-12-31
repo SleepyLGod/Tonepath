@@ -137,12 +137,25 @@ class SetupDomainTest(unittest.TestCase):
             provider="deepseek",
         )
 
-        review = setup_review(draft, model_ready=False, provider_key_ready=False)
+        with patch.dict(os.environ, {}, clear=True):
+            review = setup_review(draft.to_config(config.default_config()), model_ready=False)
 
         self.assertIn("Music stays local", review)
         self.assertIn("DeepSeek key missing", review)
         self.assertIn("Local models: available to set up", review)
         self.assertNotIn("API_KEY", review)
+
+    def test_review_never_falls_through_an_invalid_override_to_a_saved_key(self) -> None:
+        with patch.dict(os.environ, {
+            "TONEPATH_LLM_PROVIDER": "bad-secret", "DEEPSEEK_API_KEY": "secret",
+        }, clear=True):
+            draft = SetupDraft.from_config(config.default_config()).with_experience(
+                "smart", send_to_llm=True, provider="deepseek",
+            )
+            review = setup_review(draft.to_config(config.default_config()), model_ready=False)
+            self.assertIn("invalid TONEPATH_LLM_PROVIDER", review)
+            self.assertIn("Request: local", review)
+            self.assertNotIn("secret", review)
 
 
 if __name__ == "__main__":

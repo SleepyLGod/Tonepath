@@ -16,7 +16,7 @@ from urllib.parse import quote
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.display import METADATA_ARTIST_FIELD, METADATA_OVERRIDE_SOURCE, METADATA_TITLE_FIELD, clean_metadata_text
-from tonepath.llm import provider_config
+from tonepath.llm import ai_assist
 from tonepath.memory import (
     LAST_CONSOLIDATED_SEQUENCE_KEY,
     PRIVATE_DIR_MODE,
@@ -266,13 +266,7 @@ def build_privacy_inventory(store: TonepathStore | None = None) -> PrivacyInvent
         )
 
     settings = config.load_config()
-    try:
-        provider = provider_config()
-        provider_name = provider.provider
-        key_present = provider.configured
-    except ValueError:
-        provider_name = "unsupported"
-        key_present = False
+    ai = ai_assist(settings)
     warnings = [*scan_warnings]
     if database_warning:
         warnings.append(database_warning)
@@ -285,10 +279,12 @@ def build_privacy_inventory(store: TonepathStore | None = None) -> PrivacyInvent
         shared_database_size_bytes=_regular_file_size(database),
         categories=tuple(categories),
         external_processing={
-            "allowed": settings.privacy.send_to_llm,
+            "allowed": ai.allowed,
             "network_mode": settings.network_mode,
-            "provider": provider_name,
-            "key_present": key_present,
+            "provider": ai.provider or "unsupported",
+            "key_present": ai.key_present,
+            "request_ai": ai.request_ready,
+            "memory_ai_on_request": ai.memory_ready,
             "transmission_history": "not recorded",
         },
         protected=(
@@ -328,6 +324,14 @@ def render_privacy_inventory(inventory: PrivacyInventory) -> str:
     return "\n".join(lines)
 
 
+def ai_usage_text(external: dict[str, object]) -> str:
+    """Show the default actions separately from permission and key availability."""
+
+    request = "AI" if external["request_ai"] else "local"
+    memory = "on request" if external["memory_ai_on_request"] else "local"
+    return f"Request: {request} · Memory: {memory}"
+
+
 def privacy_status_from_inventory(inventory: PrivacyInventory) -> str:
     """Render the compact status section from an existing inventory."""
 
@@ -341,6 +345,7 @@ def privacy_status_from_inventory(inventory: PrivacyInventory) -> str:
             f"{'allowed' if external['allowed'] else 'off'} · provider {external['provider']} · "
             f"key {'present' if external['key_present'] else 'missing'}"
         ),
+        ai_usage_text(external),
         "Transmission history: not recorded",
         "Local data:",
     ]
@@ -393,13 +398,7 @@ def export_personal_data(output: Path, store: TonepathStore | None = None) -> Pa
         history["warnings"] = [database_warning]
 
     settings = config.load_config()
-    try:
-        provider = provider_config()
-        provider_name = provider.provider
-        key_present = provider.configured
-    except ValueError:
-        provider_name = "unsupported"
-        key_present = False
+    ai = ai_assist(settings)
     settings_payload = {
         "experience_mode": settings.experience.mode,
         "network_mode": settings.network_mode,
@@ -416,8 +415,8 @@ def export_personal_data(output: Path, store: TonepathStore | None = None) -> Pa
         },
         "ui": {"theme": settings.ui.theme},
         "external_processing": {
-            "provider": provider_name,
-            "key_present": key_present,
+            "provider": ai.provider or "unsupported",
+            "key_present": ai.key_present,
             "transmission_history": "not recorded",
         },
     }

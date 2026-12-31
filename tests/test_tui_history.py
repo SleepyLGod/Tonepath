@@ -400,7 +400,8 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
                 release.wait(5)
                 return plan_session(prompt), "Parsed"
 
-            with patch.object(app, "llm_ready", return_value=True), patch(
+            config.write_config(config.preset_config("smart", send_to_llm=True))
+            with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch(
                 "tonepath.tui.smart_plan_session", side_effect=slow_plan
             ):
                 async with app.run_test() as pilot:
@@ -435,7 +436,8 @@ class HistoryScreenTest(unittest.IsolatedAsyncioTestCase):
 
                 async with app.run_test() as pilot:
                     original = app.runner
-                    with patch.object(app, "llm_ready", return_value=True), patch(
+                    config.write_config(config.preset_config("smart", send_to_llm=True))
+                    with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch(
                         "tonepath.tui.smart_plan_session", side_effect=slow_plan
                     ):
                         try:

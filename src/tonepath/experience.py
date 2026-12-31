@@ -7,7 +7,7 @@ from collections.abc import Set
 from dataclasses import replace
 
 from tonepath import config
-from tonepath.llm import parse_prompt_with_llm, provider_config
+from tonepath.llm import PROVIDER_ENV_KEYS, ai_assist, parse_prompt_with_llm
 from tonepath.models import SessionPlan
 from tonepath.planner import SOURCE_STATE_KEYWORDS, TARGET_STATE_KEYWORDS, build_phases, parse_request, plan_session
 
@@ -24,34 +24,26 @@ def listen_intelligence_summary(settings: config.TonepathConfig, runtime_ready: 
     """Return a compact product-mode summary for listen output."""
 
     model = "model ready" if runtime_ready else "model optional"
-    try:
-        provider = provider_config()
-        llm = f"LLM {provider.provider} configured" if settings.privacy.send_to_llm and provider.configured else "LLM deterministic fallback"
-    except ValueError:
-        llm = "LLM deterministic fallback"
     codex = "Codex available" if shutil.which("codex") else "Codex optional"
-    if settings.experience.mode == "private":
-        return f"Intelligence: {model} · local deterministic · {codex}"
-    return f"Intelligence: {model} · {llm} · {codex}"
+    return f"Intelligence: {model} · {ai_assist(settings).usage()} · {codex}"
 
 
 def smart_plan_session(prompt: str, settings: config.TonepathConfig) -> tuple[SessionPlan, str | None]:
     """Return an LLM-assisted plan when Smart mode is enabled and configured."""
 
-    if settings.experience.mode != "smart" or not settings.privacy.send_to_llm:
+    ai = ai_assist(settings)
+    if not ai.request_allowed:
         return plan_session(prompt), None
-    try:
-        provider = provider_config()
-    except ValueError:
+    if ai.provider is None:
         return plan_session(prompt), "LLM intent: provider config invalid; using deterministic parser."
-    if not provider.configured:
-        return plan_session(prompt), f"LLM intent: {provider.api_key_env} missing; using deterministic parser."
+    if not ai.key_present:
+        return plan_session(prompt), f"LLM intent: {PROVIDER_ENV_KEYS[ai.provider]} missing; using deterministic parser."
     try:
-        parsed = parse_prompt_with_llm(prompt, provider=provider.provider)
+        parsed = parse_prompt_with_llm(prompt, provider=ai.provider)
     except RuntimeError as exc:
         exc_text = str(exc).strip() or "request failed"
         return plan_session(prompt), f"LLM intent: {exc_text}. Using deterministic parser."
-    return plan_from_llm_payload(prompt, parsed), f"LLM intent: parsed with {provider.provider}."
+    return plan_from_llm_payload(prompt, parsed), f"LLM intent: parsed with {ai.provider}."
 
 
 def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPlan:

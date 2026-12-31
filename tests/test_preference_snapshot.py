@@ -233,7 +233,7 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
             return plan_session(prompt), None
 
         app = TonepathApp()
-        with patch.object(app, "llm_ready", return_value=True), patch("tonepath.tui.smart_plan_session", plan):
+        with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch("tonepath.tui.smart_plan_session", plan):
             async with app.run_test(size=(130, 45)) as pilot:
                 try:
                     await pilot.press(*"focus", "enter")

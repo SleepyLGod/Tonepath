@@ -17,7 +17,7 @@ from tonepath.display import display_artist, fallback_track_label
 from tonepath.experience import smart_plan_session
 from tonepath.explanation import PREFERENCES_HEADING, explain_candidate, fit_note, phase_summary, preference_notes
 from tonepath.evaluation import evaluate_rerank
-from tonepath.llm import provider_config
+from tonepath.llm import PROVIDER_ENV_KEYS, AiAssist, ai_assist
 from tonepath.memory import (
     DEFAULT_MEMORY_PROFILE,
     LAST_CONSOLIDATED_SEQUENCE_RE,
@@ -1251,7 +1251,8 @@ class TonepathApp(App[None]):
         learning = kind == "consolidate"
         panel = "memory" if learning else "memory_suggestions"
         prefix = "Note saved locally. " if saved else ""
-        if not self.llm_ready(config.load_config()):
+        ai = ai_assist(config.load_config())
+        if not ai.memory_ready or ai.provider is None:
             self.report_memory(panel, prefix + "AI Assist is not ready. Esc, then i for setup.")
             return
         if self.store is None:
@@ -1262,7 +1263,7 @@ class TonepathApp(App[None]):
         action = "Updating profile" if learning else "Generating suggestions"
         self.report_memory(panel, f"{prefix}{action} with AI in the background…")
         self.run_worker(
-            self.consolidate_memory_job if learning else self.memory_suggestions_job,
+            partial(self.consolidate_memory_job if learning else self.memory_suggestions_job, ai.provider),
             name=f"memory-{kind}",
             group="memory",
             description=self.memory_status_message,
@@ -1276,13 +1277,13 @@ class TonepathApp(App[None]):
 
         self.report_memory(panel, "Memory task already running. No new task started.")
 
-    def consolidate_memory_job(self) -> str:
+    def consolidate_memory_job(self, provider: str) -> str:
         """Build evidence and consolidate memory profile off the TUI thread."""
 
         store = TonepathStore()
         try:
             task = begin_memory_task(store, require_new_notes=True)
-            profile_markdown = consolidate_memory_with_llm(task.evidence)
+            profile_markdown = consolidate_memory_with_llm(task.evidence, provider=provider)
             task.save_profile(store, profile_markdown)
             return "Memory profile updated. Ctrl+P to read it. Preferences unchanged."
         except NoNewMemoryNotes:
@@ -1290,13 +1291,13 @@ class TonepathApp(App[None]):
         finally:
             store.close()
 
-    def memory_suggestions_job(self) -> str:
+    def memory_suggestions_job(self, provider: str) -> str:
         """Generate pending memory suggestions off the TUI thread."""
 
         store = TonepathStore()
         try:
             task = begin_memory_task(store, require_new_notes=False)
-            suggestions = memory_suggestions_from_llm(task.evidence)
+            suggestions = memory_suggestions_from_llm(task.evidence, provider=provider)
             task.save_suggestions(store, suggestions)
             if not suggestions:
                 return "AI returned no new suggestions. Preferences unchanged."
@@ -1773,7 +1774,7 @@ class TonepathApp(App[None]):
             settings = config.load_config()
             preferences = self.store.preference_snapshot()
             result = None
-            if initial or not self.llm_ready(settings):
+            if initial or not ai_assist(settings).request_ready:
                 result = self.request_planning_job(cleaned, settings, history_source_session_id)
         except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
             self.report_request_failure(f"Request planning failed: {exc}")
@@ -2395,29 +2396,26 @@ class TonepathApp(App[None]):
         """Return a redacted AI Assist status explanation."""
 
         settings = config.load_config()
-        try:
-            provider = provider_config()
-            provider_text = provider.provider
-            provider_ready = provider.configured
-            key_text = "configured" if provider_ready else f"missing {provider.api_key_env}"
-        except ValueError:
-            provider_ready = False
-            provider_text = "invalid provider"
-            key_text = "provider config invalid"
-        will_call = "yes, on new prompts" if settings.experience.mode == "smart" and settings.privacy.send_to_llm and provider_ready else "no"
+        ai = ai_assist(settings)
+        if ai.provider is None:
+            provider_text = "invalid TONEPATH_LLM_PROVIDER"
+            key_text = "not checked"
+        else:
+            provider_text = ai.provider
+            if ai.provider != settings.llm.provider:
+                provider_text += f" (environment override; saved: {settings.llm.provider})"
+            key_text = "configured" if ai.key_present else f"missing {PROVIDER_ENV_KEYS[ai.provider]}"
         return "\n".join(
             [
                 "AI Assist",
-                f"Status: {self.llm_status_label(settings)}",
+                f"Status: {self.ai_label(ai, compact=False)}",
                 f"Provider: {provider_text}",
                 f"Key: {key_text}",
-                f"Will call LLM: {will_call}",
-                "What it does: parse your listening intent. Memory only uses AI when you request a summary or suggestions.",
-                "What it will not do: invent BPM, vocalness, tags, or track facts.",
-                "Enable:",
-                "uv run tonepath setup --preset smart --send-to-llm",
-                "Check:",
-                "uv run tonepath llm doctor",
+                ai.usage(),
+                "Smart can parse new Requests. Memory only uses AI for a summary or suggestions you request.",
+                "Audio analysis stays local.",
+                "c Setup · Experience & AI",
+                "Check: uv run tonepath llm doctor",
             ]
         )
 
@@ -2490,16 +2488,19 @@ class TonepathApp(App[None]):
         self.readiness = readiness_label(self.library_status, self.model_runtime_ready, settings)
         self.readiness_action = status_next_action(self.library_status, self.model_runtime_ready, settings)
 
-    def llm_status_label(self, settings: config.TonepathConfig) -> str:
-        """Return a redacted LLM status for the mode/privacy badge."""
+    @staticmethod
+    def ai_label(ai: AiAssist, *, compact: bool) -> str:
+        """Describe automatic requests separately from manual Memory tasks."""
 
-        if not settings.privacy.send_to_llm:
-            return "AI Assist Off"
-        try:
-            provider = provider_config()
-        except ValueError:
-            return "AI Assist Provider Invalid"
-        return f"AI Assist Ready: {provider.provider}" if provider.configured else f"AI Assist Missing Key: {provider.provider}"
+        if not ai.allowed:
+            return "AI off" if compact else "AI Assist Off"
+        if ai.provider is None:
+            return "AI invalid" if compact else "AI Assist Provider Invalid"
+        if not ai.key_present:
+            return f"AI key missing: {ai.provider}" if compact else f"AI Assist Missing Key: {ai.provider}"
+        if not ai.request_ready:
+            return f"Memory AI: {ai.provider}" if compact else f"AI Assist for Memory: {ai.provider}"
+        return f"AI {ai.provider}" if compact else f"AI Assist Ready: {ai.provider}"
 
     def status_renderable(self) -> Text:
         """Keep player mode and privacy visible while background work is in progress."""
@@ -2517,7 +2518,7 @@ class TonepathApp(App[None]):
         state = Text(settings.experience.mode.title(), style=f"bold {palette.secondary}")
         separator = " · " if self.size.width < 104 else "  ·  "
         state.append(separator + self.playback_mode, style=palette.text)
-        ai = self.status_ai_label(settings)
+        ai = self.ai_label(ai_assist(settings), compact=True)
         if self.size.width >= 104:
             if self.library_status and self.readiness == "Partially ready":
                 ready = self.library_status.ready_count(self.model_runtime_ready, settings)
@@ -2591,17 +2592,6 @@ class TonepathApp(App[None]):
             text.append(f" {key} ", style=style)
             text.append(f" {label}", style=palette.text)
         return spaced(text, help_key, self.size.width)
-
-    def status_ai_label(self, settings: config.TonepathConfig) -> str:
-        """Return a compact AI Assist label for the status bar."""
-
-        if not settings.privacy.send_to_llm:
-            return "AI off"
-        try:
-            provider = provider_config()
-        except ValueError:
-            return "AI invalid"
-        return f"AI {provider.provider}" if provider.configured else f"AI key missing: {provider.provider}"
 
     def install_themes(self) -> None:
         """Register Tonepath palettes with Textual's theme system."""
@@ -2799,17 +2789,6 @@ class TonepathApp(App[None]):
         self.memory_draft = ""
         self.query_one("#memory-input", TextArea).load_text("")
         return True
-
-    def llm_ready(self, settings: config.TonepathConfig) -> bool:
-        """Return whether the TUI may call its configured LLM."""
-
-        if not settings.privacy.send_to_llm:
-            return False
-        try:
-            provider = provider_config()
-        except ValueError:
-            return False
-        return provider.configured
 
     def refresh_profile_rules(self) -> None:
         """Show active, removable preferences separately from editable Memory notes."""

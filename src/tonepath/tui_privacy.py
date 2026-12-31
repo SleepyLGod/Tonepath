@@ -23,6 +23,7 @@ from tonepath.privacy import (
     PrivacyDeletePlan,
     PrivacyDeleteResult,
     PrivacyInventory,
+    ai_usage_text,
     build_privacy_inventory,
     execute_privacy_delete,
     export_personal_data,
@@ -531,6 +532,7 @@ class PrivacyScreen(Screen[None]):
             f"Provider {external['provider']} · "
             f"Key {'present' if external['key_present'] else 'missing'}\n"
         )
+        text.append(ai_usage_text(external) + "\n")
         text.append("Transmission history: not recorded", style="dim")
         if self.last_delete_result is not None:
             text.append("\n\nLast deletion result\n", style="bold")

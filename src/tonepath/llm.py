@@ -9,6 +9,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from tonepath import config
 from tonepath.redaction import redact_memory_text
 
 
@@ -39,18 +40,13 @@ class LlmProviderConfig:
     url: str
 
 
-def active_provider() -> str:
-    """Return the configured LLM provider name."""
+def active_provider(saved: str | None = None) -> str:
+    """Resolve the environment override before the saved or proposed provider."""
 
     override = os.environ.get("TONEPATH_LLM_PROVIDER", "").strip()
     if override:
-        from tonepath.config import normalize_llm_provider
-
-        return normalize_llm_provider(override)
-
-    from tonepath.config import load_config
-
-    return load_config().llm.provider
+        return config.normalize_llm_provider(override)
+    return saved if saved is not None else config.load_config().llm.provider
 
 
 def provider_config(provider: str | None = None) -> LlmProviderConfig:
@@ -68,6 +64,50 @@ def provider_config(provider: str | None = None) -> LlmProviderConfig:
         configured=bool(os.environ.get(key_env)),
         model=model,
         url=url,
+    )
+
+
+@dataclass(frozen=True)
+class AiAssist:
+    """Effective defaults, without credentials, endpoints or one-off CLI overrides."""
+
+    provider: str | None
+    key_present: bool
+    allowed: bool
+    request_allowed: bool
+
+    @property
+    def memory_ready(self) -> bool:
+        """Memory always requires an explicit user action."""
+
+        return self.allowed and self.key_present
+
+    @property
+    def request_ready(self) -> bool:
+        """Only Smart can send new listening requests automatically."""
+
+        return self.request_allowed and self.key_present
+
+    def usage(self) -> str:
+        """Describe the two independent user-facing behaviors."""
+
+        request = self.provider if self.request_ready else "local"
+        memory = f"on request ({self.provider})" if self.memory_ready else "local"
+        return f"Request: {request} · Memory: {memory}"
+
+
+def ai_assist(settings: config.TonepathConfig) -> AiAssist:
+    """Resolve the same policy for a setup preview and a running player."""
+
+    try:
+        provider = provider_config(active_provider(settings.llm.provider))
+    except ValueError:
+        provider = None
+    return AiAssist(
+        provider=provider.provider if provider else None,
+        key_present=bool(provider and provider.configured),
+        allowed=settings.privacy.send_to_llm,
+        request_allowed=settings.experience.mode == "smart" and settings.privacy.send_to_llm,
     )
 
 

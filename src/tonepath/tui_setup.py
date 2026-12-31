@@ -13,8 +13,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Header, Input, Static
 
 from tonepath import config
-from tonepath.llm import provider_config
-from tonepath.setup import SetupDraft, setup_review, validate_music_directories
+from tonepath.setup import SetupDraft, ai_consent_prompt, setup_review, validate_music_directories
 
 
 @dataclass(frozen=True)
@@ -434,7 +433,7 @@ class SetupScreen(Screen[SetupOutcome | None]):
             return (
                 [
                     ("keep-local", "Keep text local", "Use deterministic intent and local Memory files"),
-                    ("allow-ai", "Allow AI Assist", "Send Request/Memory text only for opted-in AI tasks"),
+                    ("allow-ai", "Allow AI Assist", ai_consent_prompt(self.draft.experience_mode)),
                 ],
                 "External Text Processing",
             )
@@ -509,11 +508,10 @@ class SetupScreen(Screen[SetupOutcome | None]):
         if self.state == "music-input":
             text.append("Music\n", style="bold")
             text.append("Enter one existing local folder. Tonepath scans audio from this folder but never uploads the files.\n")
-        elif self.state == "review":
-            text.append(setup_review(self.draft, model_ready=self.model_ready, provider_key_ready=self.provider_key_ready()))
-        elif self.state == "summary":
-            text.append(setup_review(self.draft, model_ready=self.model_ready, provider_key_ready=self.provider_key_ready()))
-            text.append("\n\nChoose one area on the left. Unselected settings stay unchanged.", style="dim")
+        elif self.state in {"review", "summary"}:
+            text.append(setup_review(self.draft.to_config(self.base_settings), model_ready=self.model_ready))
+            if self.state == "summary":
+                text.append("\n\nChoose one area on the left. Unselected settings stay unchanged.", style="dim")
         elif self.state == "prepare-choice":
             text.append("Saving config and preparing music are separate decisions.\n\n")
             text.append("Prepare scans local files and writes local audio evidence. It does not change the current queue.", style="dim")
@@ -533,11 +531,3 @@ class SetupScreen(Screen[SetupOutcome | None]):
             if key == self.selected_option:
                 return f"{label}\n\n{description}"
         return "Choose an option to continue."
-
-    def provider_key_ready(self) -> bool:
-        """Return only whether the selected provider key exists."""
-
-        try:
-            return provider_config(self.draft.llm_provider).configured
-        except ValueError:
-            return False

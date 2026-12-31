@@ -27,6 +27,28 @@ from tonepath.privacy import (
 
 
 class PrivacyInventoryTest(unittest.TestCase):
+    def test_ai_policy_distinguishes_smart_from_manual_memory_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "TONEPATH_HOME": tmp, "QWEN_API_KEY": "secret-value",
+        }, clear=True):
+            for mode, consent, override, request, memory in (
+                ("smart", True, "qwen", True, True),
+                ("custom", True, "qwen", False, True),
+                ("smart", False, "qwen", False, False),
+                ("smart", True, "deepseek", False, False),
+                ("smart", True, "invalid-secret", False, False),
+            ):
+                with self.subTest(mode=mode, consent=consent, override=override):
+                    os.environ["TONEPATH_LLM_PROVIDER"] = override
+                    (Path(tmp) / "config.toml").write_text(
+                        f'[experience]\nmode = "{mode}"\n[privacy]\nsend_to_llm = {str(consent).lower()}\n'
+                    )
+                    policy = build_privacy_inventory().external_processing
+                    self.assertEqual(policy["allowed"], consent)
+                    self.assertEqual(policy["request_ai"], request)
+                    self.assertEqual(policy["memory_ai_on_request"], memory)
+                    self.assertNotIn("secret", str(policy))
+
     def test_missing_home_inventory_is_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "missing-home"

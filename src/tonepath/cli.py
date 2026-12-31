@@ -52,7 +52,7 @@ from tonepath.history import (
     prepare_replay,
     saved_selection,
 )
-from tonepath.llm import llm_doctor, parse_prompt_with_llm, provider_config
+from tonepath.llm import PROVIDER_ENV_KEYS, ai_assist, llm_doctor, parse_prompt_with_llm
 from tonepath.library import clear_metadata_override, library_issues, set_metadata_override
 from tonepath.memory import (
     add_memory_log,
@@ -126,7 +126,7 @@ from tonepath.readiness import (
 from tonepath.scanner import audio_fingerprint, file_available, recording_matches_file
 from tonepath.section_evaluation import evaluate_sections, sections_text
 from tonepath.selector import empty_path_guidance, select_path
-from tonepath.setup import SetupDraft, setup_review, setup_summary, validate_music_directories
+from tonepath.setup import SetupDraft, ai_consent_prompt, setup_ai_summary, setup_review, validate_music_directories
 from tonepath.tui import run_tui
 from tonepath.vocal_review import CLIP_SECONDS, LABELS, VocalClip, save_vocal_label, vocal_clips, vocal_labels
 from tonepath import config as tonepath_config
@@ -232,6 +232,7 @@ def setup(
         return
     path = tonepath_config.write_config(settings)
     console.print(f"Configured Tonepath {settings.experience.mode.title()} experience: {path}")
+    console.print(setup_ai_summary(settings))
     console.print(setup_next_step(settings))
 
 
@@ -259,16 +260,17 @@ def run_guided_setup(*, dry_run: bool) -> None:
         console.print("Step 2 of 3 · Experience")
         draft = prompt_experience(draft)
     else:
-        console.print(setup_summary_for_draft(draft))
+        console.print("Current Tonepath setup")
+        console.print(setup_review_text(current), markup=False)
         draft, prepare_requested = prompt_setup_sections(draft)
 
     console.print("Step 3 of 3 · Review & Start" if first_run else "Review changes")
-    console.print(setup_review_for_draft(draft))
+    settings = draft.to_config(current)
+    console.print(setup_review_text(settings), markup=False)
     if not typer.confirm("Save this setup?", default=False):
         console.print("Setup cancelled; no changes were saved.")
         return
 
-    settings = draft.to_config(current)
     rendered = tonepath_config.render_config(settings)
     if dry_run:
         console.print(f"Would write config: {tonepath_config.config_path()}")
@@ -327,7 +329,7 @@ def prompt_setup_sections(draft: SetupDraft) -> tuple[SetupDraft, bool]:
             draft = draft.with_local_history(history)
             if draft.experience_mode != "private":
                 consent = typer.confirm(
-                    "Allow Request and Memory text to be sent for opted-in AI tasks?",
+                    ai_consent_prompt(draft.experience_mode),
                     default=draft.send_to_llm,
                 )
                 draft = draft.with_experience(
@@ -377,12 +379,12 @@ def prompt_experience(draft: SetupDraft) -> SetupDraft:
     if mode == "private":
         return draft.with_experience("private", send_to_llm=False, provider=draft.llm_provider)
     if mode == "smart":
-        consent = typer.confirm("Allow Request and Memory text to use AI Assist?", default=False)
+        consent = typer.confirm(ai_consent_prompt(mode), default=False)
         return draft.with_experience("smart", send_to_llm=consent, provider=draft.llm_provider)
 
     model_mode = prompt_choice("Analysis mode (fast/balanced/full)", {"fast", "balanced", "full"}, draft.model_mode)
     provider = prompt_choice("AI provider (deepseek/qwen)", tonepath_config.LLM_PROVIDERS, draft.llm_provider)
-    consent = typer.confirm("Allow Request and Memory text to use AI Assist?", default=draft.send_to_llm)
+    consent = typer.confirm(ai_consent_prompt(mode), default=draft.send_to_llm)
     history = typer.confirm("Store playback history locally?", default=draft.store_play_history)
     allow_setup = typer.confirm("Allow explicit local model setup when requested?", default=draft.allow_model_setup)
     return (
@@ -402,28 +404,13 @@ def prompt_choice(label: str, choices: set[str], default: str) -> str:
         console.print(f"Choose one of: {', '.join(sorted(choices))}")
 
 
-def setup_review_for_draft(draft: SetupDraft) -> str:
+def setup_review_text(settings: tonepath_config.TonepathConfig) -> str:
     """Return a setup review with current non-secret runtime readiness."""
 
     runtime = model_runtime_status()
-    provider_ready = provider_config(draft.llm_provider).configured
     return setup_review(
-        draft,
-        model_ready=bool(runtime.ready) and bool(getattr(runtime, "affect_ready", runtime.ready)),
-        provider_key_ready=provider_ready,
-    )
-
-
-def setup_summary_for_draft(draft: SetupDraft) -> str:
-    """Return a current setup summary with non-secret runtime readiness."""
-
-    runtime = model_runtime_status()
-    provider_ready = provider_config(draft.llm_provider).configured
-    settings = draft.to_config(tonepath_config.load_config())
-    return setup_summary(
         settings,
         model_ready=bool(runtime.ready) and bool(getattr(runtime, "affect_ready", runtime.ready)),
-        provider_key_ready=provider_ready,
     )
 
 
@@ -1172,13 +1159,14 @@ def eval_path(
             parser = "local"
             plan = None
             if llm and prompt:
-                settings = tonepath_config.load_config()
-                if settings.experience.mode != "smart" or not settings.privacy.send_to_llm:
+                ai = ai_assist(tonepath_config.load_config())
+                if not ai.request_allowed:
                     raise typer.BadParameter("Enable Smart and allow AI Assist in setup first.")
-                provider = provider_config()
-                if not provider.configured:
-                    raise typer.BadParameter(f"Set {provider.api_key_env} before using --llm.")
-                parser = provider.provider
+                if ai.provider is None:
+                    raise typer.BadParameter("Check TONEPATH_LLM_PROVIDER; use deepseek or qwen.")
+                if not ai.key_present:
+                    raise typer.BadParameter(f"Set {PROVIDER_ENV_KEYS[ai.provider]} before using --llm.")
+                parser = ai.provider
                 plan = plan_from_llm_payload(prompt, parse_prompt_with_llm(prompt, provider=parser))
             elif prompt:
                 plan = plan_session(prompt)

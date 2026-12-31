@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tonepath import config
+from tonepath.llm import ai_assist
 
 
 @dataclass(frozen=True)
@@ -138,38 +139,44 @@ def validate_music_directories(paths: tuple[str, ...]) -> tuple[Path, ...]:
     return tuple(validated)
 
 
-def setup_review(draft: SetupDraft, *, model_ready: bool, provider_key_ready: bool) -> str:
-    """Return a concise human-readable review of unsaved setup choices."""
+def ai_consent_prompt(mode: str) -> str:
+    """Explain consent before saving it, in both setup interfaces."""
 
-    directory_lines = "\n".join(f"  - {path}" for path in draft.music_dirs) or "  - none"
-    provider_label = "DeepSeek" if draft.llm_provider == "deepseek" else "Qwen"
-    if draft.experience_mode == "private" or not draft.send_to_llm:
-        ai_line = "AI Assist: off; Request and Memory text stay local"
-    elif provider_key_ready:
-        ai_line = f"AI Assist: {provider_label} ready; text is sent only for opted-in AI tasks"
+    if mode == "smart":
+        return "Send new Requests and manual Memory tasks to the AI provider?"
+    return "Requests stay local. Send manual Memory tasks to the AI provider?"
+
+
+def setup_ai_summary(settings: config.TonepathConfig) -> str:
+    """Distinguish the effective AI provider from the choice saved by Setup."""
+
+    ai = ai_assist(settings)
+    if not ai.allowed:
+        ai_line = "AI Assist: off"
+    elif ai.provider is None:
+        ai_line = "AI Assist: invalid TONEPATH_LLM_PROVIDER"
     else:
-        ai_line = f"AI Assist: {provider_label} key missing; local fallback remains available"
+        label = "DeepSeek" if ai.provider == "deepseek" else "Qwen"
+        ai_line = f"AI Assist: {label} {'ready' if ai.key_present else 'key missing'}"
+        if ai.provider != settings.llm.provider:
+            ai_line += f" (environment override; setup: {settings.llm.provider})"
+    return f"{ai_line}\n{ai.usage()}"
+
+
+def setup_review(settings: config.TonepathConfig, *, model_ready: bool) -> str:
+    """Return a concise human-readable review of setup choices."""
+
+    directory_lines = "\n".join(f"  - {path}" for path in settings.expanded_music_dirs()) or "  - none"
     model_line = "Local models: ready" if model_ready else "Local models: available to set up"
-    history_line = "stored locally" if draft.store_play_history else "not stored"
+    history_line = "stored locally" if settings.privacy.store_play_history else "not stored"
     return "\n".join(
         [
             "Music Library:",
             directory_lines,
-            f"Experience: {draft.experience_mode.title()}",
+            f"Experience: {settings.experience.mode.title()}",
             "Music stays local; Tonepath never uploads audio files.",
-            ai_line,
-            f"{model_line} ({draft.model_mode})",
+            setup_ai_summary(settings),
+            f"{model_line} ({settings.models.mode})",
             f"Playback history: {history_line}",
         ]
     )
-
-
-def setup_summary(settings: config.TonepathConfig, *, model_ready: bool, provider_key_ready: bool) -> str:
-    """Return the current setup summary shown before selective reconfiguration."""
-
-    review = setup_review(
-        SetupDraft.from_config(settings),
-        model_ready=model_ready,
-        provider_key_ready=provider_key_ready,
-    )
-    return f"Current Tonepath setup\n{review}"

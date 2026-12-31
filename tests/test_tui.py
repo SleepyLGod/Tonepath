@@ -324,6 +324,10 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("ctrl+q")
 
     def setUp(self) -> None:
+        # Startup prompts in Memory tests must not send text to a real provider.
+        parse = patch("tonepath.experience.parse_prompt_with_llm", return_value={})
+        self.parse_prompt = parse.start()
+        self.addCleanup(parse.stop)
         self.mpv_properties: dict[str, object] = {
             "time-pos": 12.0,
             "duration": 180.0,
@@ -1226,13 +1230,45 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.right_panel, "ai_assist")
                     self.assertIn("AI Assist", panel)
                     self.assertIn("Status: AI Assist Ready: deepseek", panel)
-                    self.assertIn("Will call LLM: yes, on new prompts", panel)
+                    self.assertIn("Request: deepseek · Memory: on request", panel)
                     self.assertNotIn("secret-token", panel)
                     self.assertIn("AI deepseek", app.query_one("#status-bar", Static).render().plain)
                     await pilot.press("q")
 
                 after = config.render_config(config.load_config())
                 self.assertEqual(before, after)
+
+    async def test_custom_ai_only_runs_for_requested_memory_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "TONEPATH_HOME": tmp, "TONEPATH_LLM_PROVIDER": "qwen", "QWEN_API_KEY": "private-value",
+        }, clear=True), patch(
+            "tonepath.tui.consolidate_memory_with_llm", return_value="# Profile"
+        ) as summarize:
+            store = TonepathStore()
+            self.add_ready_track(store, tmp, "a.mp3")
+            store.close()
+            config.write_config(config.preset_config("custom", music_dir=Path(tmp), send_to_llm=True))
+            app = TonepathApp()
+            async with app.run_test(size=(124, 38)) as pilot:
+                await pilot.press(*"focus", "enter", "escape", "i")
+                self.assertIsNotNone(app.runner)
+                self.assertIn("Memory AI", app.status_renderable().plain)
+                panel = app.why_panel_text()
+                self.assertIn("Request: local", panel)
+                self.assertIn("Memory: on request", panel)
+                self.assertIn("environment override", panel)
+                self.assertNotIn("private-value", panel)
+                await pilot.press("escape", "c")
+                review = app.screen.query_one("#setup-details", Static).render().plain
+                self.assertIn("Qwen ready", review)
+                self.assertIn("Request: local", review)
+                await pilot.press("escape", "ctrl+o", "a", "ctrl+s")
+                summarize.assert_not_called()
+                await pilot.press("ctrl+enter")
+                await self.wait_for_memory_idle(app, pilot)
+                summarize.assert_called_once()
+                self.assertEqual(summarize.call_args.kwargs["provider"], "qwen")
+                self.parse_prompt.assert_not_called()
 
     async def test_tui_memory_panel_toggle_preserves_draft(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1332,14 +1368,14 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.store.list_profile_rules(), [])
 
     async def test_profile_edit_wins_while_memory_worker_runs(self) -> None:
-        def edit(_evidence: dict[str, object]) -> str:
+        def edit(_evidence: dict[str, object], *, provider: str) -> str:
             memory_profile_path().write_text("# Edited")
             return "# Obsolete"
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
-            config.write_config(config.preset_config("private"))
+            config.write_config(config.preset_config("custom", send_to_llm=True))
             app = TonepathApp()
-            with patch.object(app, "llm_ready", return_value=True), patch(
+            with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch(
                 "tonepath.tui.consolidate_memory_with_llm", side_effect=edit
             ):
                 async with app.run_test() as pilot:
@@ -1351,17 +1387,17 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("Edited", app.query_one("#memory-profile", Static).render().plain)
 
     async def test_personalization_reset_during_generation_clears_stale_choices(self) -> None:
-        def reset(_evidence: dict[str, object]) -> list[dict[str, object]]:
+        def reset(_evidence: dict[str, object], *, provider: str) -> list[dict[str, object]]:
             self.assertFalse(execute_privacy_delete(plan_privacy_delete(("personalization",))).failed)
             return []
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
-            config.write_config(config.preset_config("private"))
+            config.write_config(config.preset_config("custom", send_to_llm=True))
             save_suggestions({"run_id": "local"}, [
                 {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "Keep it calm."}
             ], "deterministic")
             app = TonepathApp()
-            with patch.object(app, "llm_ready", return_value=True), patch(
+            with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch(
                 "tonepath.tui.memory_suggestions_from_llm", side_effect=reset
             ):
                 async with app.run_test() as pilot:
@@ -1377,12 +1413,12 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_suggestion_failure_is_visible_without_replacing_local_choices(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
-            config.write_config(config.preset_config("private"))
+            config.write_config(config.preset_config("custom", send_to_llm=True))
             save_suggestions({"run_id": "local"}, [
                 {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "Keep it calm. " * 12}
             ], "deterministic")
             app = TonepathApp()
-            with patch.object(app, "llm_ready", return_value=True), patch(
+            with patch.dict(os.environ, DEEPSEEK_API_KEY="test"), patch(
                 "tonepath.tui.memory_suggestions_from_llm", side_effect=RuntimeError("Provider offline")
             ):
                 async with app.run_test(size=(104, 24)) as pilot:
@@ -1506,7 +1542,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 started = threading.Event()
                 release = threading.Event()
 
-                def slow_consolidate(_evidence: dict[str, object]) -> str:
+                def slow_consolidate(_evidence: dict[str, object], *, provider: str) -> str:
                     started.set()
                     release.wait(2)
                     return "# Tonepath Memory Profile\n\nKeep coding calm.\n"
@@ -1795,7 +1831,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
             app = TonepathApp("focus")
             async with app.run_test() as pilot:
                 await pilot.press("ctrl+o", "a", "b", "ctrl+o")
-                with patch.object(app, "llm_ready", return_value=True), patch.object(app, "start_memory_worker") as start:
+                with patch.object(app, "start_memory_worker") as start:
                     await pilot.press("ctrl+l", "ctrl+s", "ctrl+enter", "escape")
                     await pilot.press("ctrl+s", "ctrl+enter")
                     await pilot.press("ctrl+o", "ctrl+l", "ctrl+s", "ctrl+enter", "escape")
@@ -1839,7 +1875,7 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 release = threading.Event()
                 call_count = 0
 
-                def slow_suggestions(_evidence: dict[str, object]) -> list[dict[str, object]]:
+                def slow_suggestions(_evidence: dict[str, object], *, provider: str) -> list[dict[str, object]]:
                     nonlocal call_count
                     call_count += 1
                     started.set()
