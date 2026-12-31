@@ -272,4 +272,6 @@ Engineering rules:
 
 **M3.1: Ordered goals.** For “relax first, then focus”, the local parser selects focus as the destination. Explicit intermediate steps do not yet control the music or timing of individual phases.
 
+**M3.2: Maintaining a state.** “I'm focused, keep me there” now targets focus. The state must be clear in the same request. This does not reuse an earlier session or skip the usual transition.
+
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

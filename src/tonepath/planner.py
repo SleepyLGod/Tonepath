@@ -228,6 +228,15 @@ _TIME = re.compile(
 _HOUR_TAIL = re.compile(
     rf"\s*(?:and\s+)?(?:半|a half(?![a-z])|(?P<minutes>{_NUMBER})[\s-]*(?:{_MINUTE}))"
 )
+# Keep 继续 attached so negation covers both. A bare 保持 can refer to the
+# listener before a duration or pause, but not in e.g. 保持这样的音量.
+_MAINTAIN_STATE = re.compile(
+    r"(?:继续)?(?:保持|维持)(?:现状|(?:现在的?|当前的?|这个|这种|这样的)?状态|"
+    rf"(?:(?:现在)?这样|下去|住)?(?=\s*(?:$|[，,。.;；!?！？]|就好|一会儿?|{_TIME.pattern})))|"
+    r"\b(?:keep me there|(?:stay|keep it|keep me) (?:this|that) way|stay like this|"
+    r"(?:maintain|keep me in|stay in) (?:this|that|my current|the current) state)\b",
+    re.IGNORECASE,
+)
 
 
 def parse_request(prompt: str) -> SessionRequest:
@@ -343,6 +352,9 @@ def _infer_transition(prompt: str) -> tuple[str, str]:
     # Keep an activity as the fallback ("I'm studying, quiet music"), but
     # don't turn an explicit feeling ("I'm alert") into a request for more.
     target = _goal_state(goal, source)
+    if not target and source in _CURRENT_STATES and _MAINTAIN_STATE.search(prompt):
+        # Don't let the activity fallback reinstate a rejected current state.
+        return source, source if _has_cue(prompt, _MAINTAIN_STATE) else "steady"
     if not target and context:
         if current and _FEELING.search(context):
             context = _keyword_pattern(_CURRENT_STATES[current]).sub(" ", context)

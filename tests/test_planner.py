@@ -93,6 +93,44 @@ class PlannerTest(unittest.TestCase):
                 request = parse_request(prompt)
                 self.assertEqual((request.source_state, request.target_state), (source, target))
 
+    def test_maintenance_uses_a_stated_goal_compatible_state(self) -> None:
+        for prompt, state in (
+            ("我现在很专注，保持当前状态", "focus"),
+            ("我已经很放松了，想维持现状", "calm"),
+            ("我很平静，保持半小时", "calm"),
+            ("我现在很清醒，继续保持", "energized"),
+            ("我很专注请保持这个状态", "focus"),
+            ("我很专注，想继续保持一会儿", "focus"),
+            ("我很平静，保持现在这样就好", "calm"),
+            ("I feel relaxed and want to stay that way", "calm"),
+            ("I'm calm, keep me that way", "calm"),
+            ("I'm focused, keep me in this state", "focus"),
+            ("I'm alert, maintain my current state", "energized"),
+        ):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertEqual((request.source_state, request.target_state), (state, state))
+
+        plan = plan_session("我现在很专注，继续保持四十五分钟，不要人声，别太吵，不要压抑")
+        explicit = plan_session("我现在很专注，保持专注四十五分钟，不要人声，别太吵，不要压抑")
+        self.assertEqual(plan.phases, explicit.phases)
+        self.assertEqual((plan.request.time_mode, plan.request.duration_sec), ("duration", 2700))
+        self.assertEqual(request_constraints(plan.request), ["avoid_vocals", "low_stimulation", "avoid_gloom"])
+
+    def test_maintenance_is_not_implied_by_other_requests(self) -> None:
+        for prompt in (
+            "继续保持当前状态", "我很焦虑，继续保持", "我很累，保持当前状态",
+            "我现在很专注，不想继续保持", "我很平静，别维持现状",
+            "我现在专注，不想继续保持", "我现在很清醒，保持这样的音量",
+            "我很专注，继续保持音量", "我很清醒，继续播放", "我很平静，保持节奏",
+            "我很专注，想继续保持安静", "I'm calm, don't want to stay that way",
+            "I'm focused, keep playing", "I'm not focused, keep me there",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(parse_request(prompt).target_state, "steady")
+        self.assertEqual(parse_request("我很平静，先放松再专注，然后继续保持").target_state, "focus")
+        self.assertEqual(parse_request("I'm focused, keep me there, then relax").target_state, "calm")
+
     def test_sleep_context_is_not_a_destination(self) -> None:
         for prompt, target in (
             ("刚睡醒，想阅读", "focus"),

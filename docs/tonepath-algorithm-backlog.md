@@ -122,6 +122,12 @@ The local parser used to apply keyword priority across steps. It now looks for t
 
 On the same 99 eligible files, all six ordered requests from M2 reached the intended focus goal (previously zero). All 39 intent pairs passed, including eight with simulated Smart replies. The original 125 inputs kept their interpretations, queues and scores, and all 15 standard path reports were unchanged. This verifies goal selection, not whether the opening music fits the requested first step.
 
+## M3.2: Maintaining a stated condition
+
+“I'm focused, keep me there” used to fall back to steady because the local parser correctly excluded the starting description but found no named destination. An affirmative request to maintain a stated focus, calm or energized state now reuses it as the goal. A different explicit destination takes priority. “Keep playing” and “keep the volume low” do not ask to maintain a mood.
+
+On 99 eligible files, all six M2 maintenance prompts matched their explicit destinations and reference queues (previously zero). All 44 pairs passed, including nine simulated Smart pairs. The previous 133 inputs and 15 standard path reports were unchanged. A focus-to-focus request still uses the usual decompress, stabilize and focus phases. Choosing a different opening is a separate listening question.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.
