@@ -113,7 +113,7 @@ _CURRENT = re.compile(
 )
 _FEELING = re.compile(r"很|有点|感觉|已经|\bi(?: am|['’]m| feel)\b", re.IGNORECASE)
 _GOAL_START = re.compile(
-    r"[，,。.;；]|(?<!冥)想|我要|需要|希望|打算|准备|帮我|让我|进入|"
+    r"[，,。.;；]|(?<!冥)想|我要|需要|希望|打算|准备|帮我|让我|进入|先|"
     r"\b(?:want|need|would like|help me|make me|get me|trying to)\b",
     re.IGNORECASE,
 )
@@ -124,7 +124,8 @@ _CURRENT_STATES = {
 }
 _GOAL_SHIFT = re.compile(
     r"(?:但是?|不过)\s*(?=我?(?:需要|想|要|希望))|"
-    r"\bbut\s+(?=(?:i\s+)?(?:need|want|help me)\b)",
+    r"\bbut\s+(?=(?:i\s+)?(?:need|want|help me)\b)|"
+    r"然后|接着|随后|最后|\bthen\b|再",
     re.IGNORECASE,
 )
 _NO_VOCALS = re.compile(
@@ -136,7 +137,7 @@ _NO_VOCALS = re.compile(
 # another goal later in the sentence ("no vocals, help me wake up").
 _NEGATED = re.compile(
     r"(?:(?:不|不想要?|不要|不需要|不用|不一定要|不是|没有|(?<!特)别|避免)"
-    r"(?:让[我人]|听|来|放)?(?:太|再|很|更|犯)?|"
+    r"(?:再?让[我人]|听|来|放)?(?:太|再|很|更|犯)?|"
     r"(?<![a-z])(?:not|no|without|avoid|don['’]t|doesn['’]t)"
     r"(?:\s+(?:want|need|have)(?:\s+it)?)?(?:\s+(?:to|for))?(?:\s+(?:be|make me|feel|feeling))?"
     r"(?:\s+(?:too|very|necessarily))?)\s*\Z",
@@ -367,11 +368,30 @@ def infer_target_state(prompt: str) -> str:
     return _infer_transition(prompt)[1]
 
 
+def _goal_clauses(prompt: str) -> list[str]:
+    """Split revisions and explicit sequences without detaching a negation."""
+
+    clauses = []
+    start = 0
+    first = prompt.find("先")
+    for boundary in _GOAL_SHIFT.finditer(prompt):
+        if boundary[0] == "再":
+            # Bare 再 can mean "again" (想再睡), not "then" (先放松再专注).
+            before = prompt[start:boundary.start()].rstrip()
+            ordered = 0 <= first < boundary.start() or before.endswith(("，", ",", "之后"))
+            if not ordered or _NEGATED.search(before):
+                continue
+        clauses.append(prompt[start:boundary.start()])
+        start = boundary.end()
+    clauses.append(prompt[start:])
+    return clauses
+
+
 def _goal_state(prompt: str, source_state: str) -> str | None:
     # A description of the current state isn't a request to sleep.
     prompt = _SLEEP_CONTEXT.sub(" ", prompt)
-    # Prefer a revised goal, but keep the original if the user only adds a constraint.
-    for clause in reversed(_GOAL_SHIFT.split(prompt)):
+    # Prefer the last goal, but keep the original if the user only adds a constraint.
+    for clause in reversed(_goal_clauses(prompt)):
         if contains_any(clause, ("lift",)) and "lift my mood" not in clause.lower() and source_state != "low":
             return "energized"
         for state in ("energized", "calm", "steady", "focus", "uplift"):

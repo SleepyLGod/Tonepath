@@ -116,6 +116,12 @@ At `65a4aa2`, none of ten new pairs passed both sides. After M1, all 35 pairs pa
 
 The original 55 inputs, 50 paired inputs and 15 standard path reports were unchanged. These checks cover common bilingual phrases, not arbitrary multi-goal requests, live provider accuracy or listening quality.
 
+## M3.1: Explicit goal order
+
+The local parser used to apply keyword priority across steps. It now looks for the last affirmative goal in sequences such as “先放松再专注” and “wake up first, then study”. A trailing constraint or negation does not replace the goal. The planner still uses the destination's existing phases, not a custom schedule for each step.
+
+On the same 99 eligible files, all six ordered requests from M2 reached the intended focus goal (previously zero). All 39 intent pairs passed, including eight with simulated Smart replies. The original 125 inputs kept their interpretations, queues and scores, and all 15 standard path reports were unchanged. This verifies goal selection, not whether the opening music fits the requested first step.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

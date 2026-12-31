@@ -270,4 +270,6 @@ Engineering rules:
 
 **M1: Starting point versus destination.** The local planner distinguishes explicit current-state descriptions from requested goals. Whether the starting state should change the opening music is still an open question.
 
+**M3.1: Ordered goals.** For “relax first, then focus”, the local parser selects focus as the destination. Explicit intermediate steps do not yet control the music or timing of individual phases.
+
 Use the [algorithm backlog](tonepath-algorithm-backlog.md) for reproduction steps and evaluation criteria. Real listening is still needed to judge transitions, preference strength and whether repeated openings become tiring.

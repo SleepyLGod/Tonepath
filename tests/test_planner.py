@@ -122,6 +122,33 @@ class PlannerTest(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertEqual(parse_request(prompt).target_state, target)
 
+    def test_ordered_goals_keep_the_last_affirmative_destination(self) -> None:
+        for prompt, target in (
+            ("我很焦虑，想先平静下来，再专注工作三十分钟", "focus"),
+            ("我很累，想先提神再专注工作三十分钟", "focus"),
+            ("我很烦，先让我冷静下来，然后写代码三十分钟", "focus"),
+            ("先提神，再放松，最后专注", "focus"),
+            ("先提神再放松再专注", "focus"),
+            ("先放松再专注，然后不要太吵", "focus"),
+            ("先专注，别再提神", "focus"),
+            ("先学习，不要让我再睡着", "focus"),
+            ("先提神再工作，然后别再让我睡着", "focus"),
+            ("先放松再学习，但我想提神", "energized"),
+            ("Relax, then study, then no vocals", "focus"),
+            ("Wake up first, then relax", "calm"),
+            ("Study first, then don't wake me up", "focus"),
+            ("我想专注，不想再睡", "focus"),
+            ("刚睡醒，想再睡三十分钟", "calm"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(parse_request(prompt).target_state, target)
+
+    def test_sequence_preserves_start_deadline_and_constraints(self) -> None:
+        request = parse_request("不要人声，我现在很清醒先放松半小时后再专注工作，别太吵，不要压抑")
+        self.assertEqual((request.source_state, request.target_state), ("energized", "focus"))
+        self.assertEqual((request.duration_sec, request.time_mode), (1800, "arrival"))
+        self.assertEqual(request_constraints(request), ["avoid_vocals", "low_stimulation", "avoid_gloom"])
+
     def test_negation_applies_only_to_the_nearby_cue(self) -> None:
         for prompt, target in (
             ("不想睡觉，想工作", "focus"),
