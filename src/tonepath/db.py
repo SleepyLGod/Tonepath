@@ -789,6 +789,32 @@ class TonepathStore:
             raise RuntimeError(f"Invalid stored track reaction: {reaction}")
         return cast(TrackReaction, reaction)
 
+    def has_disliked_tracks(self) -> bool:
+        """Check whether the player should offer the Disliked list without loading it."""
+
+        return self.conn.execute(
+            "SELECT 1 FROM track_reactions WHERE reaction = 'disliked' LIMIT 1"
+        ).fetchone() is not None
+
+    def recording_signals(self, track: Track) -> tuple[TrackReaction | None, float | None]:
+        """Read live reaction and energy against the same indexed recording."""
+
+        if track.id is None:
+            return None, None
+        row = self.conn.execute(
+            """
+            SELECT t.*, r.reaction, COALESCE(f.energy, f.arousal_estimate) AS level
+            FROM tracks t
+            LEFT JOIN track_reactions r ON r.track_id = t.id
+            LEFT JOIN track_features f ON f.track_id = t.id
+            WHERE t.id = ?
+            """,
+            (track.id,),
+        ).fetchone()
+        if row is None or not track.same_recording(track_from_row(row)):
+            return None, None
+        return row["reaction"], row["level"]
+
     def clear_track_reaction(self, track_id: int) -> bool:
         """Clear one stable reaction and report whether it existed."""
 

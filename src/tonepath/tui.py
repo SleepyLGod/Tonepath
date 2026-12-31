@@ -2141,7 +2141,7 @@ class TonepathApp(App[None]):
             if "Artist" in columns:
                 cells.append(Text(truncate(display_artist(track), columns["Artist"] - 2), style=palette.muted))
             marks = Text()
-            reaction = self.track_reaction(track)
+            reaction, _ = self.store.recording_signals(track) if self.store else (None, None)
             if reaction == "liked":
                 marks.append("♥", style=palette.accent)
             elif reaction == "disliked":
@@ -2180,17 +2180,9 @@ class TonepathApp(App[None]):
 
         return self.now_playing_renderable().plain
 
-    def track_reaction(self, track: Track) -> TrackReaction | None:
-        """Return one visible track reaction when local state is available."""
-
-        if self.store is None or track.id is None or not self.store.matching_track(track):
-            return None
-        return self.store.get_track_reaction(track.id)
-
-    def reaction_badge(self, track: Track) -> Text:
+    def reaction_badge(self, reaction: TrackReaction | None) -> Text:
         """Show the same saved reaction during playback and at the end."""
 
-        reaction = self.track_reaction(track)
         if reaction == "liked":
             return Text("♥ Liked", style=f"bold {self.palette.accent}")
         if reaction == "disliked":
@@ -2208,13 +2200,14 @@ class TonepathApp(App[None]):
         if self.playback_status == "Finished" and self.runner.queue:
             # A final Skip exhausts the queue without finishing the last track.
             last = self.runner.queue[-1].track
+            reaction, _ = self.store.recording_signals(last) if self.store else (None, None)
             heading, color = ("✓ Path complete", palette.success) if candidate else ("End of path", palette.text)
             label = "Last track" if candidate else "Skipped"
             title = Text(label.ljust(13), style=palette.muted)
             title.append(truncate(fallback_track_label(last.title, last.path.name), width), style=f"bold {palette.text}")
             return Text.assemble(
                 (heading, f"bold {color}"), "\n\n",
-                spaced(title, self.reaction_badge(last), width),
+                spaced(title, self.reaction_badge(reaction), width),
                 ("\n" + " " * 13 + truncate(display_artist(last), width - 13), palette.muted),
                 no_wrap=True, overflow="ellipsis",
             )
@@ -2228,19 +2221,17 @@ class TonepathApp(App[None]):
         indent = max(13, cell_len(status) + 2)
         title = Text(status.ljust(indent), style=f"bold {palette.primary}")
         title.append(truncate(fallback_track_label(track.title, track.path.name), width), style=f"bold {palette.text}")
-        badge = self.reaction_badge(track)
+        reaction, energy = self.store.recording_signals(track) if self.store else (None, None)
+        badge = self.reaction_badge(reaction)
         if badge:
             badge.append("   ")
         badge.append(f"{self.runner.current_index + 1:02} / {len(self.runner.queue):02}", style=palette.muted)
 
         artist = Text(" " * indent + truncate(display_artist(track), width), style=palette.muted)
-        features = self.store.recording_features(track) if self.store else None
         pulse = Text()
         pulse_width = min(26, width - artist.cell_len - 3, width // 5)
-        if features is not None and self.playback_status == "Playing" and pulse_width >= 8:
-            energy = features.energy if features.energy is not None else features.arousal_estimate
-            if energy is not None:
-                pulse = gradient(pulse_meter(energy, self.pulse_tick, pulse_width), palette.primary, palette.secondary)
+        if energy is not None and self.playback_status == "Playing" and pulse_width >= 8:
+            pulse = gradient(pulse_meter(energy, self.pulse_tick, pulse_width), palette.primary, palette.secondary)
         return Text.assemble(
             spaced(title, badge, width), "\n", spaced(artist, pulse, width),
             "\n\n", self.progress_renderable(), no_wrap=True, overflow="ellipsis",
@@ -2555,7 +2546,7 @@ class TonepathApp(App[None]):
         ])
         if not config.config_path().exists() or readiness_blocks_session(self.readiness):
             commands.insert(0, ("c", "Setup"))
-        if self.store is not None and self.store.list_track_reactions("disliked"):
+        if self.store is not None and self.store.has_disliked_tracks():
             commands.insert(5, ("h", "Disliked"))
         editing_note = isinstance(self.focused, MemoryEditor)
         if editing_note:

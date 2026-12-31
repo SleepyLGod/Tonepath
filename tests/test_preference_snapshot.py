@@ -171,6 +171,58 @@ class PreferenceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Your Like raised the score", runner.current_explanation())
         self.assertNotIn("prior preference", str(self.store.session_queue_items(runner.session_id)))
 
+    def test_playback_signals_follow_the_recording_not_the_file_tags(self) -> None:
+        track_id = self.ids[0]
+        original = replace(self.store.get_track(track_id), audio_hash="original")
+        self.store.upsert_track(replace(original, file_hash="retagged"))
+        self.store.set_track_reaction(track_id, "liked")
+        self.store.upsert_features(TrackFeatures(track_id, arousal_estimate=.7))
+        self.assertEqual(self.store.recording_signals(original), ("liked", .7))
+        self.store.upsert_features(TrackFeatures(track_id, energy=0, arousal_estimate=.7))
+        self.assertEqual(self.store.recording_signals(original), ("liked", 0))
+
+        replacement = replace(original, file_hash="new-file", audio_hash="new-audio")
+        self.assertEqual(self.store.upsert_track(replacement), track_id)
+        self.store.set_track_reaction(track_id, "disliked")
+        self.assertEqual(self.store.recording_signals(original), (None, None))
+        self.assertEqual(self.store.recording_signals(replacement), ("disliked", None))
+
+    async def test_playback_refresh_stays_small_and_observes_external_reactions(self) -> None:
+        app = TonepathApp("focus")
+        async with app.run_test(size=(140, 42)):
+            app.playback_status = "Playing"
+            queue = list(app.runner.queue)
+            current = queue[0].track
+
+            def refresh() -> int:
+                statements: list[str] = []
+                app.store.conn.set_trace_callback(statements.append)
+                try:
+                    app.refresh_playback_surfaces()
+                finally:
+                    app.store.conn.set_trace_callback(None)
+                return len(statements)
+
+            baseline = refresh()
+            # Privacy reset check, current recording, and Disliked shortcut.
+            self.assertLessEqual(baseline, 3)
+            self.assertNotIn("Disliked", app.query_one("#command-bar").render().plain)
+            for track_id in self.ids:
+                self.store.set_track_reaction(track_id, "disliked")
+            self.assertEqual(refresh(), baseline)
+            self.assertIn("h  Disliked", app.query_one("#command-bar").render().plain)
+            self.assertIn("Disliked", app.query_one("#now-playing").render().plain)
+
+            self.store.set_track_reaction(current.id, "liked")
+            app.playback_status = "Paused"
+            self.assertEqual(refresh(), baseline)
+            self.assertIn("Liked", app.query_one("#now-playing").render().plain)
+            self.store.delete_personalization_data()
+            refresh()
+            self.assertNotIn("Disliked", app.query_one("#command-bar").render().plain)
+            self.assertNotIn("Liked", app.query_one("#now-playing").render().plain)
+            self.assertEqual(app.runner.queue, queue)
+
     async def test_reaction_badge_is_live_but_why_describes_selection_time(self) -> None:
         config.write_config(config.preset_config("private", music_dir=config.app_home().parent))
         self.store.set_track_reaction(self.ids[10], "liked")
