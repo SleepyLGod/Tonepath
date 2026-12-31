@@ -56,14 +56,12 @@ from tonepath.llm import llm_doctor, parse_prompt_with_llm, provider_config
 from tonepath.library import clear_metadata_override, library_issues, set_metadata_override
 from tonepath.memory import (
     add_memory_log,
-    build_memory_evidence,
+    begin_memory_task,
     consolidate_memory_with_llm,
     ensure_memory_profile,
     memory_profile_path,
     memory_profile_text,
     memory_suggestions_from_llm,
-    save_consolidated_memory_profile,
-    write_memory_evidence,
 )
 from tonepath.model_runtime import (
     isolation_report,
@@ -2023,18 +2021,14 @@ def memory_consolidate(
         raise typer.BadParameter("memory consolidate --llm requires --confirm or privacy.send_to_llm = true.")
     store = TonepathStore()
     try:
-        evidence = build_memory_evidence(store)
-        new_logs = evidence.get("new_memory_logs", [])
-        if not isinstance(new_logs, list) or not new_logs:
-            raise typer.BadParameter("No new memory logs to consolidate.")
-        evidence_path = write_memory_evidence(evidence)
-        profile_markdown = consolidate_memory_with_llm(evidence, provider=provider)
-        profile_path = save_consolidated_memory_profile(store, evidence, profile_markdown)
+        task = begin_memory_task(store, require_new_notes=True)
+        profile_markdown = consolidate_memory_with_llm(task.evidence, provider=provider)
+        profile_path = task.save_profile(store, profile_markdown)
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
     finally:
         store.close()
-    console.print(f"Memory evidence: {evidence_path}")
+    console.print(f"Memory evidence: {task.evidence_path}")
     console.print(f"Memory profile updated: {profile_path}")
     console.print("Preferences unchanged. Read the summary with `uv run tonepath memory show`.")
 
@@ -2054,16 +2048,14 @@ def memory_suggest(
         raise typer.BadParameter("memory suggest --llm requires --confirm or privacy.send_to_llm = true.")
     store = TonepathStore()
     try:
-        evidence = build_memory_evidence(store)
-    finally:
-        store.close()
-    evidence_path = write_memory_evidence(evidence)
-    try:
-        suggestions = memory_suggestions_from_llm(evidence, provider=provider)
+        task = begin_memory_task(store, require_new_notes=False)
+        suggestions = memory_suggestions_from_llm(task.evidence, provider=provider)
+        suggestions_path = task.save_suggestions(store, suggestions)
     except RuntimeError as exc:
         raise typer.BadParameter(str(exc)) from exc
-    suggestions_path = save_suggestions(evidence, suggestions, source="memory-llm")
-    render_profile_suggestions(suggestions, evidence_path, suggestions_path)
+    finally:
+        store.close()
+    render_profile_suggestions(suggestions, task.evidence_path, suggestions_path)
 
 
 @privacy_app.command("status")

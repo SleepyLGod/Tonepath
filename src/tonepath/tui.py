@@ -21,13 +21,13 @@ from tonepath.llm import provider_config
 from tonepath.memory import (
     DEFAULT_MEMORY_PROFILE,
     LAST_CONSOLIDATED_SEQUENCE_RE,
+    MemoryChangedError,
+    NoNewMemoryNotes,
     add_memory_log,
-    build_memory_evidence,
+    begin_memory_task,
     consolidate_memory_with_llm,
     memory_profile_text,
     memory_suggestions_from_llm,
-    save_consolidated_memory_profile,
-    write_memory_evidence,
 )
 from tonepath.model_runtime import model_runtime_status
 from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, Track, TrackReaction
@@ -43,7 +43,6 @@ from tonepath.profile import (
     preference_scope,
     preference_source,
     profile_learning_hint,
-    save_suggestions,
 )
 from tonepath.readiness import (
     LibraryStatus, library_status, readiness_blocks_session, readiness_label, requires_tags, status_next_action,
@@ -1282,14 +1281,12 @@ class TonepathApp(App[None]):
 
         store = TonepathStore()
         try:
-            evidence = build_memory_evidence(store)
-            new_logs = evidence.get("new_memory_logs", [])
-            if not isinstance(new_logs, list) or not new_logs:
-                return "No new saved notes to summarize."
-            write_memory_evidence(evidence)
-            profile_markdown = consolidate_memory_with_llm(evidence)
-            save_consolidated_memory_profile(store, evidence, profile_markdown)
+            task = begin_memory_task(store, require_new_notes=True)
+            profile_markdown = consolidate_memory_with_llm(task.evidence)
+            task.save_profile(store, profile_markdown)
             return "Memory profile updated. Ctrl+P to read it. Preferences unchanged."
+        except NoNewMemoryNotes:
+            return "No new saved notes to summarize."
         finally:
             store.close()
 
@@ -1298,10 +1295,9 @@ class TonepathApp(App[None]):
 
         store = TonepathStore()
         try:
-            evidence = build_memory_evidence(store)
-            write_memory_evidence(evidence)
-            suggestions = memory_suggestions_from_llm(evidence)
-            save_suggestions(evidence, suggestions, source="memory-llm")
+            task = begin_memory_task(store, require_new_notes=False)
+            suggestions = memory_suggestions_from_llm(task.evidence)
+            task.save_suggestions(store, suggestions)
             if not suggestions:
                 return "AI returned no new suggestions. Preferences unchanged."
             return "Suggestions ready. Nothing applied."
@@ -1337,11 +1333,15 @@ class TonepathApp(App[None]):
         elif event.state == WorkerState.ERROR:
             action = "Profile update" if learning else "Suggestion generation"
             retry = "Ctrl+Enter" if learning else "g"
-            message = f"{action} failed. Saved notes kept. Retry: {retry}. {worker.error}"
+            if isinstance(worker.error, MemoryChangedError):
+                self.load_memory_suggestions()
+                message = f"{worker.error} Retry: {retry}."
+            else:
+                message = f"{action} failed. Saved notes kept. Retry: {retry}. {worker.error}"
         else:
             message = "Memory task cancelled. Saved notes kept."
         self.report_memory(panel, message)
-        if self.right_panel in {panel, "memory_profile"}:
+        if self.right_panel in {panel, "memory_profile", "memory_suggestions"}:
             self.refresh_right_panel()
 
     def finish_setup_preparation_worker(self, worker: Worker[Any], state: WorkerState) -> None:

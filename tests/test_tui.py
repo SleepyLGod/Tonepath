@@ -15,6 +15,7 @@ from tonepath.models import CandidateScore, SessionPhase, Track, TrackFeatures
 from tonepath.playback import MpvAdapter, MpvCommandError
 from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.planner import plan_session
+from tonepath.privacy import execute_privacy_delete, plan_privacy_delete
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
 from tonepath.scanner import fingerprint
 from tonepath.tui import (
@@ -1329,6 +1330,50 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("AI Assist", notice.render().plain)
                 self.assertEqual(json.loads(memory_log_path().read_text())["body"], "a")
                 self.assertEqual(app.store.list_profile_rules(), [])
+
+    async def test_profile_edit_wins_while_memory_worker_runs(self) -> None:
+        def edit(_evidence: dict[str, object]) -> str:
+            memory_profile_path().write_text("# Edited")
+            return "# Obsolete"
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            config.write_config(config.preset_config("private"))
+            app = TonepathApp()
+            with patch.object(app, "llm_ready", return_value=True), patch(
+                "tonepath.tui.consolidate_memory_with_llm", side_effect=edit
+            ):
+                async with app.run_test() as pilot:
+                    await pilot.press("ctrl+o", "a", "ctrl+enter")
+                    await self.wait_for_memory_idle(app, pilot)
+                    self.assertIn("Discarded", app.memory_status_message)
+                    self.assertIn("Ctrl+Enter", app.memory_status_message)
+                    await pilot.press("ctrl+p")
+                    self.assertIn("Edited", app.query_one("#memory-profile", Static).render().plain)
+
+    async def test_personalization_reset_during_generation_clears_stale_choices(self) -> None:
+        def reset(_evidence: dict[str, object]) -> list[dict[str, object]]:
+            self.assertFalse(execute_privacy_delete(plan_privacy_delete(("personalization",))).failed)
+            return []
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):
+            config.write_config(config.preset_config("private"))
+            save_suggestions({"run_id": "local"}, [
+                {"scope": "focus", "rule_type": "prefer_lower_energy", "rationale": "Keep it calm."}
+            ], "deterministic")
+            app = TonepathApp()
+            with patch.object(app, "llm_ready", return_value=True), patch(
+                "tonepath.tui.memory_suggestions_from_llm", side_effect=reset
+            ):
+                async with app.run_test() as pilot:
+                    await pilot.press("ctrl+g")
+                    table = app.query_one("#memory-suggestions", DataTable)
+                    self.assertEqual(len(app.memory_suggestions), 1)
+                    await pilot.press("g")
+                    await self.wait_for_memory_idle(app, pilot)
+                    self.assertIn("Discarded", app.query_one("#memory-notice", Static).render().plain)
+                    self.assertIn("No pending suggestions", table.get_row_at(0)[0].plain)
+                    self.assertTrue(app.query_one("#apply-suggestion").disabled)
+                    self.assertEqual(app.memory_suggestions, [])
 
     async def test_suggestion_failure_is_visible_without_replacing_local_choices(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):

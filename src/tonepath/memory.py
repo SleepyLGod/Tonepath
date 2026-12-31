@@ -2,28 +2,28 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
-import threading
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
 
-import fcntl
-
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.llm import extract_chat_content, provider_config
-from tonepath.profile import build_profile_evidence, sanitize_suggestions
+from tonepath.profile import build_profile_evidence, sanitize_suggestions, save_suggestions
 from tonepath.redaction import redact_memory_text, sanitize_evidence
 
 
 LAST_CONSOLIDATED_SEQUENCE_KEY = "memory:last_consolidated_sequence"
-MEMORY_LOG_LOCK = threading.Lock()
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 LAST_CONSOLIDATED_SEQUENCE_RE = re.compile(r"(?im)^#{1,6}\s*Last Consolidated Sequence:\s*\d+\s*$")
@@ -97,6 +97,19 @@ def write_private_text(path: Path, text: str) -> None:
         os.chmod(path, PRIVATE_FILE_MODE)
 
 
+@contextmanager
+def memory_lock() -> Iterator[None]:
+    """Serialize local Memory changes, never the provider request."""
+
+    # The home survives deletion of memory/ and both shared cache directories.
+    fd = os.open(config.data_dir(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def add_memory_log(body: str, source: str = "cli") -> dict[str, object]:
     """Append one private memory note to the local JSONL log."""
 
@@ -104,26 +117,18 @@ def add_memory_log(body: str, source: str = "cli") -> dict[str, object]:
     if not cleaned:
         raise ValueError("Memory body is empty.")
     path = memory_log_path()
-    ensure_private_dir(path.parent)
-    lock_path = path.with_suffix(path.suffix + ".lock")
-    with MEMORY_LOG_LOCK:
-        with open_private_append(lock_path) as lock_handle:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
-            try:
-                records = read_memory_logs()
-                sequence = max((int(record.get("sequence", 0)) for record in records), default=0) + 1
-                record = {
-                    "id": f"mem-{sequence:06d}",
-                    "sequence": sequence,
-                    "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "source": source,
-                    "body": cleaned,
-                }
-                with open_private_append(path) as handle:
-                    handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
-                    handle.write("\n")
-            finally:
-                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    with memory_lock():
+        records = read_memory_logs()
+        sequence = max((int(record.get("sequence", 0)) for record in records), default=0) + 1
+        record = {
+            "id": f"mem-{sequence:06d}",
+            "sequence": sequence,
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "source": source,
+            "body": cleaned,
+        }
+        with open_private_append(path) as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
     return record
 
 
@@ -153,22 +158,25 @@ def read_memory_logs() -> list[dict[str, object]]:
     return sorted(records, key=lambda record: int(record.get("sequence", 0)))
 
 
+def _stored_profile() -> str | None:
+    path = memory_profile_path()
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
 def memory_profile_text() -> str:
     """Return the consolidated memory profile Markdown or a guidance stub."""
 
-    path = memory_profile_path()
-    if not path.exists():
-        return DEFAULT_MEMORY_PROFILE
-    return path.read_text(encoding="utf-8")
+    profile = _stored_profile()
+    return DEFAULT_MEMORY_PROFILE if profile is None else profile
 
 
 def ensure_memory_profile() -> Path:
     """Create the memory profile file when it is missing and return its path."""
 
     path = memory_profile_path()
-    ensure_private_dir(path.parent)
-    if not path.exists():
-        write_private_text(path, DEFAULT_MEMORY_PROFILE)
+    with memory_lock():
+        if not path.exists():
+            write_private_text(path, DEFAULT_MEMORY_PROFILE)
     return path
 
 
@@ -185,11 +193,14 @@ def last_consolidated_sequence(store: TonepathStore) -> int:
 def build_memory_evidence(store: TonepathStore) -> dict[str, object]:
     """Build a privacy-safe evidence pack for memory consolidation or suggestions."""
 
-    logs = read_memory_logs()
-    checkpoint = last_consolidated_sequence(store)
+    return _memory_evidence(store, read_memory_logs(), last_consolidated_sequence(store), memory_profile_text())
+
+
+def _memory_evidence(
+    store: TonepathStore, logs: list[dict[str, object]], checkpoint: int, profile: str
+) -> dict[str, object]:
     new_logs = [record for record in logs if int(record.get("sequence", 0)) > checkpoint]
     run_id = uuid.uuid4().hex
-    profile = memory_profile_text()
     feedback_evidence = build_profile_evidence(store, limit=40)
     return sanitize_evidence({
         "run_id": run_id,
@@ -328,17 +339,69 @@ def memory_profile_with_checkpoint(text: str, sequence: int | None) -> str:
     return f"{cleaned.rstrip()}\n"
 
 
-def save_consolidated_memory_profile(store: TonepathStore, evidence: dict[str, object], profile_markdown: str) -> Path:
-    """Persist a consolidated memory profile and update the checkpoint."""
+class MemoryChangedError(RuntimeError):
+    """The result no longer belongs to the current Memory inputs."""
 
-    path = memory_profile_path()
-    ensure_private_dir(path.parent)
-    sequences = [int(record.get("sequence", 0)) for record in evidence.get("new_memory_logs", []) if isinstance(record, dict)]
-    last_sequence = max(sequences) if sequences else None
-    write_private_text(path, memory_profile_with_checkpoint(profile_markdown, last_sequence))
-    if sequences:
-        store.set_app_state(LAST_CONSOLIDATED_SEQUENCE_KEY, str(last_sequence))
-    return path
+
+class NoNewMemoryNotes(RuntimeError):
+    """There is nothing to consolidate yet."""
+
+
+@dataclass(frozen=True)
+class MemoryTask:
+    """Keep local comparison data separate from the sanitized provider payload."""
+
+    evidence: dict[str, object] = field(repr=False)
+    evidence_path: Path
+    logs: list[dict[str, object]] = field(repr=False)
+    profile: str | None = field(repr=False)
+    checkpoint: int
+    preference_generation: int
+
+    def _check_current(self, store: TonepathStore) -> None:
+        # Both privacy resets clear this run's unique evidence. Log sequence
+        # numbers alone can repeat after a reset. A later append is harmless.
+        if (
+            not self.evidence_path.is_file()
+            or store.preference_generation() != self.preference_generation
+            or last_consolidated_sequence(store) != self.checkpoint
+            or read_memory_logs()[:len(self.logs)] != self.logs
+            or _stored_profile() != self.profile
+        ):
+            raise MemoryChangedError("Memory or preferences changed. Discarded the old result.")
+
+    def save_profile(self, store: TonepathStore, markdown: str) -> Path:
+        """Advance only through the notes actually included in this summary."""
+
+        sequence = int(self.logs[-1]["sequence"])
+        text = memory_profile_with_checkpoint(markdown, sequence)
+        with memory_lock():
+            self._check_current(store)
+            path = memory_profile_path()
+            write_private_text(path, text)
+            store.set_app_state(LAST_CONSOLIDATED_SEQUENCE_KEY, str(sequence))
+            return path
+
+    def save_suggestions(self, store: TonepathStore, suggestions: list[dict[str, object]]) -> Path:
+        """Publish a pending batch only while its inputs remain current."""
+
+        with memory_lock():
+            self._check_current(store)
+            return save_suggestions(self.evidence, suggestions, source="memory-llm")
+
+
+def begin_memory_task(store: TonepathStore, *, require_new_notes: bool) -> MemoryTask:
+    """Snapshot inputs and publish evidence before releasing the lock for AI."""
+
+    with memory_lock():
+        logs = read_memory_logs()
+        checkpoint = last_consolidated_sequence(store)
+        if require_new_notes and (not logs or int(logs[-1]["sequence"]) <= checkpoint):
+            raise NoNewMemoryNotes("No new memory logs to consolidate.")
+        profile = _stored_profile()
+        generation = store.preference_generation()
+        evidence = _memory_evidence(store, logs, checkpoint, DEFAULT_MEMORY_PROFILE if profile is None else profile)
+        return MemoryTask(evidence, write_memory_evidence(evidence), logs, profile, checkpoint, generation)
 
 
 def memory_context_markdown(evidence: dict[str, object]) -> str:

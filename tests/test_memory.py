@@ -7,14 +7,17 @@ import stat
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from click.testing import Result
 from typer.testing import CliRunner
 
 from tonepath.cli import app
 from tonepath.db import TonepathStore
 from tonepath.memory import add_memory_log, build_memory_evidence, consolidate_memory_with_llm, memory_log_path, memory_profile_path, read_memory_logs
+from tonepath.privacy import execute_privacy_delete, plan_privacy_delete
 
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -22,6 +25,85 @@ ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 def plain_output(output: str) -> str:
     return ANSI_RE.sub("", output)
+
+
+class MemoryWritebackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(self.home)}, clear=True))
+        self.store = self.enterContext(closing(TonepathStore()))
+        self.cli = CliRunner()
+        add_memory_log("first note")
+
+    def consolidate(self) -> Result:
+        return self.cli.invoke(app, ["memory", "consolidate", "--llm", "--confirm"])
+
+    def test_edit_even_with_identical_redaction_wins_over_ai(self) -> None:
+        profile = memory_profile_path()
+        profile.write_text("# /home/example/old")
+
+        def edit(*args: object, **kwargs: object) -> str:
+            profile.write_text("# /home/example/new")
+            return "# Obsolete"
+
+        with patch("tonepath.cli.consolidate_memory_with_llm", side_effect=edit):
+            result = self.consolidate()
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("changed", result.output)
+        self.assertEqual(profile.read_text(), "# /home/example/new")
+        self.assertIsNone(self.store.get_app_state("memory:last_consolidated_sequence"))
+
+    def test_erasure_prevents_late_profile_even_after_reusing_note_id(self) -> None:
+        def reset(*args: object, **kwargs: object) -> str:
+            result = execute_privacy_delete(plan_privacy_delete(("memory",)))
+            self.assertFalse(result.failed)
+            self.assertEqual(add_memory_log("first note")["id"], "mem-000001")
+            return "# Obsolete"
+
+        with patch("tonepath.cli.consolidate_memory_with_llm", side_effect=reset):
+            result = self.consolidate()
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("changed", result.output)
+        self.assertFalse(memory_profile_path().exists())
+        self.assertFalse((self.home / "cache/memory").exists())
+        self.assertIsNone(self.store.get_app_state("memory:last_consolidated_sequence"))
+
+    def test_reset_during_suggest_never_recreates_suggestions(self) -> None:
+        for category in ("memory", "personalization"):
+            with self.subTest(category=category):
+                def reset(*args: object, **kwargs: object) -> list[dict[str, object]]:
+                    self.assertFalse(execute_privacy_delete(plan_privacy_delete((category,))).failed)
+                    return []
+
+                with patch("tonepath.cli.memory_suggestions_from_llm", side_effect=reset):
+                    result = self.cli.invoke(app, ["memory", "suggest", "--llm", "--confirm"])
+                self.assertNotEqual(result.exit_code, 0)
+                self.assertIn("changed", result.output)
+                self.assertFalse((self.home / "cache/profile").exists())
+                self.assertFalse((self.home / "cache/memory").exists())
+
+    def test_append_is_left_for_next_run_and_late_summary_cannot_roll_back_progress(self) -> None:
+        def append(*args: object, **kwargs: object) -> str:
+            add_memory_log("second note")
+            return "# First"
+
+        with patch("tonepath.cli.consolidate_memory_with_llm", side_effect=append):
+            self.assertEqual(self.consolidate().exit_code, 0)
+        evidence = build_memory_evidence(self.store)
+        self.assertEqual([note["body"] for note in evidence["new_memory_logs"]], ["second note"])
+
+        def finish_newer(*args: object, **kwargs: object) -> str:
+            add_memory_log("third note")
+            with patch("tonepath.cli.consolidate_memory_with_llm", return_value="# Newer"):
+                self.assertEqual(self.consolidate().exit_code, 0)
+            return "# Older"
+
+        with patch("tonepath.cli.consolidate_memory_with_llm", side_effect=finish_newer):
+            result = self.consolidate()
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("changed", result.output)
+        self.assertIn("# Newer", memory_profile_path().read_text())
+        self.assertEqual(self.store.get_app_state("memory:last_consolidated_sequence"), "3")
 
 
 class MemoryCliTest(unittest.TestCase):

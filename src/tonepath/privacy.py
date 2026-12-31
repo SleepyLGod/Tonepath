@@ -21,6 +21,7 @@ from tonepath.memory import (
     LAST_CONSOLIDATED_SEQUENCE_KEY,
     PRIVATE_DIR_MODE,
     PRIVATE_FILE_MODE,
+    memory_lock,
     read_memory_logs,
     redact_memory_records,
     redact_memory_text,
@@ -517,6 +518,13 @@ def execute_privacy_delete(
 ) -> PrivacyDeleteResult:
     """Execute a current deletion plan and report each component independently."""
 
+    if config.data_dir().exists() and {"memory", "personalization"}.intersection(plan.categories):
+        with memory_lock():
+            return _execute_privacy_delete(plan, store)
+    return _execute_privacy_delete(plan, store)
+
+
+def _execute_privacy_delete(plan: PrivacyDeletePlan, store: TonepathStore | None) -> PrivacyDeleteResult:
     current = plan_privacy_delete(plan.categories, store=store)
     if current.fingerprint != plan.fingerprint:
         raise RuntimeError("Privacy data changed since the preview; refresh the plan and confirm again.")

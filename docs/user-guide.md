@@ -599,6 +599,8 @@ Update the Markdown profile from new logs with explicit LLM opt-in:
 uv run tonepath memory consolidate --llm --confirm
 ```
 
+You can keep adding notes while AI is working. New notes wait for the next summary. If you save an edit to the profile, finish another summary, or clear Memory or Personalization before the reply arrives, Tonepath discards the outdated result. Review the current notes before retrying.
+
 Generate pending profile suggestions from the memory profile, new logs, and feedback evidence. Viewing the list stays local. Pressing `g` in the Suggestions table requests AI generation when enabled. Feedback includes state labels instead of previous Request text. Tonepath filters recognizable credentials and local paths, but avoid putting secrets in notes or metadata.
 
 ```bash
