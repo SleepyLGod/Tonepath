@@ -73,7 +73,7 @@ class CliAnalyzeTest(unittest.TestCase):
                 )
                 store.close()
 
-                with patch("tonepath.analysis.decode_pcm_with_ffmpeg", return_value=None):
+                with patch("tonepath.audio.decode_pcm_with_ffmpeg", return_value=None):
                     result = CliRunner().invoke(app, ["analyze", "--features", "vocalness"])
 
                 self.assertEqual(result.exit_code, 0, result.output)
@@ -106,7 +106,7 @@ class CliAnalyzeTest(unittest.TestCase):
                 )
                 store.close()
 
-                with patch("tonepath.analysis.shutil.which", return_value=None):
+                with patch("tonepath.audio.shutil.which", return_value=None):
                     result = CliRunner().invoke(app, ["analyze", "--features", "vocalness", "--method", "demucs-cli"])
 
                 self.assertNotEqual(result.exit_code, 0)
@@ -134,7 +134,7 @@ class CliAnalyzeTest(unittest.TestCase):
                 )
                 store.close()
 
-                with patch("tonepath.analysis.shutil.which", return_value=None):
+                with patch("tonepath.audio.shutil.which", return_value=None):
                     result = CliRunner().invoke(app, ["analyze", "--features", "vocalness", "--method", "audio-separator"])
 
                 self.assertNotEqual(result.exit_code, 0)
@@ -179,33 +179,26 @@ class CliAnalyzeTest(unittest.TestCase):
                 self.assertIn("energy=", result.output)
                 self.assertIn("bpm=100.0", result.output)
 
-    def test_analyze_tags_missing_reports_clear_error(self) -> None:
+    def test_invalid_analysis_options_do_not_create_a_database(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"TONEPATH_HOME": str(Path(tmp) / "home")}):
-                store = TonepathStore()
-                path = Path(tmp) / "song.mp3"
-                path.write_bytes(b"not decoded as audio")
-                store.upsert_track(
-                    Track(
-                        id=None,
-                        path=path,
-                        file_hash="hash",
-                        mtime=1.0,
-                        title="song",
-                        artist="artist",
-                        album=None,
-                        genre=None,
-                        duration=None,
-                        format="mp3",
-                    )
-                )
-                store.close()
+            for index, args in enumerate((
+                ["--features", "sections", "--method", "spectral"],
+                ["--features", "mir"],
+                ["--force", "--only-missing"],
+                ["--limit", "0"],
+            )):
+                home = Path(tmp) / str(index)
+                with self.subTest(args=args), patch.dict(os.environ, {"TONEPATH_HOME": str(home)}):
+                    result = CliRunner().invoke(app, ["analyze", *args])
+                    self.assertEqual(result.exit_code, 2, result.output)
+                    self.assertFalse(home.exists())
 
-                with patch("tonepath.analysis.ensure_essentia_tagging_available", side_effect=RuntimeError("TensorFlow model support")):
-                    result = CliRunner().invoke(app, ["analyze", "--features", "tags", "--method", "essentia"])
-
-                self.assertNotEqual(result.exit_code, 0)
-                self.assertIn("TensorFlow model support", result.output)
+    def test_legacy_tag_method_points_to_working_backend(self) -> None:
+        with patch("tonepath.cli.TonepathStore") as store:
+            result = CliRunner().invoke(app, ["analyze", "--features", "tags", "--method", "essentia"])
+        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertIn("essentia-tf", plain_output(result.output))
+        store.assert_not_called()
 
     def test_analyze_tags_essentia_tf_command_is_supported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,7 +286,7 @@ class CliAnalyzeTest(unittest.TestCase):
                     )
                 store.close()
 
-                with patch("tonepath.analysis.decode_pcm_with_ffmpeg", return_value=None):
+                with patch("tonepath.audio.decode_pcm_with_ffmpeg", return_value=None):
                     result = CliRunner().invoke(app, ["analyze", "--features", "vocalness", "--limit", "1"])
 
                 self.assertEqual(result.exit_code, 0, result.output)

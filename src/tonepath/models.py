@@ -16,6 +16,17 @@ TimeMode = Literal["default", "duration", "arrival"]
 PREFERENCE_REASON_PREFIXES = ("profile rule:", "you liked this track", "previous local feedback")
 EnrichmentTier = Literal["local", "features", "online"]
 
+# Persisted voice sources are also used to weigh evidence at selection time.
+ESSENTIA_VOICE_FEATURE_SOURCE = "model-essentia-voice-instrumental"
+DEMUCS_FEATURE_SOURCE = "model-demucs-cli"
+AUDIO_SEPARATOR_FEATURE_SOURCE = "model-audio-separator"
+
+
+def loudness_to_unit(loudness: float) -> float:
+    """Map whole-track loudness into Tonepath's rough 0..1 intensity range."""
+
+    return min(max((loudness + 30.0) / 30.0, 0.0), 1.0)
+
 
 @dataclass(frozen=True)
 class Track:

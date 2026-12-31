@@ -307,15 +307,7 @@ If you want both optional stacks in the same project environment:
 uv sync --extra mir --extra models
 ```
 
-Experimental tagging boundary:
-
-```bash
-uv run tonepath analyze --features tags --method essentia --limit 20
-```
-
-Tagging is intentionally not advertised as ready in the default environment. When unavailable, Tonepath fails clearly instead of falling back to guessed tags.
-
-Workspace-local TensorFlow tagging runtime:
+For music tags use `--method essentia-tf`. Plain `essentia` provides MIR descriptors, not a tagging model.
 
 ```bash
 uv run tonepath models doctor

@@ -24,7 +24,7 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised before dependency install
     raise RuntimeError("Tonepath CLI dependencies are missing. Run `uv sync` first.") from exc
 
-from tonepath.analysis import ANALYSIS_FEATURES, AnalysisProgress, analyze_library
+from tonepath.analysis import AnalysisProgress, analyze_library, resolve_analysis_method
 from tonepath.db import TonepathStore
 from tonepath.display import clean_metadata_text, display_artist, display_label, display_relative_path, display_title, path_timing
 from tonepath.doctor import run_doctor
@@ -898,23 +898,9 @@ def analyze(
 ) -> None:
     """Run local audio feature analysis for scanned tracks."""
 
-    if features not in ANALYSIS_FEATURES:
-        raise typer.BadParameter("only basic, vocalness, mir, tags, affect, embedding, and sections are implemented")
-    if features == "vocalness" and method not in {None, "spectral", "audio-separator", "demucs-cli"}:
-        raise typer.BadParameter("only spectral, audio-separator, and demucs-cli vocalness methods are implemented")
-    if features == "mir" and method != "essentia":
-        raise typer.BadParameter("only essentia is supported for mir analysis")
-    if features == "tags" and method not in {"essentia", "essentia-tf"}:
-        raise typer.BadParameter("only essentia and essentia-tf are supported for tags analysis")
-    if features == "affect" and method != "essentia-tf":
-        raise typer.BadParameter("only essentia-tf is supported for affect analysis")
-    if features == "embedding" and method != "clap":
-        raise typer.BadParameter("only clap is supported for embedding analysis")
-    if features == "basic" and method not in {None, "spectral"}:
-        raise typer.BadParameter("--method is only supported with --features vocalness, mir, tags, affect, embedding, or sections")
-    store = TonepathStore()
     try:
-        try:
+        method = resolve_analysis_method(features, method, limit=limit, force=force, only_missing=only_missing)
+        with closing(TonepathStore()) as store:
             analyzed, skipped = analyze_library(
                 store,
                 features=features,
@@ -925,15 +911,11 @@ def analyze(
                 limit=limit,
                 progress=print_analysis_progress,
             )
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        except RuntimeError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        except KeyboardInterrupt as exc:
-            console.print("Analysis interrupted. Completed results were kept; rerun with --only-missing to resume.")
-            raise typer.Exit(code=130) from exc
-    finally:
-        store.close()
+    except (ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    except KeyboardInterrupt as exc:
+        console.print("Analysis interrupted. Completed results were kept; rerun with --only-missing to resume.")
+        raise typer.Exit(code=130) from exc
     console.print(f"Analyzed {analyzed} track(s); skipped {skipped} track(s).")
 
 

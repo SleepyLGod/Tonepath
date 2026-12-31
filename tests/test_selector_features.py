@@ -3,9 +3,11 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from tonepath.analysis import AUDIO_SEPARATOR_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE
 from tonepath.db import TonepathStore
-from tonepath.models import EnrichmentRecord, ProfileRule, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
+from tonepath.models import (
+    AUDIO_SEPARATOR_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE,
+    EnrichmentRecord, ProfileRule, SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures,
+)
 from tonepath.selector import score_track, select_path
 
 

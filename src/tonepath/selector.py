@@ -8,18 +8,13 @@ from dataclasses import replace
 from math import isfinite
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
-from tonepath.analysis import (
-    AUDIO_SEPARATOR_FEATURE_SOURCE,
-    DEMUCS_FEATURE_SOURCE,
-    ESSENTIA_VOICE_FEATURE_SOURCE,
-    loudness_to_unit,
-)
 from tonepath.db import TonepathStore
 from tonepath.display import canonical_track_key
 from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import (
+    AUDIO_SEPARATOR_FEATURE_SOURCE, DEMUCS_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE,
     CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
-    SessionPlan, SessionPhase, SessionRequest, Track, TrackFeatures,
+    SessionPlan, SessionPhase, SessionRequest, Track, TrackFeatures, loudness_to_unit,
 )
 from tonepath.readiness import prepared_ids
 from tonepath.scanner import file_available

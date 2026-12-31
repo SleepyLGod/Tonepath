@@ -216,7 +216,8 @@ local evidence pack -> LLM/Codex suggestion -> validation -> pending suggestion 
 Keep modules simple and bounded:
 
 - `scanner.py`: discover local tracks and read metadata.
-- `analysis.py`: extract audio facts and model-derived features.
+- `analysis.py`: select tracks for offline analysis, merge measurements and store evidence.
+- `audio.py`: decode local audio, estimate signal features and run optional stem separation.
 - `planner.py`: parse intent and build state-transition phases.
 - `selector.py`: score candidates from audio and metadata evidence, explicit track reactions, and applied profile rules.
 - `profile.py`: build profile evidence, generate suggestions, and apply profile rules.

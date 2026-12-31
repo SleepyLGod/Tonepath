@@ -10,23 +10,22 @@ from tonepath.analysis import (
     ESSENTIA_AFFECT_FEATURE_SOURCE,
     ESSENTIA_MIR_FEATURE_SOURCE,
     ESSENTIA_TF_TAGS_FEATURE_SOURCE,
-    ESSENTIA_TAGS_FEATURE_SOURCE,
-    ESSENTIA_VOICE_FEATURE_SOURCE,
     analyze_library,
     analyze_track_affect,
     analyze_track_mir,
     analyze_track_tags,
     analyze_track_basic,
     analyze_track_vocalness,
+)
+from tonepath.audio import (
     analyze_with_ffmpeg,
     analyze_vocalness_with_audio_separator,
     analyze_vocalness_with_demucs,
     estimate_bpm,
     estimate_vocalness,
-    loudness_to_unit,
 )
 from tonepath.db import TonepathStore
-from tonepath.models import Track, TrackFeatures
+from tonepath.models import ESSENTIA_VOICE_FEATURE_SOURCE, Track, TrackFeatures, loudness_to_unit
 from tonepath.scanner import fingerprint, read_track
 
 
@@ -63,6 +62,41 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(skipped, 1)
             store.close()
 
+    def test_complete_mir_pass_needs_no_backend_until_forced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = TonepathStore(Path(tmp) / "tonepath.db")
+            self.addCleanup(store.close)
+            path = Path(tmp) / "song.wav"
+            write_wave(path, amplitude=9000)
+            track_id = store.upsert_track(read_track(path))
+            store.upsert_features(TrackFeatures(track_id, bpm=95, loudness=-15, energy=0.5))
+            with patch("tonepath.analysis.import_essentia_standard", side_effect=RuntimeError("missing MIR")):
+                self.assertEqual(analyze_library(store, "mir", "essentia", changed_only=True), (0, 1))
+                with self.assertRaisesRegex(RuntimeError, "missing MIR"):
+                    analyze_library(store, "mir", "essentia", force=True)
+
+    def test_inconclusive_local_pass_preserves_measured_values_and_source(self) -> None:
+        track = track_for(Path("unknown.mp3"), "unknown", track_id=1)
+        existing = TrackFeatures(1, bpm=100, energy=0.5, loudness=-15, vocalness=0.12,
+                                 feature_source=ESSENTIA_VOICE_FEATURE_SOURCE, confidence="high")
+        with patch("tonepath.audio.decode_pcm_with_ffmpeg", return_value=None):
+            self.assertEqual(analyze_track_vocalness(track, existing), existing)
+        with patch("tonepath.audio.analyze_with_ffmpeg", return_value=None):
+            self.assertEqual(analyze_track_basic(track, existing), existing)
+
+    def test_wave_energy_uses_the_original_sample_width(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for width in (1, 2, 3, 4):
+            with self.subTest(width=width):
+                path = directory / f"{width}.wav"
+                with wave.open(str(path), "wb") as handle:
+                    handle.setparams((1, width, 8000, 0, "NONE", "not compressed"))
+                    half = 192 if width == 1 else 1 << (8 * width - 2)
+                    handle.writeframes(half.to_bytes(width, "little") * 800)
+                result = analyze_track_basic(track_for(path, path.name, track_id=1))
+                self.assertEqual(result.energy, 0.5)
+                self.assertAlmostEqual(result.loudness, -6.0206, places=4)
+
     def test_basic_analysis_updates_existing_feature_row(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "tone.wav"
@@ -81,7 +115,7 @@ class AnalysisTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "song.mp3"
             path.write_bytes(b"not decoded as audio")
-            with patch("tonepath.analysis.shutil.which", return_value=None):
+            with patch("tonepath.audio.shutil.which", return_value=None):
                 features = analyze_track_basic(track_for(path, "song.mp3", track_id=1))
             self.assertEqual(features.confidence, "low")
             self.assertIsNone(features.energy)
@@ -96,8 +130,8 @@ class AnalysisTest(unittest.TestCase):
                 returncode=0,
                 stderr="[Parsed_volumedetect_0] mean_volume: -18.4 dB\n",
             )
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
-                "tonepath.analysis.subprocess.run",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+                "tonepath.audio.subprocess.run",
                 return_value=result,
             ):
                 features = analyze_track_basic(track_for(path, "song.mp3", track_id=1))
@@ -120,8 +154,8 @@ class AnalysisTest(unittest.TestCase):
                 returncode=0,
                 stdout=samples_to_pcm_bytes(pulse_samples(11025, 120.0, 20.0)),
             )
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
-                "tonepath.analysis.subprocess.run",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+                "tonepath.audio.subprocess.run",
                 side_effect=[volume, pcm],
             ):
                 features = analyze_track_basic(track_for(path, "song.mp3", track_id=1))
@@ -165,7 +199,7 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-            with patch("tonepath.analysis.decode_pcm_with_ffmpeg", return_value=voiced_like_samples(11025, 12.0)):
+            with patch("tonepath.audio.decode_pcm_with_ffmpeg", return_value=voiced_like_samples(11025, 12.0)):
                 analyzed, skipped = analyze_library(store, features="vocalness")
 
             features = store.get_features(track_id)
@@ -219,7 +253,7 @@ class AnalysisTest(unittest.TestCase):
                 feature_source="basic-local-analysis",
                 confidence="medium",
             )
-            with patch("tonepath.analysis.decode_pcm_with_ffmpeg", return_value=None):
+            with patch("tonepath.audio.decode_pcm_with_ffmpeg", return_value=None):
                 features = analyze_track_vocalness(track_for(path, "song.mp3", track_id=1), existing)
             self.assertIsNone(features.vocalness)
             self.assertEqual(features.bpm, 100.0)
@@ -233,7 +267,7 @@ class AnalysisTest(unittest.TestCase):
             write_wave(path, amplitude=9000)
             store.upsert_track(track_for(path, "song.wav"))
 
-            with patch("tonepath.analysis.shutil.which", return_value=None):
+            with patch("tonepath.audio.shutil.which", return_value=None):
                 with self.assertRaisesRegex(RuntimeError, "demucs"):
                     analyze_library(store, features="vocalness", method="demucs-cli")
             row = store.conn.execute("SELECT COUNT(*) AS count FROM track_features").fetchone()
@@ -247,7 +281,7 @@ class AnalysisTest(unittest.TestCase):
             write_wave(path, amplitude=9000)
             store.upsert_track(track_for(path, "song.wav"))
 
-            with patch("tonepath.analysis.shutil.which", return_value=None):
+            with patch("tonepath.audio.shutil.which", return_value=None):
                 with self.assertRaisesRegex(RuntimeError, "uv sync --extra models"):
                     analyze_library(store, features="vocalness", method="audio-separator")
             row = store.conn.execute("SELECT COUNT(*) AS count FROM track_features").fetchone()
@@ -334,16 +368,16 @@ class AnalysisTest(unittest.TestCase):
             )
 
             with patch(
-                "tonepath.analysis.ensure_essentia_tagging_available",
+                "tonepath.analysis.ensure_essentia_tf_runtime",
                 return_value=None,
             ), patch(
-                "tonepath.analysis.extract_tags_with_essentia",
+                "tonepath.analysis.run_essentia_tf_tags",
                 return_value={
                     "vocalness": 0.18,
                     "tags": [("mood/theme---focus", 0.82), ("instrument---piano", 0.61)],
                 },
             ):
-                analyzed, skipped = analyze_library(store, features="tags", method="essentia", force=True)
+                analyzed, skipped = analyze_library(store, features="tags", method="essentia-tf", force=True)
 
             features = store.get_features(track_id)
             self.assertEqual(analyzed, 1)
@@ -355,7 +389,7 @@ class AnalysisTest(unittest.TestCase):
             fields = {record.field: record.value for record in enrichment}
             self.assertEqual(fields["tag:mood/theme---focus"], "0.82")
             self.assertEqual(fields["tag:instrument---piano"], "0.61")
-            self.assertTrue(all(record.source == ESSENTIA_TAGS_FEATURE_SOURCE for record in enrichment))
+            self.assertTrue(all(record.source == ESSENTIA_TF_TAGS_FEATURE_SOURCE for record in enrichment))
             store.close()
 
     def test_essentia_tf_tag_analysis_maps_voice_and_tags(self) -> None:
@@ -432,7 +466,7 @@ class AnalysisTest(unittest.TestCase):
             path.write_bytes(b"fake")
 
             with patch(
-                "tonepath.analysis.extract_affect_with_essentia_tf",
+                "tonepath.analysis.run_essentia_tf_affect",
                 return_value={"arousal": 0.4, "valence": 0.6, "tags": [["happy", 0.8]]},
             ):
                 features, enrichment = analyze_track_affect(track_for(path, "song.mp3", track_id=1))
@@ -457,8 +491,8 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.analyze_vocalness_with_audio_separator",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.analyze_vocalness_with_audio_separator",
                 return_value=0.9,
             ):
                 analyzed, skipped = analyze_library(store, features="vocalness", method="audio-separator")
@@ -491,10 +525,10 @@ class AnalysisTest(unittest.TestCase):
                 write_wave(output_root / "song_(Vocals).wav", amplitude=6000)
                 return subprocess.CompletedProcess(command, returncode=0)
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=root,
-            ), patch("tonepath.analysis.subprocess.run", side_effect=fake_run):
+            ), patch("tonepath.audio.subprocess.run", side_effect=fake_run):
                 features = analyze_track_vocalness(track, existing, method="audio-separator")
 
             self.assertEqual(features.feature_source, "model-audio-separator")
@@ -521,10 +555,10 @@ class AnalysisTest(unittest.TestCase):
             )
             result = subprocess.CompletedProcess(args=[], returncode=1)
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=root,
-            ), patch("tonepath.analysis.subprocess.run", return_value=result):
+            ), patch("tonepath.audio.subprocess.run", return_value=result):
                 features = analyze_track_vocalness(track, existing, method="audio-separator")
 
             self.assertEqual(features.vocalness, 0.22)
@@ -536,10 +570,10 @@ class AnalysisTest(unittest.TestCase):
             path = Path(tmp) / "song.wav"
             write_wave(path, amplitude=12000)
             result = subprocess.CompletedProcess(args=[], returncode=0)
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=Path(tmp),
-            ), patch("tonepath.analysis.subprocess.run", return_value=result):
+            ), patch("tonepath.audio.subprocess.run", return_value=result):
                 self.assertIsNone(analyze_vocalness_with_audio_separator(path))
 
     def test_model_analysis_skips_existing_same_source_by_default(self) -> None:
@@ -557,8 +591,8 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.analyze_vocalness_with_audio_separator",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.analyze_vocalness_with_audio_separator",
                 side_effect=AssertionError("should not re-run"),
             ):
                 analyzed, skipped = analyze_library(store, features="vocalness", method="audio-separator")
@@ -582,8 +616,8 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.analyze_vocalness_with_audio_separator",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.analyze_vocalness_with_audio_separator",
                 return_value=0.6,
             ):
                 analyzed, skipped = analyze_library(store, features="vocalness", method="audio-separator", force=True)
@@ -602,7 +636,7 @@ class AnalysisTest(unittest.TestCase):
                 write_wave(path, amplitude=12000)
                 store.upsert_track(track_for(path, f"song-{index}.wav"))
 
-            with patch("tonepath.analysis.decode_wave_pcm", return_value=(voiced_like_samples(11025, 12.0), 11025)):
+            with patch("tonepath.audio.decode_wave_pcm", return_value=(voiced_like_samples(11025, 12.0), 11025, 2)):
                 analyzed, skipped = analyze_library(store, features="vocalness", limit=2)
 
             rows = store.conn.execute("SELECT COUNT(*) AS count FROM track_features").fetchone()
@@ -790,8 +824,8 @@ class AnalysisTest(unittest.TestCase):
                 write_wave(path, amplitude=12000)
                 track_ids.append(store.upsert_track(track_for(path, f"song-{index}.wav")))
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.analyze_vocalness_with_audio_separator",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.analyze_vocalness_with_audio_separator",
                 side_effect=[0.2, RuntimeError("separator failed"), 0.8],
             ):
                 analyzed, skipped = analyze_library(store, features="vocalness", method="audio-separator")
@@ -812,8 +846,8 @@ class AnalysisTest(unittest.TestCase):
                 write_wave(path, amplitude=12000)
                 track_ids.append(store.upsert_track(track_for(path, f"song-{index}.wav")))
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/audio-separator"), patch(
-                "tonepath.analysis.analyze_vocalness_with_audio_separator",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/audio-separator"), patch(
+                "tonepath.audio.analyze_vocalness_with_audio_separator",
                 side_effect=[0.2, KeyboardInterrupt()],
             ):
                 with self.assertRaises(KeyboardInterrupt):
@@ -845,10 +879,10 @@ class AnalysisTest(unittest.TestCase):
                 write_wave(stem_dir / "vocals.wav", amplitude=6000)
                 return subprocess.CompletedProcess(command, returncode=0)
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/demucs"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/demucs"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=root,
-            ), patch("tonepath.analysis.subprocess.run", side_effect=fake_run):
+            ), patch("tonepath.audio.subprocess.run", side_effect=fake_run):
                 features = analyze_track_vocalness(track, existing, method="demucs-cli")
 
             self.assertEqual(features.feature_source, "model-demucs-cli")
@@ -875,10 +909,10 @@ class AnalysisTest(unittest.TestCase):
             )
             result = subprocess.CompletedProcess(args=[], returncode=1)
 
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/demucs"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/demucs"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=root,
-            ), patch("tonepath.analysis.subprocess.run", return_value=result):
+            ), patch("tonepath.audio.subprocess.run", return_value=result):
                 features = analyze_track_vocalness(track, existing, method="demucs-cli")
 
             self.assertEqual(features.vocalness, 0.22)
@@ -890,10 +924,10 @@ class AnalysisTest(unittest.TestCase):
             path = Path(tmp) / "song.wav"
             write_wave(path, amplitude=12000)
             result = subprocess.CompletedProcess(args=[], returncode=0)
-            with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/demucs"), patch(
-                "tonepath.analysis.config.ensure_data_dir",
+            with patch("tonepath.audio.shutil.which", return_value="/usr/bin/demucs"), patch(
+                "tonepath.audio.config.ensure_data_dir",
                 return_value=Path(tmp),
-            ), patch("tonepath.analysis.subprocess.run", return_value=result):
+            ), patch("tonepath.audio.subprocess.run", return_value=result):
                 self.assertIsNone(analyze_vocalness_with_demucs(path))
 
     def test_loudness_mapping_has_useful_music_range(self) -> None:
@@ -907,8 +941,8 @@ class AnalysisTest(unittest.TestCase):
             returncode=0,
             stderr="[Parsed_volumedetect_0] mean_volume: -24.0 dB\n",
         )
-        with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
-            "tonepath.analysis.subprocess.run",
+        with patch("tonepath.audio.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+            "tonepath.audio.subprocess.run",
             return_value=result,
         ):
             for suffix in (".mp3", ".flac", ".m4a", ".wav"):
@@ -918,8 +952,8 @@ class AnalysisTest(unittest.TestCase):
 
     def test_ffmpeg_analysis_returns_none_for_unreadable_output(self) -> None:
         result = subprocess.CompletedProcess(args=[], returncode=1, stderr="invalid data")
-        with patch("tonepath.analysis.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
-            "tonepath.analysis.subprocess.run",
+        with patch("tonepath.audio.shutil.which", return_value="/usr/bin/ffmpeg"), patch(
+            "tonepath.audio.subprocess.run",
             return_value=result,
         ):
             features = analyze_with_ffmpeg(Path("/tmp/song.mp3"))
