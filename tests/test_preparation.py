@@ -10,8 +10,9 @@ from unittest.mock import MagicMock, patch
 from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.display import METADATA_ARTIST_FIELD, METADATA_TITLE_FIELD
-from tonepath.models import EnrichmentRecord, TrackFeatures
+from tonepath.models import ESSENTIA_VOICE_FEATURE_SOURCE, EnrichmentRecord, TrackFeatures
 from tonepath.preparation import PreparationOptions, ScanSummary, resolve_prepare_mode, run_preparation, scan_library
+from tonepath.readiness import prepared_ids
 from tests.test_analysis import write_wave
 
 
@@ -175,6 +176,35 @@ class ScanMoveTest(unittest.TestCase):
 
 
 class PreparationServiceTest(unittest.TestCase):
+    def test_prepare_repairs_incomplete_tag_evidence_without_reprocessing_ready_tracks(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(root / "home")}))
+        music = root / "music"
+        music.mkdir()
+        for name in ("missing-tags", "missing-voice", "complete"):
+            (music / f"{name}.mp3").write_bytes(b"audio")
+        with closing(TonepathStore()) as store:
+            scan_library(store, (music,))
+            for track in store.list_tracks():
+                store.upsert_features(TrackFeatures(
+                    track.id, bpm=100, loudness=-15, energy=0.5, feature_source=ESSENTIA_VOICE_FEATURE_SOURCE,
+                    vocalness=None if track.title == "missing-voice" else 0.0,
+                ))
+                if track.title != "missing-tags":
+                    store.upsert_enrichment(EnrichmentRecord(track.id, "tag:voice", "0", "features", "model", "high"))
+            self.assertEqual(len(prepared_ids(store, store.list_tracks(), require_tags=True)), 1)
+            self.assertEqual(len(prepared_ids(store, store.list_tracks(), require_tags=False)), 3)
+
+        with patch("tonepath.preparation.model_runtime_status", return_value=SimpleNamespace(ready=True, affect_ready=False)), patch(
+            "tonepath.analysis.ensure_essentia_tf_runtime"
+        ), patch("tonepath.analysis.run_essentia_tf_tags", return_value={"vocalness": 0.0, "tags": [["voice", 0.0]]}) as tags:
+            options = PreparationOptions(paths=(music,))
+            self.assertEqual(run_preparation(options).status.tagged_mir, 3)
+            self.assertEqual(run_preparation(options).status.tagged_mir, 3)
+            self.assertCountEqual([call.args[0].stem for call in tags.call_args_list], ["missing-tags", "missing-voice"])
+        with closing(TonepathStore()) as store:
+            self.assertEqual(len(prepared_ids(store, store.list_tracks(), require_tags=True)), 3)
+
     def test_prepare_skips_retired_directory_even_when_it_needs_analysis(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(tmp / "home")}))

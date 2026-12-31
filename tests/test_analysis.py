@@ -13,7 +13,6 @@ from tonepath.analysis import (
     analyze_library,
     analyze_track_affect,
     analyze_track_mir,
-    analyze_track_tags,
     analyze_track_basic,
     analyze_track_vocalness,
 )
@@ -25,7 +24,7 @@ from tonepath.audio import (
     estimate_vocalness,
 )
 from tonepath.db import TonepathStore
-from tonepath.models import ESSENTIA_VOICE_FEATURE_SOURCE, Track, TrackFeatures, loudness_to_unit
+from tonepath.models import ESSENTIA_VOICE_FEATURE_SOURCE, EnrichmentRecord, Track, TrackFeatures, loudness_to_unit
 from tonepath.scanner import fingerprint, read_track
 
 
@@ -349,7 +348,7 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(features.vocalness, 0.2)
             self.assertEqual(features.bpm, 120.0)
 
-    def test_tag_analysis_maps_voice_and_tags(self) -> None:
+    def test_tag_analysis_upgrades_other_voice_estimates_even_with_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
             path = Path(tmp) / "song.mp3"
@@ -367,6 +366,9 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
+            store.upsert_enrichment(
+                EnrichmentRecord(track_id, "tag:voice", "0.7", "features", ESSENTIA_TF_TAGS_FEATURE_SOURCE, "high")
+            )
             with patch(
                 "tonepath.analysis.ensure_essentia_tf_runtime",
                 return_value=None,
@@ -377,7 +379,7 @@ class AnalysisTest(unittest.TestCase):
                     "tags": [("mood/theme---focus", 0.82), ("instrument---piano", 0.61)],
                 },
             ):
-                analyzed, skipped = analyze_library(store, features="tags", method="essentia-tf", force=True)
+                analyzed, skipped = analyze_library(store, features="tags", method="essentia-tf", changed_only=True)
 
             features = store.get_features(track_id)
             self.assertEqual(analyzed, 1)
@@ -740,7 +742,7 @@ class AnalysisTest(unittest.TestCase):
             self.assertEqual(features.vocalness, 0.12)
             store.close()
 
-    def test_changed_only_skips_complete_unchanged_tags(self) -> None:
+    def test_complete_tags_skip_backend_unless_forced(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
             path = Path(tmp) / "song.mp3"
@@ -758,14 +760,18 @@ class AnalysisTest(unittest.TestCase):
                 )
             )
 
-            with patch("tonepath.analysis.ensure_essentia_tf_runtime", return_value=None), patch(
-                "tonepath.analysis.run_essentia_tf_tags",
+            store.upsert_enrichment(
+                EnrichmentRecord(track_id, "tag:voice", "0.1", "features", ESSENTIA_TF_TAGS_FEATURE_SOURCE, "high")
+            )
+            with patch("tonepath.analysis.ensure_essentia_tf_runtime") as backend, patch(
+                "tonepath.analysis.run_essentia_tf_tags", return_value={"vocalness": 0.2, "tags": [["voice", 0.2]]}
             ) as run_tags:
-                analyzed, skipped = analyze_library(store, features="tags", method="essentia-tf", changed_only=True)
-
-            self.assertEqual(analyzed, 0)
-            self.assertEqual(skipped, 1)
-            run_tags.assert_not_called()
+                for options in ({}, {"changed_only": True}, {"only_missing": True}):
+                    self.assertEqual(analyze_library(store, "tags", "essentia-tf", **options), (0, 1))
+                backend.assert_not_called()
+                self.assertEqual(analyze_library(store, "tags", "essentia-tf", force=True), (1, 0))
+                run_tags.assert_called_once_with(path.resolve())
+                self.assertEqual(store.get_features(track_id).vocalness, 0.2)
             store.close()
 
     def test_changed_only_processes_missing_affect_features(self) -> None:

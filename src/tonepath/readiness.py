@@ -14,7 +14,7 @@ from tonepath.db import TonepathStore
 from tonepath.display import dirty_metadata_issues, display_label, display_relative_path, duplicate_track_count
 from tonepath.library import library_scope
 from tonepath.model_runtime import model_runtime_status
-from tonepath.models import Track
+from tonepath.models import ESSENTIA_VOICE_FEATURE_SOURCE, Track
 from tonepath.scanner import file_available
 
 
@@ -55,25 +55,42 @@ def requires_tags(runtime_ready: bool, settings: tonepath_config.TonepathConfig)
     return runtime_ready and settings.models.mode != "fast"
 
 
+_COVERAGE_SQL = """
+    SELECT t.id, f.feature_source, f.track_id IS NOT NULL AS features, f.vocalness IS NOT NULL AS vocalness,
+           f.energy IS NOT NULL AND f.loudness IS NOT NULL AND f.bpm IS NOT NULL AS mir,
+           f.arousal_estimate IS NOT NULL AND f.valence_estimate IS NOT NULL AS affect,
+           EXISTS (SELECT 1 FROM track_enrichment e WHERE e.track_id = t.id AND e.field LIKE 'tag:%') AS tags
+    FROM tracks t
+    LEFT JOIN track_features f ON f.track_id = t.id
+"""
+
+
 def _coverage(store: TonepathStore, tracks: list[Track]) -> dict[int, sqlite3.Row]:
     active_ids = {track.id for track in tracks}
-    rows = store.conn.execute(
-        """
-        SELECT t.id, f.track_id IS NOT NULL AS features, f.vocalness IS NOT NULL AS vocalness,
-               f.energy IS NOT NULL AND f.loudness IS NOT NULL AND f.bpm IS NOT NULL AS mir,
-               f.arousal_estimate IS NOT NULL AND f.valence_estimate IS NOT NULL AS affect,
-               EXISTS (SELECT 1 FROM track_enrichment e WHERE e.track_id = t.id AND e.field LIKE 'tag:%') AS tags
-        FROM tracks t
-        LEFT JOIN track_features f ON f.track_id = t.id
-        """
-    )
+    rows = store.conn.execute(_COVERAGE_SQL)
     return {row["id"]: row for row in rows if row["id"] in active_ids}
+
+
+def _has_tag_evidence(row: sqlite3.Row) -> bool:
+    return bool(row["vocalness"] and row["tags"])
+
+
+def analysis_complete(store: TonepathStore, track_id: int, stage: str) -> bool:
+    """Check one preparation stage against the recording after any file refresh."""
+
+    row = store.conn.execute(_COVERAGE_SQL + " WHERE t.id = ?", (track_id,)).fetchone()
+    if row is None:
+        return False
+    if stage == "tags":
+        # Playback can use other voice estimates; preparation still upgrades them.
+        return _has_tag_evidence(row) and row["feature_source"] == ESSENTIA_VOICE_FEATURE_SOURCE
+    return bool(row[stage])
 
 
 def _prepared_ids(coverage: dict[int, sqlite3.Row], require_tags: bool) -> set[int]:
     return {
         track_id for track_id, row in coverage.items()
-        if row["mir"] and (not require_tags or (row["vocalness"] and row["tags"]))
+        if row["mir"] and (not require_tags or _has_tag_evidence(row))
     }
 
 

@@ -29,6 +29,7 @@ from tonepath.models import (
     AUDIO_SEPARATOR_FEATURE_SOURCE, DEMUCS_FEATURE_SOURCE, ESSENTIA_VOICE_FEATURE_SOURCE,
     EnrichmentRecord, Track, TrackFeatures, loudness_to_unit,
 )
+from tonepath.readiness import analysis_complete
 from tonepath.scanner import audio_fingerprint, fingerprint, read_track
 from tonepath.sections import extract_loudness_sections, section_record, voice_summary
 
@@ -152,7 +153,7 @@ def analyze_library(
             elif features == "mir":
                 result, enrichment = analyze_track_mir(track, existing, method=method)
             elif features == "tags":
-                result, enrichment = analyze_track_tags(track, existing, method=method, force=force)
+                result, enrichment = analyze_track_tags(track, existing, method=method)
             elif features == "affect":
                 result, enrichment = analyze_track_affect(track, existing, method=method)
             else:
@@ -185,6 +186,7 @@ def select_tracks_for_analysis(
 ) -> tuple[list[Track], int]:
     """Return tracks eligible for the requested local analysis pass."""
 
+    incremental = only_missing or changed_only
     selected: list[Track] = []
     skipped = 0
     tracks, _ = library_scope(store, roots=roots)
@@ -194,16 +196,7 @@ def select_tracks_for_analysis(
             continue
         # Standalone analyze can run without a preceding scan.
         track = refresh_track_if_changed(store, track)
-        if force:
-            needed = True
-        elif features == "sections":
-            field = "sections:voice" if method == "essentia-tf" else "sections:loudness"
-            needed = not (only_missing or changed_only) or not any(
-                r.field == field and r.tier == "features" for r in store.list_enrichment(track.id)
-            )
-        else:
-            needed = track_needs_analysis(track, store.get_features(track.id), features, method, only_missing, changed_only)
-        if not needed:
+        if not force and not track_needs_analysis(store, track, features, method, incremental):
             skipped += 1
             continue
         selected.append(track)
@@ -213,31 +206,35 @@ def select_tracks_for_analysis(
 
 
 def track_needs_analysis(
+    store: TonepathStore,
     track: Track,
-    existing: TrackFeatures | None,
     features: str,
     method: str,
-    only_missing: bool,
-    changed_only: bool,
+    incremental: bool,
 ) -> bool:
     """Return whether one track should be analyzed in this pass."""
 
+    if track.id is None:
+        raise ValueError("Track must be persisted before analysis.")
+    if features in {"mir", "tags", "affect"}:
+        # Tagging skips complete tracks by default; MIR and affect do so only on incremental runs.
+        return (features != "tags" and not incremental) or not analysis_complete(store, track.id, features)
+    if features == "sections":
+        field = "sections:voice" if method == "essentia-tf" else "sections:loudness"
+        return not incremental or not any(
+            r.field == field and r.tier == "features" for r in store.list_enrichment(track.id)
+        )
     if features == "embedding":
         return clap_audio_embedding_missing(track)
-    if features == "tags":
-        return existing is None or existing.vocalness is None or existing.feature_source != ESSENTIA_VOICE_FEATURE_SOURCE
+    existing = store.get_features(track.id)
     if method in SEPARATOR_SOURCES and existing is not None:
         if existing.feature_source == ESSENTIA_VOICE_FEATURE_SOURCE:
             return False
         return existing.vocalness is None or existing.feature_source != SEPARATOR_SOURCES[method]
-    if existing is None or not (changed_only or only_missing):
+    if existing is None or not incremental:
         return True
     if features == "basic":
         return existing.energy is None or existing.loudness is None
-    if features == "mir":
-        return existing.energy is None or existing.loudness is None or existing.bpm is None
-    if features == "affect":
-        return existing.arousal_estimate is None or existing.valence_estimate is None
     return existing.vocalness is None
 
 
@@ -428,8 +425,6 @@ def analyze_track_tags(
     track: Track,
     existing: TrackFeatures | None = None,
     method: str = "essentia-tf",
-    *,
-    force: bool = False,
 ) -> tuple[TrackFeatures, list[EnrichmentRecord]]:
     """Analyze one track with optional local music-tagging models."""
 
@@ -437,9 +432,6 @@ def analyze_track_tags(
         raise ValueError("Track must be persisted before analysis.")
     resolve_analysis_method("tags", method)
     base = existing or TrackFeatures(track.id, feature_source=FEATURE_SOURCE)
-    if base.feature_source == ESSENTIA_VOICE_FEATURE_SOURCE and base.vocalness is not None and not force:
-        return base, []
-
     values = run_essentia_tf_tags(track.path)
     vocalness = number_or_none(values.get("vocalness"))
     features = base
