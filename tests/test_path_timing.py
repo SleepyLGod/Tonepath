@@ -15,6 +15,7 @@ from tonepath.db import TonepathStore
 from tonepath.display import measure_path
 from tonepath.experience import plan_from_llm_payload
 from tonepath.history import prepare_replay
+from tonepath.llm import sanitize_intent
 from tonepath.models import TrackFeatures
 from tonepath.planner import parse_request, plan_session
 from tonepath.selector import score_track, select_path
@@ -44,7 +45,7 @@ class RequestTimeTest(unittest.TestCase):
                 self.assertEqual(request.duration_sec, minutes * 60)
 
     def test_explicit_time_survives_smart_planning(self) -> None:
-        plan = plan_from_llm_payload("focus in 12 minutes", {"duration_min": 30})
+        plan = plan_from_llm_payload("focus in 12 minutes", {"duration_min": 30, "time_mode": "duration"})
         self.assertEqual(plan.request.time_mode, "arrival")
         self.assertEqual(plan.phases[-1].start_sec, 720)
         self.assertEqual(plan.request.duration_sec, 720)
@@ -55,6 +56,49 @@ class RequestTimeTest(unittest.TestCase):
             "source_state": "unspecified", "target_state": "focus", "constraints": [],
             "time_mode": "arrival", "duration_min": 12,
         })
+
+    def test_complete_time_phrase_sets_the_boundary(self) -> None:
+        for phrase in (
+            "1.5小时", "一个半小时", "1个半小时", "一小时半", "一小时三十分钟", "1小时 30 分钟",
+            "1h30m", "1.5 hours", "an hour and a half", "one and a half hours",
+            "1 hour 30 minutes", "one hour and thirty minutes",
+        ):
+            with self.subTest(phrase=phrase):
+                for prompt, kind in ((f"专注{phrase}", "duration"), (f"{phrase}后进入专注", "arrival"),
+                                     (f"focus for {phrase}", "duration"), (f"focus in {phrase}", "arrival")):
+                    request = parse_request(prompt)
+                    self.assertEqual((request.time_mode, request.duration_sec), (kind, 5400), prompt)
+
+    def test_fractional_times_and_separate_numbers(self) -> None:
+        for prompt, kind, minutes in (
+            ("专注一刻钟", "duration", 15),
+            ("一刻钟内进入专注", "arrival", 15),
+            ("四分之一小时后放松", "arrival", 15),
+            ("专注三刻钟", "duration", 45),
+            ("工作1/2小时", "duration", 30),
+            ("focus for 3/4 hour", "duration", 45),
+            ("focus for .5 hours", "duration", 30),
+            ("听一个半小时后停止播放", "duration", 90),
+            ("一个半小时以后进入专注", "arrival", 90),
+            ("stop in 20 minutes", "duration", 20),
+            ("focus in a quarter of an hour", "arrival", 15),
+            ("focus in a half hour", "arrival", 30),
+            ("focus for three quarters of an hour", "duration", 45),
+            ("专注一百二十分钟", "duration", 120),
+            ("半小时后停", "duration", 30),
+            ("半个钟头后专注", "arrival", 30),
+            ("工作两个半小时", "duration", 150),
+            ("一小时二十五分钟后开始工作", "arrival", 85),
+            ("focus for 0.75 hours", "duration", 45),
+            ("focus within 1 hour and 5 minutes", "arrival", 65),
+            ("focus for one hour, 10 minutes of rest later", "duration", 60),
+            ("120 bpm, 1.5 hours, 3 tracks", "duration", 90),
+            ("120 BPM，降低 5 分贝", "default", 30),
+            ("focus in 0 hours 20 minutes", "arrival", 20),
+        ):
+            with self.subTest(prompt=prompt):
+                request = parse_request(prompt)
+                self.assertEqual((request.time_mode, request.duration_sec), (kind, minutes * 60))
 
     def test_short_paths_have_ordered_boundaries(self) -> None:
         phases = plan_session("focus for 1 minute").phases
@@ -72,6 +116,18 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
         for i in range(18):
             track_id = add_track(self.store, tmp, f"song-{i:02}.mp3")
             self.store.upsert_features(TrackFeatures(track_id, energy=.4, bpm=90, loudness=-16, confidence="high"))
+
+    def test_smart_time_drives_the_queue_not_just_the_request(self) -> None:
+        for mode, reference in (("duration", "focus for 10 minutes"), ("arrival", "focus in 10 minutes")):
+            with self.subTest(mode=mode):
+                reply = sanitize_intent({"duration_min": 10, "time_mode": mode})
+                plan = plan_from_llm_payload("focus", reply)
+                actual = select_path(self.store, plan)
+                self.assertEqual(actual, select_path(self.store, plan_session(reference)))
+                self.assertEqual(measure_path(plan, actual).difference_sec, 0)
+        self.assertEqual(plan_from_llm_payload("focus", {"duration_min": 10}).request.time_mode, "duration")
+        for reply in ({"time_mode": "arrival"}, {"duration_min": False}, {"duration_min": 0}):
+            self.assertEqual(plan_from_llm_payload("focus", reply), plan_session("focus"))
 
     def test_duration_selects_whole_songs_and_preserves_explicit_count_mode(self) -> None:
         for minutes, count in ((1, 1), (6, 3), (20, 10), (30, 15), (60, 18)):

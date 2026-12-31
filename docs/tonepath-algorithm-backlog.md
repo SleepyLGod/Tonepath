@@ -96,6 +96,12 @@ On the same 99 tracks and preferences, three of the 50 inputs changed track orde
 
 These fixtures test how Tonepath handles responses, not how often a provider understands a prompt. A supported but incorrect goal can still override the local one.
 
+## L3: One time goal, two meanings
+
+The local parser used to read the last digit of `1.5 hours` or stop at the first unit of a compound time. Smart could supply minutes without enabling timed selection. Both paths now pass the time and its meaning together. The selector still uses whole songs.
+
+On the same 99 eligible tracks, `专注1.5小时`, `专注一个半小时` and `专注一小时三十分钟` used to queue 299:34, 30:03 and 59:49 respectively. All now match the 22 songs and stages of `专注90分钟` (90:52). With an arrival goal instead, the first focus track starts at 89:44 and ends at 92:21. The original 55 intent cases, 25 pairs and 15 standard path reports were unchanged. These are queue timings, not measurements of a listener's state.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

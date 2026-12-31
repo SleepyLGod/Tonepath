@@ -103,7 +103,9 @@ def parse_prompt_with_llm(prompt: str, provider: str | None = None) -> dict[str,
                 "content": (
                     "Parse a music listening request into strict JSON only. "
                     "Do not infer audio facts, track facts, BPM, vocalness, genre, or artist metadata. "
-                    "Allowed keys: source_state, target_state, duration_min, constraints."
+                    "Allowed keys: source_state, target_state, duration_min, time_mode, constraints. "
+                    "Only include timing if the user specifies a time. Give whole minutes in duration_min "
+                    "and set time_mode to duration for total listening time or arrival for time to reach the goal."
                 ),
             },
             {"role": "user", "content": redact_memory_text(prompt)[0]},
@@ -163,6 +165,8 @@ def sanitize_intent(payload: dict[str, Any]) -> dict[str, Any]:
         minutes = int(minutes)
     if type(minutes) is int and 0 < minutes <= _MAX_DURATION_MIN:
         intent["duration_min"] = minutes
+        if payload.get("time_mode") in ("duration", "arrival"):
+            intent["time_mode"] = payload["time_mode"]
     constraints = payload.get("constraints")
     if isinstance(constraints, list):
         intent["constraints"] = [item.strip() for item in constraints if isinstance(item, str)]

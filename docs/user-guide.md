@@ -193,6 +193,7 @@ uv run tonepath start "from irritated to focused in 30 minutes, no vocals" --dry
 
 - `focus for 30 minutes` or `专注听半小时`: aim for about 30 minutes of music in total (`Target 30m`).
 - `focus in 30 minutes` or `半小时后进入专注`: aim to start the first focus song around minute 30 (`Goal at 30m`), then play that whole song. The queue will normally be longer than 30 minutes.
+- `1.5 hours`, `an hour and a half`, `一个半小时` and `一小时三十分钟` all mean 90 minutes. `一刻钟` means 15 minutes. Give one time goal per request.
 - With no explicit time, the default is still up to two songs per phase. Use `--limit-per-phase N` with `listen` or `start` to request fixed counts instead of timing.
 
 Tonepath uses whole songs. If a better fit runs a little past an internal transition, Tonepath can keep it rather than pick a weaker match to save a few seconds. Your requested end or arrival time takes priority over those internal transitions.
@@ -619,6 +620,8 @@ uv run tonepath parse --llm "我现在很烦，想半小时后进入写代码状
 LLM parsing uses DeepSeek or Qwen API keys from environment variables or `.env`. It only parses user intent; it must not invent BPM, vocalness, genre, artist metadata, or other audio facts.
 
 `parse --llm` shows the request the player would use, not the raw reply. Missing or invalid fields keep their local values. For example, if you ask for quiet sleep music and AI omits the goal, the path still leads to calm. AI can add constraints but cannot remove locally recognized constraints or change an explicit listening duration or arrival time.
+
+If only AI recognizes the time, the player uses the supplied minutes as total listening time unless the reply explicitly identifies an arrival goal.
 
 ## Config
 

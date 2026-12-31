@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from fractions import Fraction
 from functools import cache
 
 from tonepath.models import SessionPhase, SessionPlan, SessionRequest, TimeMode
@@ -189,11 +190,22 @@ ENGLISH_NUMBERS: dict[str, int] = {
 
 
 _NUMBER_WORDS = "|".join(sorted(ENGLISH_NUMBERS, key=len, reverse=True))
+_NUMBER = (
+    r"(?<![\d./])(?:\d{1,9}(?:/\d{1,9})?|\d{0,9}\.\d{1,9})|"
+    r"[一二两三四五六七八九]百[零一二两三四五六七八九十]*|[零一二两三四五六七八九十]+|"
+    rf"(?<![a-z])(?:{_NUMBER_WORDS})(?:[- ](?:{_NUMBER_WORDS}))?(?![a-z])"
+)
+_MINUTE = r"分钟|分(?!贝|数|之)|(?:minutes?|mins?|m)(?![a-z])"
+_HOUR = r"小时|钟头|(?:hours?|hrs?|h)(?![a-z])"
 _TIME = re.compile(
-    r"半个?小时|\bhalf (?:an? )?hour\b|"
-    rf"(?P<number>\d+|[零一二两三四五六七八九十]+|\b(?:{_NUMBER_WORDS})(?:[- ](?:{_NUMBER_WORDS}))?\b)"
-    r"[\s-]*(?P<unit>分钟|分(?!贝|数)|个?小时|(?:hours?|hrs?|h|minutes?|mins?|m)(?![a-z]))",
-    re.IGNORECASE,
+    r"(?P<quarters>[一两二三])刻钟|(?P<three_quarters>四分之三小时|\bthree quarters of an hour(?![a-z]))|"
+    r"(?P<quarter>四分之一小时|(?<![a-z])(?:a )?quarter(?: of)? (?:an? )?hour(?![a-z]))|"
+    r"(?P<half>半个?(?:小时|钟头)|(?<![a-z])(?:a )?half(?: an?)?[ -]hour(?![a-z]))|"
+    rf"(?P<number>{_NUMBER})[\s-]*(?:"
+    rf"(?P<hours>个?(?P<extra_half>半\s*|and[ -]a[ -]half[ -])?(?:{_HOUR}))|(?:{_MINUTE}))"
+)
+_HOUR_TAIL = re.compile(
+    rf"\s*(?:and\s+)?(?:半|a half(?![a-z])|(?P<minutes>{_NUMBER})[\s-]*(?:{_MINUTE}))"
 )
 
 
@@ -240,28 +252,50 @@ def request_constraints(request: SessionRequest) -> list[str]:
     return constraints
 
 
+def _time_minutes(number: str, scale: int) -> int:
+    """Convert one quantity to the whole minutes used in request and history data."""
+
+    if number[0].isdecimal() or number.startswith("."):
+        try:
+            return round(Fraction(number) * scale)
+        except ZeroDivisionError:
+            return 0
+    value = parse_english_number(number) if number.isascii() else parse_chinese_number(number)
+    return (value or 0) * scale
+
+
 def parse_timing(prompt: str) -> tuple[int, TimeMode]:
     """Distinguish a listening duration from a deadline attached to a time phrase."""
 
     text = prompt.lower()
     for match in _TIME.finditer(text):
-        number, unit = match.groups()
-        if number is None:
-            seconds = 1800
+        end = match.end()
+        if match["quarters"]:
+            minutes = 15 * CHINESE_DIGITS[match["quarters"]]
+        elif match["three_quarters"]:
+            minutes = 45
+        elif match["quarter"]:
+            minutes = 15
+        elif match["half"]:
+            minutes = 30
+        elif match["hours"]:
+            minutes = _time_minutes(match["number"], 60)
+            # Consume the whole expression before checking for a deadline suffix.
+            if match["extra_half"]:
+                minutes += 30
+            elif tail := _HOUR_TAIL.match(text, end):
+                minutes += _time_minutes(tail["minutes"], 1) if tail["minutes"] else 30
+                end = tail.end()
         else:
-            if number.isdecimal():
-                value = int(number)
-            elif number.isascii():
-                value = parse_english_number(number)
-            else:
-                value = parse_chinese_number(number)
-            if not value:
-                continue
-            seconds = value * (3600 if unit.startswith("h") or unit.endswith("小时") else 60)
-        before, after = text[:match.start()], text[match.end():]
-        if re.search(r"\b(?:in|within|after)\s+$", before) or re.match(r"\s*(?:之?后|以?内|之内|later\b)", after):
-            return seconds, "arrival"
-        return seconds, "duration"
+            minutes = _time_minutes(match["number"], 1)
+        if not minutes:
+            continue
+        before, after = text[:match.start()].rstrip(), text[end:].lstrip()
+        deadline = re.search(r"\b(?:in|within|after)$", before) or re.match(r"[之以]?[后内]|later\b", after)
+        stop = re.search(r"\b(?:stop|end)(?: playing)? (?:in|after)$", before) or re.match(
+            r"[之以]?后\s*(?:停|结束)", after
+        )
+        return minutes * 60, "arrival" if deadline and not stop else "duration"
     return DEFAULT_DURATION_SEC, "default"
 
 
@@ -317,6 +351,9 @@ def contains_any(prompt: str, keywords: tuple[str, ...]) -> bool:
 def parse_chinese_number(value: str) -> int:
     """Parse a small Chinese integer used in duration phrases."""
 
+    if "百" in value:
+        hundreds, _, rest = value.partition("百")
+        return CHINESE_DIGITS[hundreds] * 100 + parse_chinese_number(rest.lstrip("零"))
     if value == "十":
         return 10
     if "十" in value:

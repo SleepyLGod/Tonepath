@@ -62,9 +62,11 @@ def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPla
     source_state = safe_state(payload.get("source_state"), SOURCE_STATE_KEYWORDS.keys())
     target_state = safe_state(payload.get("target_state"), TARGET_STATE_KEYWORDS.keys())
     duration_sec = fallback.duration_sec
+    time_mode = fallback.time_mode
     minutes = payload.get("duration_min")
-    if fallback.time_mode == "default" and type(minutes) is int and minutes > 0:
+    if time_mode == "default" and type(minutes) is int and minutes > 0:
         duration_sec = minutes * 60
+        time_mode = "arrival" if payload.get("time_mode") == "arrival" else "duration"
     constraints = payload.get("constraints")
     constraint_labels = set()
     if isinstance(constraints, list):
@@ -74,6 +76,7 @@ def plan_from_llm_payload(prompt: str, payload: dict[str, object]) -> SessionPla
         source_state=source_state or fallback.source_state,
         target_state=target_state or fallback.target_state,
         duration_sec=duration_sec,
+        time_mode=time_mode,
         no_vocals=fallback.no_vocals or bool({"avoid_vocals", "no_vocals", "no vocals"} & constraint_labels),
         quiet=fallback.quiet or bool({"low_stimulation", "quiet", "low stimulation"} & constraint_labels),
         avoid_gloom=fallback.avoid_gloom or "avoid_gloom" in constraint_labels,
