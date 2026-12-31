@@ -359,8 +359,24 @@ class PathTimingTest(unittest.IsolatedAsyncioTestCase):
                 self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 10")
                 self.store.conn.execute("UPDATE track_features SET energy = ? WHERE track_id > 10", (target,))
                 self.store.conn.execute("UPDATE track_features SET energy = ? WHERE track_id > 15", (opposite,))
-                runner.apply_feedback(action)
+                self.store.conn.execute("UPDATE tracks SET title = 'Retagged' WHERE id = 10")
+                with patch.object(self.store, "get_features", wraps=self.store.get_features) as reads:
+                    runner.apply_feedback(action)
                 self.assertEqual([c.track.id for c in runner.upcoming()], [11, 12, 13, 14, 15])
+                track_ids = [read.args[0] for read in reads.call_args_list]
+                self.assertEqual(len(track_ids), len(set(track_ids)))
+
+    def test_recovery_cannot_measure_an_old_pick_using_its_replacement(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE tracks SET duration = 120")
+            runner = SessionRunner(self.store, "focus for 20 minutes")
+            runner.current_index = 5
+            self.store.conn.execute("UPDATE tracks SET duration = 60 WHERE id > 10")
+            self.store.conn.execute("UPDATE track_features SET energy = .6 WHERE track_id > 10")
+            self.store.conn.execute("UPDATE tracks SET file_hash = 'replacement' WHERE id = 10")
+            runner.apply_feedback("too-slow")
+        # The four planned slots remain, but there is no safe baseline for an extra song.
+        self.assertEqual([c.track.id for c in runner.upcoming()], [11, 12, 13, 14])
 
     def test_skip_and_fixed_counts_do_not_refill_shorter_songs(self) -> None:
         for action, limit in (("skip", None), ("too-loud", 2)):

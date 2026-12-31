@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from math import isfinite
 
 from tonepath.affect import affect_phase_fit, affect_profile_from_enrichment
@@ -114,6 +114,26 @@ def fit_order(candidate: CandidateScore) -> tuple[bool, float]:
     return candidate.request_conflict, -candidate.score
 
 
+@dataclass(frozen=True, slots=True)
+class _TrackEvidence:
+    track: Track
+    features: TrackFeatures | None
+    semantic_risks: list[str]
+    affect_profile: dict[str, float]
+
+
+def _read_evidence(store: TonepathStore, track: Track) -> _TrackEvidence:
+    if track.id is None:
+        raise ValueError("Track must be persisted before scoring.")
+    enrichment = store.list_enrichment(track.id)
+    return _TrackEvidence(
+        track,
+        store.get_features(track.id),
+        low_stimulation_semantic_risks(track, enrichment),
+        affect_profile_from_enrichment(enrichment),
+    )
+
+
 def select_from_tracks(
     store: TonepathStore, plan: SessionPlan, tracks: list[Track], preferences: PreferenceSnapshot, *,
     limit_per_phase: int | None = None, profile_enabled: bool = True, elapsed_sec: float = 0,
@@ -131,6 +151,8 @@ def select_from_tracks(
         else:
             timed = False
     remaining = {canonical_track_key(track) for track in tracks}
+    evidence: dict[int | None, _TrackEvidence] = {}
+    rules = preferences.rules if profile_enabled else ()
     transition: list[CandidateScore] = []
     recovery = None
     for phase, original in zip(plan.phases, (base_plan or plan).phases, strict=True):
@@ -144,15 +166,19 @@ def select_from_tracks(
         capacity = slots + 1 if last and transition and slots < len(remaining) else slots
         if timed and not last and (len(remaining) <= 1 or elapsed_sec >= phase.end_sec):
             continue
+        # Every eligible track competes in the first active phase. A rebuild with
+        # no remaining slots needs no evidence at all.
+        if not evidence:
+            evidence = {track.id: _read_evidence(store, track) for track in tracks}
         # Preserve the original safety thresholds and any later no-vocals request.
         guard = replace(phase, target_energy=min(original.target_energy, phase.target_energy))
         candidates = [
-            score_track(
-                store, track, phase, guard=guard, profile_enabled=profile_enabled,
-                preferences=preferences, request=plan.request,
+            _score_track(
+                item, phase, guard=guard, request=plan.request,
+                liked=preferences.reaction_for(item.track) == "liked", rules=rules,
             )
-            for track in tracks
-            if canonical_track_key(track) in remaining
+            for item in evidence.values()
+            if canonical_track_key(item.track) in remaining
         ]
         # Preferences and timing break ties within a fit tier, never across tiers.
         candidates.sort(key=fit_order)
@@ -187,7 +213,7 @@ def select_from_tracks(
                     break
                 if internal and not selected and choice > 0 and energy_feedback:
                     action, upcoming = energy_feedback
-                    choice = _feedback_handoff(store, options, choice, gap, action, upcoming[0])
+                    choice = _feedback_handoff(evidence, options, choice, gap, action, upcoming[0])
             else:
                 choice = 0
             candidate = options.pop(choice)
@@ -211,14 +237,14 @@ def select_from_tracks(
         reserve, boundary, shortfall = recovery
         available = [c for c in reserve if canonical_track_key(c.track) in remaining]
         selected[boundary:boundary] = _recover_time(
-            store, available, shortfall, selected[boundary - 1], energy_feedback,
+            store, evidence, available, shortfall, selected[boundary - 1], energy_feedback,
         )
     return selected
 
 
 def _recover_time(
-    store: TonepathStore, options: list[CandidateScore], gap: float, tail: CandidateScore,
-    energy_feedback: EnergyFeedback | None,
+    store: TonepathStore, evidence: Mapping[int | None, _TrackEvidence], options: list[CandidateScore],
+    gap: float, tail: CandidateScore, energy_feedback: EnergyFeedback | None,
 ) -> list[CandidateScore]:
     """Add whole songs only within one fixed fit window of the planned tail."""
 
@@ -226,9 +252,19 @@ def _recover_time(
     floor, ceiling = -float("inf"), float("inf")
     if energy_feedback:
         action, upcoming = energy_feedback
-        previous = [_energy(store, c) for c in upcoming if c.phase.label == tail.phase.label]
-        known = [value for value in previous if value is not None]
-        if not known or len(known) != len(previous):
+        known = []
+        for pick in upcoming:
+            if pick.phase.label != tail.phase.label:
+                continue
+            # An old pick can be outside the current pool or replaced at the same ID.
+            item = evidence.get(pick.track.id)
+            if item is not None and not item.track.same_recording(pick.track):
+                return []
+            value = _energy(item.features if item else store.recording_features(pick.track))
+            if value is None:
+                return []
+            known.append(value)
+        if not known:
             return []
         if action == "too-slow":
             floor = min(known)
@@ -238,7 +274,7 @@ def _recover_time(
     for candidate in options:
         if candidate.request_conflict or candidate.score < tail.score - TIMING_SCORE_WINDOW:
             break
-        features = store.get_features(candidate.track.id)
+        features = evidence[candidate.track.id].features
         if not features:
             continue
         if tail.phase.vocal_policy == "avoid" and not (
@@ -306,14 +342,13 @@ def _next_whole_track(
     return choice if required or error < gap else None
 
 
-def _energy(store: TonepathStore, item: CandidateScore) -> float | None:
-    features = store.recording_features(item.track)
+def _energy(features: TrackFeatures | None) -> float | None:
     value = features.energy if features else None
     return value if value is not None and isfinite(value) else None
 
 
 def _feedback_handoff(
-    store: TonepathStore, options: list[CandidateScore], choice: int, gap: float,
+    evidence: Mapping[int | None, _TrackEvidence], options: list[CandidateScore], choice: int, gap: float,
     action: FeedbackType, previous: CandidateScore,
 ) -> int:
     """Don't trade a better next song for a closer internal handoff against feedback."""
@@ -328,7 +363,8 @@ def _feedback_handoff(
     candidate = options[index]
     if candidate.score <= replacement.score or abs((candidate.track.duration or 0) - gap) >= gap:
         return choice
-    old, new = _energy(store, candidate), _energy(store, replacement)
+    old = _energy(evidence[candidate.track.id].features)
+    new = _energy(evidence[replacement.track.id].features)
     if old is None or new is None:
         return choice
     if (action == "too-slow" and new < old) or (action == "too-loud" and new > old):
@@ -365,14 +401,30 @@ def score_track(
     request: SessionRequest | None = None,
     guard: SessionPhase | None = None,
 ) -> CandidateScore:
+    """Score one track outside a full path selection."""
+
+    evidence = _read_evidence(store, track)
+    reaction = preferences.reaction_for(track) if preferences is not None else store.get_track_reaction(track.id)
+    rules: Sequence[ProfileRule] = ()
+    if profile_enabled:
+        if preferences is not None:
+            rules = preferences.rules
+        else:
+            rules = profile_rules if profile_rules is not None else store.list_profile_rules()
+    return _score_track(
+        evidence, phase, guard=guard or phase, request=request,
+        liked=reaction == "liked", rules=rules,
+    )
+
+
+def _score_track(
+    evidence: _TrackEvidence, phase: SessionPhase, *, guard: SessionPhase,
+    request: SessionRequest | None, liked: bool, rules: Sequence[ProfileRule],
+) -> CandidateScore:
     """Rank by the live target; use the stricter phase for conflicts and safety checks."""
 
-    if track.id is None:
-        raise ValueError("Track must be persisted before scoring.")
-
-    guard = guard or phase
-    features = store.get_features(track.id)
-    reaction = store.get_track_reaction(track.id) if preferences is None else preferences.reaction_for(track)
+    track = evidence.track
+    features = evidence.features
     score = 0.0
     reasons: list[str] = []
     confidence = "low"
@@ -422,8 +474,7 @@ def score_track(
             score -= 4.0
             reasons.append("low-evidence/unverified audio candidate")
 
-    enrichment = store.list_enrichment(track.id)
-    semantic_risks = low_stimulation_semantic_risks(track, enrichment)
+    semantic_risks = evidence.semantic_risks
     semantic_penalty = low_stimulation_semantic_penalty(semantic_risks, guard)
     if semantic_penalty:
         request_conflict = True
@@ -433,7 +484,7 @@ def score_track(
             if sleep_calm_guard_applies(guard):
                 reasons.append(f"semantic risk: {sleep_calm_risk_label(risk)} for sleep/calm")
 
-    affect_profile = affect_profile_from_enrichment(enrichment)
+    affect_profile = evidence.affect_profile
     affect_delta, affect_reasons = affect_phase_fit(affect_profile, phase)
     if affect_delta:
         score += affect_delta
@@ -481,15 +532,12 @@ def score_track(
         else:
             reasons.append("no-vocals requested but vocalness is unknown")
 
-    if reaction == "liked":
+    if liked:
         score += LIKE_BONUS
         reasons.append("you liked this track")
 
-    if profile_enabled:
-        active_rules = preferences.rules if preferences is not None else profile_rules
-        if active_rules is None:
-            active_rules = store.list_profile_rules()
-        profile_delta, profile_reasons = profile_rule_adjustment(active_rules, track, features, phase)
+    if rules:
+        profile_delta, profile_reasons = profile_rule_adjustment(rules, track, features, phase)
         score += profile_delta
         reasons.extend(profile_reasons)
 

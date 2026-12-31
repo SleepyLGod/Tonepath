@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import call, patch
 
 from tonepath.db import TonepathStore
 from tonepath.models import (
@@ -12,6 +13,33 @@ from tonepath.selector import score_track, select_path
 
 
 class SelectorFeaturesTest(unittest.TestCase):
+    def test_phases_share_evidence_but_new_selections_see_updates(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        store = TonepathStore(Path(tmp) / "tonepath.db")
+        self.addCleanup(store.close)
+        ids = [store.upsert_track(track_for(tmp, f"{i}.wav")) for i in range(4)]
+        for track_id in ids:
+            store.upsert_features(TrackFeatures(track_id, energy=.4, vocalness=.1, bpm=90, loudness=-16))
+        plan = SessionPlan(
+            SessionRequest("focus", "neutral", "focus", 600),
+            (SessionPhase("decompress", 0, 300, .3, .5, .4), SessionPhase("focus", 300, 600, .45, .5, .4)),
+        )
+        with (
+            patch.object(store, "get_features", wraps=store.get_features) as features,
+            patch.object(store, "list_enrichment", wraps=store.list_enrichment) as tags,
+        ):
+            queue = select_path(store, plan, limit_per_phase=1)
+        for reads in (features, tags):
+            self.assertCountEqual(reads.call_args_list, [call(i) for i in ids])
+        self.assertEqual([c.phase for c in queue], list(plan.phases))
+        for item in queue:
+            self.assertEqual(item, score_track(store, item.track, item.phase))
+
+        upsert_tag(store, queue[0].track.id, "epic", .9)
+        store.upsert_features(TrackFeatures(queue[1].track.id, energy=.95, vocalness=.9, bpm=160, loudness=-4))
+        updated = select_path(store, plan, limit_per_phase=1)
+        self.assertTrue({c.track.id for c in updated}.isdisjoint(c.track.id for c in queue))
+
     def test_request_fit_precedes_preference_and_exact_timing(self) -> None:
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         store = TonepathStore(Path(tmp) / "tonepath.db")
