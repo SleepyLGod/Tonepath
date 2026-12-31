@@ -865,7 +865,7 @@ def hybrid_candidates(
             if track.id is None or canonical_track_key(track) in used_keys:
                 continue
             selector_pool.append(score_track(
-                store, track, phase, preferences=pool.preferences, avoid_gloom=plan.request.avoid_gloom,
+                store, track, phase, preferences=pool.preferences, request=plan.request,
             ))
         selector_pool.sort(key=fit_order)
 

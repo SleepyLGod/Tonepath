@@ -195,8 +195,8 @@ def compare_requests(
         deltas = []
         conflicts_changed = 0
         for track in tracks:
-            old = score_track(store, track, a, preferences=preferences, avoid_gloom=baseline.request.avoid_gloom)
-            new = score_track(store, track, b, preferences=preferences, avoid_gloom=comparison.request.avoid_gloom)
+            old = score_track(store, track, a, preferences=preferences, request=baseline.request)
+            new = score_track(store, track, b, preferences=preferences, request=comparison.request)
             deltas.append(round(new.score - old.score, 10))
             conflicts_changed += old.request_conflict != new.request_conflict
         scoring.append({
@@ -220,7 +220,7 @@ def _opening_choices(
 
     scores = {}
     for track in _eligible_tracks(store, preferences, plan):
-        item = score_track(store, track, first.phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom)
+        item = score_track(store, track, first.phase, preferences=preferences, request=plan.request)
         if not item.request_conflict:
             key = canonical_track_key(track)
             if key not in scores or item.score > scores[key]:

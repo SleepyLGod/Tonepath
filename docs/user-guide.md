@@ -352,7 +352,9 @@ Your Request comes first. A Like, an applied preference, or an exact time match 
 
 Tonepath does not treat "quiet" or "instrumental" as automatically good. The selector combines local evidence such as BPM, loudness, energy, vocalness, arousal, valence, and derived affect tags. In low-stimulation phases such as sleep, calm, decompression, and gentle focus, it also applies a semantic safety layer from local metadata and model tags.
 
-That safety layer demotes candidates that look risky for calm listening even when their numeric audio features look acceptable. Examples include march-like, choral or vocal-ensemble, epic, dramatic, ceremonial, anthem-like, showpiece, or very fast/vivace cues. These rules are not hardcoded to specific songs; they are derived from title, artist, genre, filename, and source-attributed tags. When a candidate is demoted this way, its reasons include text such as `semantic risk: march_like for low-stimulation phase`.
+“Wake me up, but not too loud” keeps the same energy and tempo targets. Tonepath favors less loud recordings among comparable tracks. This changes song selection, not playback volume. Likewise, “focus, gently uplifting” keeps the focus path and favors a slightly brighter mood. Neither preference forces a different queue.
+
+The safety layer demotes candidates that look risky for calm listening even when their numeric audio features look acceptable. Examples include march-like, choral or vocal-ensemble, epic, dramatic, ceremonial, anthem-like, showpiece, or very fast/vivace cues. These rules are not hardcoded to specific songs; they are derived from title, artist, genre, filename, and source-attributed tags. When a candidate is demoted this way, its reasons include text such as `semantic risk: march_like for low-stimulation phase`.
 
 For "sad -> gently uplifting" requests, Tonepath uses a `hold -> stabilize -> lift` path. The final `lift` phase gives a small bonus to tracks with higher valence, warmth, or uplift evidence, but only when they are still low-stimulation safe. High energy, high loudness, high vocalness, or semantic-risk candidates do not get this bonus. This is meant to make the path slightly brighter without turning it into a loud or forced happy playlist.
 
@@ -401,6 +403,7 @@ Even in Smart mode, evaluation parses locally by default. To evaluate a single r
 ```bash
 uv run tonepath eval path "focus for 45 minutes" --compare-request "focus for 45 minutes, no vocals"
 uv run tonepath eval path "calm down" --compare-request "calm down without making it gloomy"
+uv run tonepath eval path "想提神三十分钟" --compare-request "想提神三十分钟，但不要太吵"
 ```
 
 Look for three things: did Tonepath recognize the extra constraint, did it change scores or conflict flags, and did the actual queue change? The same songs can still win. A uniform score shift alone doesn't change the order. If the starting state, destination or timing changes, or the parser finds no single constraint difference, the report says `Not isolated` instead of attributing the changes to one phrase.

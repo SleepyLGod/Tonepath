@@ -512,6 +512,54 @@ class PathEvaluationTest(unittest.TestCase):
         self.assertIn("unknown", text.output)
         self.assertEqual(before, self.store.path.read_bytes())
 
+    def test_quiet_wake_up_favors_less_loud_music_without_losing_drive(self) -> None:
+        for i in range(1, 13):
+            self.store.upsert_features(TrackFeatures(
+                i, energy=.75, bpm=135, loudness=-7 if i <= 6 else -12, confidence="high",
+            ))
+        pair = self.report("想提神", "--compare-request", "想提神，但不要太吵")
+        self.assertEqual(pair["added"], ["low_stimulation"])
+        self.assertFalse(pair["phases_changed"])
+        self.assertEqual(pair["effect"], "scoring_changed")
+        self.assertTrue(all(not row["conflicts_changed"] for row in pair["scoring"]))
+        for key, expected in (("baseline", -7), ("comparison", -12)):
+            ending = [r["features"] for r in pair[key]["queue"] if r["phase"] == "energize"]
+            self.assertTrue(ending)
+            for track in ending:
+                self.assertEqual(track["bpm"], 135)
+                self.assertEqual(track["loudness"], expected)
+
+    def test_quiet_wake_up_keeps_a_loud_fit_over_an_unrelated_slow_track(self) -> None:
+        self.store.upsert_features(TrackFeatures(1, energy=.75, bpm=135, loudness=-7))
+        plan = plan_from_llm_payload("wake up", {"constraints": ["quiet"]})
+        queue = select_path(self.store, replace(plan, phases=plan.phases[-1:]), limit_per_phase=1)
+        self.assertEqual(queue[-1].track.id, 1)
+        self.assertFalse(queue[-1].request_conflict)
+        self.assertIn("louder than requested", queue[-1].reasons)
+
+    def test_quiet_wake_up_needs_loudness_evidence(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET loudness = NULL WHERE track_id = 1")
+        pair = self.report("wake up", "--compare-request", "wake up, not too loud")
+        self.assertEqual(pair["effect"], "no_scoring_change")
+        self.assertEqual(pair["changes"], [])
+
+    def test_secondary_uplift_prefers_a_brighter_fit_without_changing_focus(self) -> None:
+        with self.store.conn:
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .45")
+            self.store.conn.execute("UPDATE track_features SET valence_estimate = .55 WHERE track_id = 18")
+        pair = self.report("工作", "--compare-request", "工作，想开心一点")
+        self.assertEqual(pair["added"], ["gentle_uplift"])
+        self.assertEqual(pair["comparison"]["intent"]["target_state"], "focus")
+        self.assertNotEqual(pair["baseline"]["queue"][0]["track"]["id"], 18)
+        self.assertEqual(pair["comparison"]["queue"][0]["track"]["id"], 18)
+        self.assertEqual(plan_session("focus, not uplifting").phases, plan_session("focus").phases)
+        plain = plan_session("quiet focus for 20 minutes, no vocals")
+        warmer = plan_session("quiet focus for 20 minutes, no vocals, gently uplifting")
+        for before, after in zip(plain.phases, warmer.phases, strict=True):
+            self.assertGreater(after.target_valence, before.target_valence)
+            self.assertEqual(replace(after, target_valence=before.target_valence), before)
+
     def test_avoid_gloom_changes_close_choices_without_changing_the_goal(self) -> None:
         for track_id in range(1, 19):
             for record in affect_enrichment_records(track_id, {"darkness": .8 if track_id == 1 else .1}):
@@ -532,7 +580,7 @@ class PathEvaluationTest(unittest.TestCase):
 
         def penalty() -> float:
             plain = score_track(self.store, track, phase)
-            adjusted = score_track(self.store, track, phase, avoid_gloom=True)
+            adjusted = score_track(self.store, track, phase, request=plan_session("calm, not gloomy").request)
             return plain.score - adjusted.score
 
         original = penalty()

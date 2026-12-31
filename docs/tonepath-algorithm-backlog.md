@@ -102,6 +102,12 @@ The local parser used to read the last digit of `1.5 hours` or stop at the first
 
 On the same 99 eligible tracks, `专注1.5小时`, `专注一个半小时` and `专注一小时三十分钟` used to queue 299:34, 30:03 and 59:49 respectively. All now match the 22 songs and stages of `专注90分钟` (90:52). With an arrival goal instead, the first focus track starts at 89:44 and ends at 92:21. The original 55 intent cases, 25 pairs and 15 standard path reports were unchanged. These are queue timings, not measurements of a listener's state.
 
+## L4: Secondary constraints without changing the goal
+
+At `0376558`, “想提神，但不要太吵” parsed as quiet but changed none of the 297 track/phase scores. Energized paths now use a bounded penalty for recordings above -9 dBFS instead of lowering tempo or energy targets. A secondary request for a brighter mood raises each phase's valence target without switching to the dedicated uplift path.
+
+On 99 eligible tracks with fixed preferences, mean track loudness fell in 13 of 16 quiet wake-up comparisons and stayed the same in three. All retained the same stages. For “想提神三十分钟，但不要太吵”, 69 scores changed with no new conflicts. Mean loudness went from -9.77 to -10.89 dBFS, mean tempo from 123 to 127 BPM and queue length from 30:18 to 30:14. “工作三十分钟，想开心一点” changed scores but kept the same queue. The 15 standard path reports were unchanged. These are local estimates, not listening tests.
+
 ## Open Questions
 
 - **K1/K2: Sections vs whole-track feel.** In one 97-file deduplicated library, 48 openings were at least 6 LU quieter than the middle and none were 6 LU louder. Simple same-phase swaps based on the outer 15 seconds reduced the average absolute level gap (after filtering very quiet readings) by 2.27% across 88 joins, but improved only one path and worsened two. This is not a listening-quality result. Optional [section summaries](user-guide.md) now capture sustained loudness and voice evidence without changing ranking.

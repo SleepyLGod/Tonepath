@@ -19,7 +19,7 @@ from tonepath.display import canonical_track_key
 from tonepath.library import library_scope, without_disliked_tracks
 from tonepath.models import (
     CandidateScore, EnrichmentRecord, FeedbackType, PreferenceSnapshot, ProfileRule,
-    SessionPlan, SessionPhase, Track, TrackFeatures,
+    SessionPlan, SessionPhase, SessionRequest, Track, TrackFeatures,
 )
 from tonepath.readiness import prepared_ids
 from tonepath.scanner import file_available
@@ -154,7 +154,7 @@ def select_from_tracks(
         candidates = [
             score_track(
                 store, track, phase, guard=guard, profile_enabled=profile_enabled,
-                preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
+                preferences=preferences, request=plan.request,
             )
             for track in tracks
             if canonical_track_key(track) in remaining
@@ -367,7 +367,7 @@ def score_track(
     profile_enabled: bool = True,
     *,
     preferences: PreferenceSnapshot | None = None,
-    avoid_gloom: bool = False,
+    request: SessionRequest | None = None,
     guard: SessionPhase | None = None,
 ) -> CandidateScore:
     """Rank by the live target; use the stricter phase for conflicts and safety checks."""
@@ -404,6 +404,11 @@ def score_track(
             reasons.append("energy feature contributes to phase fit")
         if features.loudness is not None:
             reasons.append("loudness feature contributes to phase fit")
+            # Keep the wake-up tempo. Above the usual loudness guard, prefer a
+            # quieter recording without making a slow track win by default.
+            if request and request.quiet and request.target_state == "energized" and features.loudness > -9.0:
+                score -= min((features.loudness + 9.0) / 4.0, 1.0)
+                reasons.append("louder than requested")
         if features.bpm is not None:
             reasons.append("BPM feature contributes to phase fit")
         if stimulation_penalty:
@@ -438,7 +443,7 @@ def score_track(
     if affect_delta:
         score += affect_delta
     reasons.extend(affect_reasons)
-    if avoid_gloom:
+    if request and request.avoid_gloom:
         penalty = gloom_penalty(features, affect_profile)
         if penalty:
             score -= penalty

@@ -35,7 +35,7 @@ def _snapshot(
         if item.request_conflict:
             conflicts.append(item.track.id)
         original_item = item if item.phase == phase else score_track(
-            store, item.track, phase, preferences=preferences, avoid_gloom=plan.request.avoid_gloom,
+            store, item.track, phase, preferences=preferences, request=plan.request,
         )
         if original_item.request_conflict:
             original_conflicts.append(item.track.id)

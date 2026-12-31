@@ -68,6 +68,8 @@ def fit_note(candidate: CandidateScore) -> tuple[str, str]:
         return "", "the mood may stay low instead of lifting."
     if "estimated mood may be darker than requested" in reasons:
         return "", "the mood may be darker than you wanted."
+    if "louder than requested" in reasons:
+        return "", "this recording may sound louder than you wanted."
 
     # A score adjustment doesn't tell us the size or exact source of the trade-off.
     adjusted = any(r in reasons for r in (

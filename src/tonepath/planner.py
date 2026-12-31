@@ -382,6 +382,14 @@ def parse_english_number(value: str) -> int | None:
 def build_phases(request: SessionRequest) -> list[SessionPhase]:
     """Build phase targets for a listening path."""
 
+    phases = _goal_phases(request)
+    if request.target_state != "uplift" and "gentle_uplift" in request_constraints(request):
+        # A secondary mood cue shifts valence, not the goal's energy or timing.
+        phases = [replace(p, target_valence=min(1.0, p.target_valence + 0.08)) for p in phases]
+    return phases
+
+
+def _goal_phases(request: SessionRequest) -> list[SessionPhase]:
     total = request.duration_sec
     # An arrival is a boundary, not an invented duration for the landing song.
     if request.time_mode == "arrival":
