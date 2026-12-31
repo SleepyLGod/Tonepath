@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -582,16 +582,19 @@ def start(
         store.close()
 
 
-def idle_player(store: TonepathStore, adapter: MpvAdapter) -> PlaybackController:
-    """Check for existing playback before creating a session or replay."""
+def start_cli_session(
+    controller: PlaybackController, paths: list[Path], track_id: int | None, save_session: Callable[[], int | None]
+) -> tuple[int | None, subprocess.Popen[bytes]]:
+    """Start a new selection or replay without interrupting another player."""
 
-    controller = PlaybackController(store, adapter=adapter)
     try:
-        controller.require_idle()
-    except PlaybackControlError as exc:
+        return controller.start_session(paths, track_id, save_session)
+    except sqlite3.Error as exc:
+        console.print(f"Could not save the new path: {exc}", markup=False)
+        raise typer.Exit(code=1) from exc
+    except RuntimeError as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(code=1) from exc
-    return controller
 
 
 def run_planned_session(
@@ -642,14 +645,10 @@ def run_planned_session(
         console.print("Dry-run only; session not saved.")
         return
 
-    controller = idle_player(store, adapter)
-    try:
-        session_id = store.save_session(plan, candidates)
-    except sqlite3.Error as exc:
-        console.print(f"Could not save the new path: {exc}", markup=False)
-        raise typer.Exit(code=1) from exc
-    first_track_id = candidates[0].track.id
-    process = controller.start(paths, session_id=session_id, track_id=first_track_id)
+    controller = PlaybackController(store, adapter=adapter)
+    session_id, process = start_cli_session(
+        controller, paths, candidates[0].track.id, lambda: store.save_session(plan, candidates)
+    )
     label = f"Session {session_id}" if session_id is not None else "Playback (history off)"
     console.print(f"{label} started with mpv PID {process.pid}.")
     if background:
@@ -670,9 +669,8 @@ def stop() -> None:
     store = TonepathStore()
     try:
         controller = PlaybackController(store)
-        pid = controller.current_pid()
-        stopped = controller.stop_recorded()
-        if stopped:
+        pid = controller.stop_recorded()
+        if pid is not None:
             console.print(f"Stopped Tonepath playback PID {pid}.")
         else:
             console.print("No active Tonepath playback. Cleared stale PID.")
@@ -853,13 +851,9 @@ def history_replay_command(
             console.print("Dry-run only; replay session not saved.")
             return
 
-        controller = idle_player(store, adapter)
-        replay_session_id = create_replay_session(store, replay)
-        first_track_id = replay.candidates[0].track.id
-        process = controller.start(
-            paths,
-            session_id=replay_session_id,
-            track_id=first_track_id,
+        controller = PlaybackController(store, adapter=adapter)
+        replay_session_id, process = start_cli_session(
+            controller, paths, replay.candidates[0].track.id, lambda: create_replay_session(store, replay)
         )
         label = f"Replay session {replay_session_id}" if replay_session_id is not None else "Replay (history off)"
         console.print(

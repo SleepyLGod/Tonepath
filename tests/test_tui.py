@@ -13,7 +13,7 @@ from tonepath.db import TonepathStore
 from tonepath.memory import memory_log_path, memory_profile_path
 from tonepath.models import CandidateScore, SessionPhase, Track, TrackFeatures
 from tonepath.playback import MpvAdapter, MpvCommandError
-from tonepath.playback_controller import PlaybackState
+from tonepath.playback_controller import PlaybackController, PlaybackState
 from tonepath.planner import plan_session
 from tonepath.profile import build_profile_evidence, deterministic_suggestions, save_suggestions
 from tonepath.scanner import fingerprint
@@ -1917,6 +1917,53 @@ class TonepathTuiTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(start.call_count, 2)
                     self.assertEqual(start.call_args_list[0].args, start.call_args_list[1].args)
                     self.assertIn("Stopped", app.now_playing_text())
+
+    async def test_external_stop_is_not_a_natural_end_even_with_zero_exit(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        for name in ("a.mp3", "b.mp3"):
+            self.add_ready_track(store, tmp, name)
+        app = TonepathApp("focus")
+        with patch.object(MpvAdapter, "start", side_effect=lambda *a, **kw: FakeProcess()) as start, patch.object(
+            MpvAdapter, "stop_pid", return_value=True
+        ):
+            async with app.run_test() as pilot:
+                await pilot.press("space")
+                self.assertTrue(PlaybackController(store).stop_recorded())
+                app.playback.process.returncode = 0
+                app.poll_playback_finished()
+                self.assertEqual(app.playback_status, "Stopped")
+                self.assertEqual(app.runner.current_index, 0)
+                self.assertIn("another", app.query_one("#event-summary", Static).render().plain)
+                start.assert_called_once()
+
+    async def test_takeover_during_first_state_read_is_not_reported_as_mpv_failure(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        self.add_ready_track(store, tmp, "a.mp3")
+        app = TonepathApp("focus")
+        other = PlaybackController(store)
+
+        def take_over() -> None:
+            other.replace([Path("b.mp3")])
+            raise RuntimeError("mpv closed its local control socket")
+
+        with (
+            patch.object(MpvAdapter, "start", side_effect=[FakeProcess(), FakeProcess()]),
+            patch.object(MpvAdapter, "stop_pid", return_value=True),
+            patch.object(PlaybackController, "state", side_effect=take_over),
+        ):
+            async with app.run_test() as pilot:
+                await pilot.press("space")
+                self.assertEqual(app.playback_status, "Stopped")
+                self.assertIn("another terminal", app.query_one("#event-summary", Static).render().plain)
+                await pilot.press("ctrl+q")
+            self.assertEqual(store.get_app_state("current_mpv_ipc_path"), str(other.ipc_path))
+            other.stop_current()
 
     async def test_failed_mpv_exit_does_not_continue_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True):

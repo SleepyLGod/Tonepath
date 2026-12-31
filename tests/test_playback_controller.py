@@ -1,12 +1,15 @@
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tonepath.db import TonepathStore
 from tonepath.models import Track
-from tonepath.playback import MpvCommandError
+from tonepath.playback import MpvCommandError, PlaybackControlError
 from tonepath.playback_controller import CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY, PlaybackController
 
 
@@ -74,6 +77,117 @@ class FakeAdapter:
 
 
 class PlaybackControllerTest(unittest.TestCase):
+    def test_concurrent_cli_starts_only_save_and_launch_one_session(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        self.enterContext(patch("tonepath.playback_controller.pid_running", return_value=True))
+        adapter = FakeAdapter()
+        save = Mock(return_value=1)
+        ready = threading.Barrier(2, timeout=5)
+
+        def launch() -> bool:
+            with closing(TonepathStore()) as store:
+                controller = PlaybackController(store, adapter=adapter)
+                ready.wait()
+                try:
+                    controller.start_session([Path("a.mp3")], None, save)
+                except PlaybackControlError as exc:
+                    self.assertIn("already playing", str(exc))
+                    return False
+                return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            starts = [pool.submit(launch) for _ in range(2)]
+            self.assertEqual(sum(start.result() for start in starts), 1)
+        save.assert_called_once()
+        self.assertEqual(len(adapter.started), 1)
+
+    def test_late_exit_cannot_finish_another_player_even_with_reused_pid(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        store = TonepathStore()
+        other = TonepathStore()
+        self.addCleanup(store.close)
+        self.addCleanup(other.close)
+        track = self.add_track(store, tmp)
+        old = PlaybackController(store, adapter=FakeAdapter())
+        new = PlaybackController(other, adapter=FakeAdapter())
+        path = Path(tmp) / "song.mp3"
+        for finish in ("poll", "wait", "quit"):
+            with self.subTest(finish=finish):
+                process = old.start([path], track_id=track)
+                first = old.current_play_id()
+                replacement = new.replace([path], track_id=track)
+                self.assertEqual(process.pid, replacement.pid)
+                second = new.current_play_id()
+                process.returncode = 0
+                if finish == "poll":
+                    self.assertNotEqual(old.poll_exit(), 0)
+                elif finish == "wait":
+                    old.wait_foreground(process)
+                else:
+                    old.stop_current(mark_skipped=True)
+                self.assertIsNone(old.process)
+                self.assertIsNone(old.poll_exit())
+                self.assertFalse(old.clear())
+                self.assertEqual(old.current_play_id(), second)
+                self.assertEqual(old.current_pid(), replacement.pid)
+                self.assertEqual(store.get_app_state("current_mpv_ipc_path"), str(new.ipc_path))
+                rows = store.conn.execute(
+                    "SELECT id, ended_at, skipped FROM plays WHERE id IN (?, ?) ORDER BY id", (first, second)
+                ).fetchall()
+                self.assertIsNotNone(rows[0]["ended_at"])
+                self.assertIsNone(rows[1]["ended_at"])
+                self.assertFalse(rows[1]["skipped"])
+                new.stop_current()
+
+    def test_auto_advance_cannot_replace_another_player(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        adapter = FakeAdapter()
+        late = PlaybackController(store, adapter=adapter)
+        first = PlaybackController(store, adapter=FakeAdapter())
+        first.start([Path("a.mp3")])
+        with self.assertRaisesRegex(PlaybackControlError, "already playing"):
+            late.start([Path("b.mp3")])
+        self.assertFalse(adapter.started)
+        self.assertEqual(store.get_app_state("current_mpv_ipc_path"), str(first.ipc_path))
+        first.stop_current()
+
+    def test_failed_play_record_does_not_leave_an_unmanaged_player(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        adapter = FakeAdapter()
+        controller = PlaybackController(store, adapter=adapter)
+        with self.assertRaisesRegex(PlaybackControlError, "FOREIGN KEY"):
+            controller.start([Path("missing.mp3")], track_id=999)
+        self.assertEqual(len(adapter.stopped_processes), 1)
+        self.assertIsNone(controller.process)
+        self.assertIsNone(controller.current_pid())
+        self.assertIsNone(controller.active_ipc_path())
+
+    def test_handoff_without_play_history_cannot_be_undone_by_old_player(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        adapter = FakeAdapter()
+        old = PlaybackController(store, adapter=adapter)
+        new = PlaybackController(store, adapter=adapter)
+        old.start([Path("a.mp3")])
+        process = new.replace([Path("b.mp3")])
+        with self.assertRaisesRegex(PlaybackControlError, "another terminal"):
+            old.replace([Path("c.mp3")])
+        self.assertIsNone(new.current_play_id())
+        self.assertEqual(new.current_pid(), process.pid)
+        self.assertFalse(process.terminated)
+        self.assertEqual(len(adapter.started), 2)
+        new.stop_current()
+
     def test_start_stores_pid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = TonepathStore(Path(tmp) / "tonepath.db")
@@ -246,7 +360,7 @@ class PlaybackControllerTest(unittest.TestCase):
             store.set_app_state(CURRENT_MPV_PID_KEY, "321")
             controller = PlaybackController(store, adapter=adapter)  # type: ignore[arg-type]
             stopped = controller.stop_recorded()
-            self.assertTrue(stopped)
+            self.assertEqual(stopped, 321)
             self.assertEqual(adapter.stopped_pids, [321])
             self.assertIsNone(store.get_app_state(CURRENT_MPV_PID_KEY))
             store.close()
@@ -312,7 +426,7 @@ class PlaybackControllerTest(unittest.TestCase):
                 store.set_app_state("current_mpv_ipc_path", str(outside))
                 controller = PlaybackController(store, adapter=FakeAdapter())  # type: ignore[arg-type]
 
-                controller.clear()
+                controller.stop_recorded()
 
                 self.assertTrue(outside.exists())
                 store.close()

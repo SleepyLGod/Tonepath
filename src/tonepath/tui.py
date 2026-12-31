@@ -32,7 +32,7 @@ from tonepath.memory import (
 from tonepath.model_runtime import model_runtime_status
 from tonepath.models import CandidateScore, FeedbackType, PreferenceSnapshot, ProfileRule, SessionPlan, Track, TrackReaction
 from tonepath.playback import MpvCommandError, PlaybackControlError
-from tonepath.playback_controller import PlaybackController, PlaybackState
+from tonepath.playback_controller import EXTERNAL_STOP, PlaybackController, PlaybackState
 from tonepath.preparation import PreparationEvent, PreparationOptions, PreparationResult
 from tonepath.profile import (
     active_rule_payload,
@@ -85,6 +85,7 @@ from tonepath.tui_setup import SetupOutcome, SetupScreen
 
 PROMPT_PLACEHOLDER = "我现在很烦，想半小时后进入写代码状态，不要人声"
 PLAYBACK_MODES = ("Continue Path", "Manual", "Repeat One", "Repeat Path")
+EXTERNAL_STOP_MESSAGE = "Playback stopped or replaced in another terminal. Space to play here."
 
 
 @dataclass(frozen=True)
@@ -860,14 +861,13 @@ class TonepathApp(App[None]):
     def handle_playback_control_error(self, exc: RuntimeError) -> None:
         """Stop playback that can no longer be controlled and report why."""
 
-        if self.playback is not None:
-            self.playback.stop_current()
+        stopped = self.playback is not None and self.playback.stop_current()
         self.playback_generation += 1
         self.playback_state_busy = False
         self.playback_poll_failures = 0
         self.playback_status = "Stopped"
         self.live_playback_state = PlaybackState(False, False, None, None, None)
-        self.log_event(f"Playback control failed; stopped mpv: {exc}")
+        self.log_event(f"Playback control failed; stopped mpv: {exc}" if stopped else EXTERNAL_STOP_MESSAGE)
         self.refresh_session_view()
 
     def action_stop_playback(self) -> None:
@@ -1900,7 +1900,7 @@ class TonepathApp(App[None]):
         if not preserve_prompt and not editing_memory:
             self.query_one("#queue", DataTable).focus()
 
-    def play_available(self, start: int) -> None:
+    def play_available(self, start: int, *, automatic: bool = False) -> None:
         """Follow the loaded order without changing the queue or recording a Skip."""
 
         if self.runner is None:
@@ -1913,9 +1913,11 @@ class TonepathApp(App[None]):
             self.log_event("No remaining files available. Reconnect and press Space to retry.")
             self.refresh_session_view()
             return
-        self.start_current_playback(bypassed=bypassed)
+        self.start_current_playback(bypassed=bypassed, automatic=automatic)
 
-    def start_current_playback(self, mark_previous_skipped: bool = False, *, bypassed: int = 0) -> None:
+    def start_current_playback(
+        self, mark_previous_skipped: bool = False, *, bypassed: int = 0, automatic: bool = False
+    ) -> None:
         """Start playback for the current candidate if one exists."""
 
         self.pending_seek_sec = 0.0
@@ -1935,12 +1937,15 @@ class TonepathApp(App[None]):
             self.refresh_session_view()
             return
         try:
-            self.playback.replace(
-                [candidate.track.path],
-                session_id=self.runner.session_id,
-                track_id=candidate.track.id if self.runner.session_id is not None else None,
-                mark_current_skipped=mark_previous_skipped,
-            )
+            paths = [candidate.track.path]
+            session_id = self.runner.session_id
+            track_id = candidate.track.id if session_id is not None else None
+            if automatic:
+                self.playback.start(paths, session_id=session_id, track_id=track_id)
+            else:
+                self.playback.replace(
+                    paths, session_id=session_id, track_id=track_id, mark_current_skipped=mark_previous_skipped,
+                )
         except RuntimeError as exc:
             self.log_event(str(exc))
             if self.playback_status != "Ready":
@@ -2005,17 +2010,20 @@ class TonepathApp(App[None]):
             return
         if exit_code:
             self.playback_status = "Stopped"
-            self.log_event(f"Playback stopped (mpv exit {exit_code}). Space to retry.")
+            if exit_code == EXTERNAL_STOP:
+                self.log_event(EXTERNAL_STOP_MESSAGE)
+            else:
+                self.log_event(f"Playback stopped (mpv exit {exit_code}). Space to retry.")
             self.refresh_session_view()
             return
         if self.runner is not None and self.playback_mode == "Repeat One":
             self.log_event("Repeating current track.")
-            self.start_current_playback()
+            self.start_current_playback(automatic=True)
             return
         if self.runner is not None and self.playback_mode in {"Continue Path", "Repeat Path"}:
             following = self.runner.current_index + 1
             if following < len(self.runner.queue) or self.playback_mode == "Repeat Path":
-                self.play_available(following)
+                self.play_available(following, automatic=True)
                 return
         if self.playback_mode == "Manual":
             self.playback_status = "Track ended"

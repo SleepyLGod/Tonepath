@@ -24,6 +24,9 @@ from tonepath.scanner import snapshot_fingerprint
 
 TRACK_REACTIONS_MIGRATION_KEY = "track_reactions_v1_migrated"
 PREFERENCE_GENERATION_KEY = "personalization_reset_generation"
+CURRENT_MPV_PID_KEY = "current_mpv_pid"
+CURRENT_PLAY_ID_KEY = "current_play_id"
+CURRENT_MPV_IPC_PATH_KEY = "current_mpv_ipc_path"
 
 
 PLAYS_SCHEMA = """
@@ -825,32 +828,61 @@ class TonepathStore:
             )
         return result
 
-    def start_play(self, session_id: int | None, track_id: int) -> int | None:
-        """Record the start of one local playback event."""
+    def start_play(
+        self, session_id: int | None, track_id: int | None, *, player: tuple[int, Path] | None = None
+    ) -> int | None:
+        """Publish the player and its optional history record together."""
 
-        if not self.history_enabled:
-            return None
         with self.conn:
-            if not self._begin_session_write(session_id):
-                return None
-            cursor = self.conn.execute(
-                "INSERT INTO plays (session_id, track_id) VALUES (?, ?)",
-                (session_id, track_id),
+            play_id = None
+            if track_id is not None and self.history_enabled and self._begin_session_write(session_id):
+                cursor = self.conn.execute(
+                    "INSERT INTO plays (session_id, track_id) VALUES (?, ?)",
+                    (session_id, track_id),
+                )
+                play_id = int(cursor.lastrowid)
+            if player is not None:
+                pid, ipc_path = player
+                values = [(CURRENT_MPV_PID_KEY, str(pid)), (CURRENT_MPV_IPC_PATH_KEY, str(ipc_path))]
+                if play_id is None:
+                    self.conn.execute("DELETE FROM app_state WHERE key = ?", (CURRENT_PLAY_ID_KEY,))
+                else:
+                    values.append((CURRENT_PLAY_ID_KEY, str(play_id)))
+                self.conn.executemany("INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)", values)
+            return play_id
+
+    def clear_playback(self, player: tuple[int, Path] | None, skipped: bool = False) -> bool:
+        """Release the recorded player only if it still belongs to the caller."""
+
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if player is not None:
+                pid, ipc_path = player
+                if (
+                    self.get_app_state(CURRENT_MPV_PID_KEY) != str(pid)
+                    or self.get_app_state(CURRENT_MPV_IPC_PATH_KEY) != str(ipc_path)
+                ):
+                    return False
+            play_id = self.get_app_state(CURRENT_PLAY_ID_KEY)
+            self.conn.execute(
+                "DELETE FROM app_state WHERE key IN (?, ?, ?)",
+                (CURRENT_MPV_PID_KEY, CURRENT_MPV_IPC_PATH_KEY, CURRENT_PLAY_ID_KEY),
             )
-            return int(cursor.lastrowid)
+            if play_id and play_id.isdecimal():
+                self._finish_play(int(play_id), skipped)
+            return True
 
     def end_play(self, play_id: int, skipped: bool = False) -> None:
         """Mark one local playback event as ended."""
 
+        with self.conn:
+            self._finish_play(play_id, skipped)
+
+    def _finish_play(self, play_id: int, skipped: bool) -> None:
         self.conn.execute(
-            """
-            UPDATE plays
-            SET ended_at = CURRENT_TIMESTAMP, skipped = ?
-            WHERE id = ?
-            """,
-            (1 if skipped else 0, play_id),
+            "UPDATE plays SET ended_at = CURRENT_TIMESTAMP, skipped = ? WHERE id = ?",
+            (int(skipped), play_id),
         )
-        self.conn.commit()
 
     def track_id_for_path(self, path: str) -> int | None:
         """Look up the exact local path reported by mpv."""

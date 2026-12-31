@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import fcntl
+import sqlite3
 import subprocess
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from tonepath import config
-from tonepath.db import TonepathStore
+from tonepath.db import CURRENT_MPV_IPC_PATH_KEY, CURRENT_MPV_PID_KEY, CURRENT_PLAY_ID_KEY, TonepathStore
 from tonepath.playback import MpvAdapter, MpvCommandError, PlaybackControlError, pid_running
 
 
-CURRENT_MPV_PID_KEY = "current_mpv_pid"
-CURRENT_PLAY_ID_KEY = "current_play_id"
-CURRENT_MPV_IPC_PATH_KEY = "current_mpv_ipc_path"
+EXTERNAL_STOP = "external-stop"
 
 
 @dataclass(frozen=True)
@@ -38,15 +40,27 @@ class PlaybackController:
         self.ipc_path: Path | None = None
         self.volume = 100.0
 
-    def require_idle(self) -> None:
-        """Check before saving a new CLI session, without interrupting live playback."""
+    @contextmanager
+    def _handoff(self) -> Iterator[None]:
+        # Serialize mpv startup and stop across terminals without holding a
+        # SQLite write transaction while waiting for a process or socket.
+        with self.store.path.with_suffix(".playback.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
-        pid = self.current_pid()
-        if pid is None:
-            return
-        if pid_running(pid):
-            raise PlaybackControlError("Tonepath is already playing. Run 'tonepath stop' first.")
-        self.clear()
+    def start_session(
+        self, paths: list[Path], track_id: int | None, save_session: Callable[[], int | None]
+    ) -> tuple[int | None, subprocess.Popen[bytes]]:
+        """Reserve playback before publishing a new CLI session or replay."""
+
+        with self._handoff():
+            pid = self.current_pid()
+            if pid is not None:
+                if pid_running(pid):
+                    raise PlaybackControlError("Tonepath is already playing. Run 'tonepath stop' first.")
+                self._clear_recorded()
+            session_id = save_session()
+            return session_id, self._start(paths, session_id, track_id)
 
     def start(
         self,
@@ -54,27 +68,29 @@ class PlaybackController:
         session_id: int | None = None,
         track_id: int | None = None,
     ) -> subprocess.Popen[bytes]:
-        """Start playback and store the managed process PID."""
+        """Start only if another terminal hasn't taken over since planning."""
 
+        with self._handoff():
+            if self.current_pid() is not None:
+                raise PlaybackControlError("Tonepath is already playing. Run 'tonepath stop' first.")
+            return self._start(paths, session_id, track_id)
+
+    def _start(
+        self, paths: list[Path], session_id: int | None, track_id: int | None
+    ) -> subprocess.Popen[bytes]:
         ipc_path = new_ipc_path()
         process = self.adapter.start(paths, ipc_path=ipc_path, volume=self.volume)
         try:
             self.adapter.wait_for_ipc(ipc_path, process)
-        except RuntimeError:
+            self.store.start_play(session_id, track_id, player=(process.pid, ipc_path))
+        except (RuntimeError, sqlite3.Error, OSError, ValueError, KeyboardInterrupt) as exc:
             self.adapter.stop_process(process)
-            self.process = None
-            self.ipc_path = ipc_path
-            self.clear()
+            remove_managed_ipc_socket(ipc_path)
+            if isinstance(exc, (sqlite3.Error, OSError, ValueError)):
+                raise PlaybackControlError(f"Could not record playback: {exc}") from exc
             raise
         self.process = process
         self.ipc_path = ipc_path
-        self.store.set_app_state(CURRENT_MPV_PID_KEY, str(process.pid))
-        self.store.set_app_state(CURRENT_MPV_IPC_PATH_KEY, str(ipc_path))
-        play_id = self.store.start_play(session_id=session_id, track_id=track_id) if track_id is not None else None
-        if play_id is not None:
-            self.store.set_app_state(CURRENT_PLAY_ID_KEY, str(play_id))
-        else:
-            self.store.delete_app_state(CURRENT_PLAY_ID_KEY)
         return process
 
     def state(self) -> PlaybackState:
@@ -138,8 +154,14 @@ class PlaybackController:
     ) -> subprocess.Popen[bytes]:
         """Stop current playback and start replacement playback."""
 
-        self.stop_current(mark_skipped=mark_current_skipped, include_recorded=True)
-        return self.start(paths, session_id=session_id, track_id=track_id)
+        with self._handoff():
+            if self.process is not None:
+                self.adapter.stop_process(self.process)
+                if not self._clear(mark_current_skipped):
+                    raise PlaybackControlError("Playback changed in another terminal. Press Space to play.")
+            else:
+                self._stop_recorded(mark_current_skipped)
+            return self._start(paths, session_id, track_id)
 
     def wait_foreground(self, process: subprocess.Popen[bytes]) -> int:
         """Wait for foreground playback and clear PID state when it ends."""
@@ -147,36 +169,47 @@ class PlaybackController:
         try:
             return self.adapter.wait_and_stop_on_interrupt(process)
         finally:
-            self.clear()
+            if self.process is process:
+                self.clear()
 
     def stop_current(self, mark_skipped: bool = False, *, include_recorded: bool = False) -> bool:
         """Only explicit stop or replacement should reach another player's PID."""
 
         if self.process is None:
-            return self.stop_recorded(mark_skipped=mark_skipped) if include_recorded else False
+            return include_recorded and self.stop_recorded(mark_skipped=mark_skipped) is not None
         self.adapter.stop_process(self.process)
-        self.clear(mark_skipped=mark_skipped)
-        return True
+        return self.clear(mark_skipped=mark_skipped)
 
-    def stop_recorded(self, mark_skipped: bool = False) -> bool:
-        """Stop the recorded Tonepath mpv PID without touching unrelated mpv processes."""
+    def stop_recorded(self, mark_skipped: bool = False) -> int | None:
+        """Return the PID stopped during this handoff, not a prior observation."""
 
+        if self.process is not None:
+            pid = self.process.pid
+            return pid if self.stop_current(mark_skipped) else None
+        with self._handoff():
+            return self._stop_recorded(mark_skipped)
+
+    def _stop_recorded(self, mark_skipped: bool) -> int | None:
         pid = self.current_pid()
-        if pid is None:
-            self.clear()
-            return False
-        stopped = self.adapter.stop_pid(pid)
-        self.clear(mark_skipped=mark_skipped)
-        return stopped
+        stopped = pid is not None and self.adapter.stop_pid(pid)
+        self._clear_recorded(mark_skipped)
+        return pid if stopped else None
 
-    def poll_exit(self) -> int | None:
-        """Reap a finished player once; only exit code zero permits auto-advance."""
+    def _clear_recorded(self, mark_skipped: bool = False) -> None:
+        # Only explicit remote control or stale PID recovery may release a
+        # player we didn't start. The caller holds the handoff lock.
+        ipc_path = self.active_ipc_path()
+        self.store.clear_playback(None, skipped=mark_skipped)
+        remove_managed_ipc_socket(ipc_path)
+
+    def poll_exit(self) -> int | str | None:
+        """Only the current owner's natural exit permits auto-advance."""
 
         if self.process is None:
             return None
         code = self.process.poll()
-        if code is not None:
-            self.clear()
+        if code is not None and not self.clear():
+            return EXTERNAL_STOP
         return code
 
     def current_pid(self) -> int | None:
@@ -208,19 +241,21 @@ class PlaybackController:
             raise PlaybackControlError("Current track is not in the library.")
         return track_id
 
-    def clear(self, mark_skipped: bool = False) -> None:
-        """Clear managed playback process, PID state, and active play state."""
+    def clear(self, mark_skipped: bool = False) -> bool:
+        """Release local resources even if another terminal replaced this player."""
 
-        ipc_path = self.active_ipc_path()
-        play_id = self.current_play_id()
-        if play_id is not None:
-            self.store.end_play(play_id, skipped=mark_skipped)
+        with self._handoff():
+            return self._clear(mark_skipped)
+
+    def _clear(self, mark_skipped: bool = False) -> bool:
+        if self.process is None or self.ipc_path is None:
+            return False
+        ipc_path = self.ipc_path
+        released = self.store.clear_playback((self.process.pid, ipc_path), skipped=mark_skipped)
         self.process = None
         self.ipc_path = None
-        self.store.delete_app_state(CURRENT_MPV_PID_KEY)
-        self.store.delete_app_state(CURRENT_PLAY_ID_KEY)
-        self.store.delete_app_state(CURRENT_MPV_IPC_PATH_KEY)
         remove_managed_ipc_socket(ipc_path)
+        return released
 
 
 def parse_int(value: str | None) -> int | None:
