@@ -796,6 +796,18 @@ class TonepathStore:
         self.conn.commit()
         return cursor.rowcount > 0
 
+    def restore_disliked_track(self, track: Track) -> bool:
+        """Clear only the displayed recording's Dislike, even if its file is offline."""
+
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.matching_track(track) is None:
+                return False
+            cursor = self.conn.execute(
+                "DELETE FROM track_reactions WHERE track_id = ? AND reaction = 'disliked'", (track.id,)
+            )
+            return cursor.rowcount > 0
+
     def list_track_reactions(self, reaction: TrackReaction | None = None) -> list[dict[str, object]]:
         """Return stable reactions with effective display metadata."""
 
@@ -803,27 +815,26 @@ class TonepathStore:
             raise ValueError(f"Unsupported track reaction: {reaction}")
         rows = self.conn.execute(
             """
-            SELECT track_id, reaction, created_at, updated_at
-            FROM track_reactions
+            SELECT t.*, r.reaction, r.created_at AS reacted_at, r.updated_at AS reaction_updated_at
+            FROM track_reactions r JOIN tracks t ON t.id = r.track_id
             WHERE (? IS NULL OR reaction = ?)
-            ORDER BY updated_at DESC, track_id
+            ORDER BY r.updated_at DESC, r.track_id
             """,
             (reaction, reaction),
         ).fetchall()
         result: list[dict[str, object]] = []
         for row in rows:
-            track = self.get_track(int(row["track_id"]), effective_metadata=True)
-            if track is None:
-                continue
+            track = apply_metadata_overrides(track_from_row(row), self.metadata_overrides(row["id"]))
             result.append(
                 {
-                    "track_id": int(row["track_id"]),
+                    "track": track,
+                    "track_id": track.id,
                     "reaction": str(row["reaction"]),
                     "title": track.title,
                     "artist": track.artist,
                     "path": track.path,
-                    "created_at": str(row["created_at"]),
-                    "updated_at": str(row["updated_at"]),
+                    "created_at": str(row["reacted_at"]),
+                    "updated_at": str(row["reaction_updated_at"]),
                 }
             )
         return result
@@ -897,6 +908,14 @@ class TonepathStore:
             "SELECT session_id FROM plays WHERE id = ? AND ended_at IS NULL", (play_id,)
         ).fetchone()
         return int(row["session_id"]) if row and row["session_id"] is not None else None
+
+    def preview_matches(self, play_id: int, track_id: int) -> bool:
+        """A single-track preview loses its track link when a scan replaces the recording."""
+
+        return self.conn.execute(
+            "SELECT 1 FROM plays WHERE id = ? AND session_id IS NULL AND ended_at IS NULL AND track_id = ?",
+            (play_id, track_id),
+        ).fetchone() is not None
 
     def preference_generation(self) -> int:
         """Only privacy erasure invalidates an already loaded request."""

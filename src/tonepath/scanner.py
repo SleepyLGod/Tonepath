@@ -140,6 +140,15 @@ def recording_matches_file(track: Track) -> bool:
         return False
 
 
+def verify_recording_file(track: Track) -> None:
+    """Reject a missing or replaced recording before handing off playback."""
+
+    if not file_available(track.path):
+        raise RuntimeError("File unavailable or missing. Reconnect the drive or restore access, then retry.")
+    if not recording_matches_file(track):
+        raise RuntimeError("Recording changed or missing. Run tonepath scan and retry.")
+
+
 @lru_cache(maxsize=2048)
 def _audio_digest(path: Path, size: int, mtime_ns: int, ctime_ns: int, inode: int) -> str | None:
     # Cache by file revision, not path: a rescan may replace a same-size file and preserve mtime.

@@ -123,7 +123,7 @@ from tonepath.readiness import (
     requires_tags,
     status_next_action,
 )
-from tonepath.scanner import audio_fingerprint, file_available, recording_matches_file
+from tonepath.scanner import audio_fingerprint, file_available, recording_matches_file, verify_recording_file
 from tonepath.section_evaluation import evaluate_sections, sections_text
 from tonepath.selector import empty_path_guidance, select_path
 from tonepath.setup import SetupDraft, ai_consent_prompt, setup_ai_summary, setup_review, validate_music_directories
@@ -1647,8 +1647,10 @@ def feedback_play(
         track = store.get_track(track_id, effective_metadata=True)
         if track is None:
             raise typer.BadParameter(f"Unknown track id: {track_id}")
-        if not file_available(track.path):
-            raise typer.BadParameter(f"Track file is missing: {track.path}")
+        try:
+            verify_recording_file(track)
+        except RuntimeError as exc:
+            raise typer.BadParameter(str(exc)) from exc
         controller = PlaybackController(store)
         try:
             process = controller.replace([track.path], session_id=None, track_id=track_id)
@@ -2170,8 +2172,17 @@ def resolve_reaction_track_id(store: TonepathStore, track_id: int | None) -> int
         live_id = player.live_track_id()
         session_id = store.playing_session_id(play_id) if play_id is not None else None
         session = store.history_session_row(session_id) if session_id is not None else None
-        if session and session["queue_count"] and saved_selection(store, session_id, live_id) is None:
-            raise typer.BadParameter("Playing file no longer matches the saved path. Run the Request again.")
+        if session and session["queue_count"]:
+            if saved_selection(store, session_id, live_id) is None:
+                raise typer.BadParameter("Playing file no longer matches the saved path. Run the Request again.")
+        else:
+            if play_id is not None and session_id is None and not store.preview_matches(play_id, live_id):
+                raise typer.BadParameter("Preview no longer matches this recording. Start a new preview.")
+            track = store.get_track(live_id)
+            if track is None or not recording_matches_file(track):
+                raise typer.BadParameter("Recording changed or missing. Run tonepath scan and retry.")
+        if player.current_play_id() != play_id:
+            raise typer.BadParameter("Playback changed. Try again.")
         return live_id
     except PlaybackControlError as exc:
         raise typer.BadParameter(f"{exc} Or pass a track id.") from exc

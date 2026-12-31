@@ -11,14 +11,15 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Header, Static
 
 from tonepath.db import TonepathStore
+from tonepath.models import Track
 
 
 class ReactionPreviewRequested(Message):
     """Ask the player to preview one disliked track."""
 
-    def __init__(self, track_id: int) -> None:
+    def __init__(self, track: Track) -> None:
         super().__init__()
-        self.track_id = track_id
+        self.track = track
 
 
 class ReactionPreviewStopRequested(Message):
@@ -178,11 +179,21 @@ class DislikedTracksScreen(Screen[None]):
     def action_preview_track(self) -> None:
         """Ask the app to preview the selected track."""
 
-        if self.selected_track_id is None:
+        track = self.selected_track()
+        if track is None:
             self.status_message = "No disliked track is selected."
             self.refresh_details()
             return
-        self.post_message(ReactionPreviewRequested(self.selected_track_id))
+        self.post_message(ReactionPreviewRequested(track))
+
+    def selected_track(self) -> Track | None:
+        """Return the recording shown when this list was loaded."""
+
+        for row in self.rows:
+            if row["track_id"] == self.selected_track_id:
+                track = row["track"]
+                return track if isinstance(track, Track) else None
+        return None
 
     def action_stop_preview(self) -> None:
         """Stop only the disliked-track preview."""
@@ -196,19 +207,17 @@ class DislikedTracksScreen(Screen[None]):
     def action_restore_track(self) -> None:
         """Clear the selected dislike without changing the loaded path."""
 
-        if self.selected_track_id is None:
+        track = self.selected_track()
+        if track is None or track.id is None:
             self.status_message = "No disliked track is selected."
             self.refresh_details()
             return
-        row = next((item for item in self.rows if int(item["track_id"]) == self.selected_track_id), None)
-        if row is None:
-            self.reload_rows()
-            return
-        track_id = self.selected_track_id
-        label = str(row["title"] or "unknown")
-        self.store.clear_track_reaction(track_id)
-        self.status_message = f"Restored {label}; future Requests may use it again."
-        self.post_message(TrackReactionCleared(track_id, label))
+        if self.store.restore_disliked_track(track):
+            label = track.title or "unknown"
+            self.status_message = f"Restored {label}; future Requests may use it again."
+            self.post_message(TrackReactionCleared(track.id, label))
+        else:
+            self.status_message = "Recording or preference changed. Nothing restored. List refreshed."
         self.reload_rows()
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
@@ -216,8 +225,10 @@ class DislikedTracksScreen(Screen[None]):
 
         if event.data_table.id != "disliked-list" or event.row_key is None:
             return
-        self.selected_track_id = int(str(event.row_key.value))
-        self.status_message = ""
+        track_id = int(str(event.row_key.value))
+        if self.selected_track_id != track_id:
+            self.status_message = ""
+        self.selected_track_id = track_id
         self.refresh_details()
 
     def set_preview_status(self, track_id: int | None, message: str) -> None:
@@ -235,17 +246,18 @@ class DislikedTracksScreen(Screen[None]):
             details.update(
                 Text.assemble(
                     ("No disliked tracks.\n\n", "bold"),
+                    (self.status_message + "\n\n" if self.status_message else ""),
                     ("Press Esc to return. Future Requests may use the full library.", "dim"),
                 )
             )
             return
-        row = next((item for item in self.rows if int(item["track_id"]) == self.selected_track_id), None)
-        if row is None:
+        track = self.selected_track()
+        if track is None:
             details.update("No disliked track is selected.")
             return
         lines = [
-            str(row["title"] or "unknown"),
-            str(row["artist"] or "unknown"),
+            track.title or "unknown",
+            track.artist or "unknown",
             "",
             "This track is hidden from future Requests.",
             "Space previews it and stops current playback, but keeps the loaded path.",

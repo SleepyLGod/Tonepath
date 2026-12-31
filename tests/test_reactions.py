@@ -12,9 +12,10 @@ from tonepath.db import TonepathStore
 from tonepath.models import SessionPhase, SessionPlan, SessionRequest, Track, TrackFeatures
 from tonepath.playback import MpvAdapter
 from tonepath.playback_controller import CURRENT_MPV_IPC_PATH_KEY, CURRENT_PLAY_ID_KEY, PlaybackController
-from tonepath.scanner import fingerprint
+from tonepath.scanner import fingerprint, read_track
 from tonepath.selector import empty_path_guidance, score_track, select_path
 from tonepath.session import SessionRunner
+from tests.test_analysis import write_wave
 
 
 runner = CliRunner()
@@ -219,6 +220,35 @@ class TrackReactionSelectorTest(unittest.TestCase):
 
 
 class TrackReactionCliTest(unittest.TestCase):
+    def test_preview_checks_audio_before_replacing_playback(self) -> None:
+        from mutagen.id3 import TIT2
+        from mutagen.wave import WAVE
+
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": tmp}, clear=True))
+        store = TonepathStore()
+        self.addCleanup(store.close)
+        path = Path(tmp) / "song.wav"
+        write_wave(path, amplitude=100)
+        track_id = store.upsert_track(read_track(path))
+        args = ["feedback", "play", str(track_id), "--background"]
+        audio = WAVE(path)
+        audio.add_tags()
+        audio.tags.add(TIT2(encoding=3, text="Corrected"))
+        audio.save()
+        with patch.object(PlaybackController, "replace", return_value=FakeProcess()) as play:
+            retagged = runner.invoke(app, args)
+            self.assertEqual(retagged.exit_code, 0, retagged.output)
+            write_wave(path, amplitude=500)
+            changed = runner.invoke(app, args)
+            self.assertEqual(changed.exit_code, 2, changed.output)
+            self.assertIn("tonepath scan", changed.output)
+            path.rename(path.with_suffix(".offline"))
+            missing = runner.invoke(app, args)
+            self.assertEqual(missing.exit_code, 2, missing.output)
+            self.assertIn("missing", missing.output)
+            play.assert_called_once()
+
     def test_cli_sets_lists_and_clears_explicit_track_reaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"

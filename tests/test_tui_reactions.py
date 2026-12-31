@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,9 +11,11 @@ from tonepath import config
 from tonepath.db import TonepathStore
 from tonepath.models import Track, TrackFeatures
 from tonepath.playback import MpvAdapter
-from tonepath.scanner import fingerprint
+from tonepath.preparation import scan_library
+from tonepath.scanner import fingerprint, read_track
 from tonepath.tui import TonepathApp
 from tonepath.tui_reactions import DislikedTracksScreen
+from tests.test_analysis import write_wave
 
 
 class FakeProcess:
@@ -31,7 +34,106 @@ class FakeProcess:
         return None
 
 
+class DislikedSnapshotTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(tmp).resolve()
+        self.enterContext(patch.dict(os.environ, {"TONEPATH_HOME": str(self.root / "home")}, clear=True))
+        self.ids = seed_home(str(self.root))
+        self.other = self.enterContext(closing(TonepathStore()))
+        self.start = self.enterContext(patch.object(MpvAdapter, "start", side_effect=lambda *a, **kw: FakeProcess()))
+        self.stop = self.enterContext(patch.object(MpvAdapter, "stop_process"))
+        self.enterContext(patch.object(MpvAdapter, "wait_for_ipc"))
+        self.enterContext(patch.object(MpvAdapter, "send_command", return_value=False))
+
+    async def test_stale_restore_preserves_another_terminals_like(self) -> None:
+        hidden_id = self.ids[-1]
+        self.other.set_track_reaction(hidden_id, "disliked")
+        app = TonepathApp("focus")
+        async with app.run_test() as pilot:
+            await pilot.press("h")
+            self.other.set_track_reaction(hidden_id, "liked")
+            await pilot.press("enter")
+            self.assertEqual(self.other.get_track_reaction(hidden_id), "liked")
+            self.assertFalse(app.screen.rows)
+            self.assertIn("changed", app.screen.status_message)
+
+    async def test_stale_disliked_row_cannot_preview_or_restore_replacement(self) -> None:
+        hidden_id = self.ids[-1]
+        self.other.set_track_reaction(hidden_id, "disliked")
+        app = TonepathApp("focus")
+        async with app.run_test() as pilot:
+            await pilot.press("space", "h")
+            path = self.other.get_track(hidden_id).path
+            path.write_bytes(b"new recording")
+            await pilot.press("space")
+            self.assertIn("tonepath scan", app.screen.status_message)
+            self.assertEqual(self.other.upsert_track(read_track(path)), hidden_id)
+            self.other.set_track_reaction(hidden_id, "disliked")
+            await pilot.press("space")
+            self.assertIn("changed", app.screen.status_message)
+            await pilot.press("enter")
+            self.assertEqual(self.other.get_track_reaction(hidden_id), "disliked")
+            self.assertIn("changed", app.screen.status_message)
+            self.assertEqual(app.playback_status, "Playing")
+            self.start.assert_called_once()
+            self.stop.assert_not_called()
+
+    async def test_preview_survives_unavailable_selection_and_does_not_pause_a_reused_id(self) -> None:
+        for track_id in self.ids[1:]:
+            self.other.set_track_reaction(track_id, "disliked")
+        app = TonepathApp("focus")
+        async with app.run_test() as pilot:
+            await pilot.press("h", "space")
+            playing = app.screen.selected_track_id
+            await pilot.press("j")
+            offline = app.screen.selected_track_id
+            self.other.get_track(offline).path.rename(self.root / "offline")
+            await pilot.press("space")
+            self.assertEqual(app.screen.preview_track_id, playing)
+            self.start.assert_called_once()
+            await pilot.press("enter")
+            self.assertIsNone(self.other.get_track_reaction(offline))
+            path = self.other.get_track(playing).path
+            path.write_bytes(b"different")
+            self.other.upsert_track(read_track(path))
+            self.other.set_track_reaction(playing, "disliked")
+            await pilot.press("enter")  # Stale restore reloads the list.
+            self.assertEqual(self.other.get_track_reaction(playing), "disliked")
+            await pilot.press("space")
+            self.assertEqual(self.start.call_count, 2)
+            await pilot.press("space")
+            self.assertEqual(app.playback_status, "Paused")
+            await pilot.press("x")
+            self.assertEqual(app.playback_status, "Ready")
+
+    async def test_disliked_row_follows_scanned_move_and_retag(self) -> None:
+        from mutagen.id3 import TIT2
+        from mutagen.wave import WAVE
+
+        root = self.root / "album"
+        root.mkdir()
+        original = root / "before.wav"
+        write_wave(original, amplitude=100)
+        hidden_id = self.other.upsert_track(read_track(original))
+        self.other.set_track_reaction(hidden_id, "disliked")
+        app = TonepathApp("focus")
+        async with app.run_test() as pilot:
+            await pilot.press("h")
+            moved = original.rename(root / "after.wav")
+            audio = WAVE(moved)
+            audio.add_tags()
+            audio.tags.add(TIT2(encoding=3, text="Corrected"))
+            audio.save()
+            scan_library(self.other, (root,))
+            await pilot.press("space")
+            self.assertEqual(self.start.call_args.args[0], [moved])
+            await pilot.press("enter")
+            self.assertIsNone(self.other.get_track_reaction(hidden_id))
+
+
 class TrackReactionTuiTest(unittest.IsolatedAsyncioTestCase):
+
     async def test_like_and_dislike_toggle_without_changing_queue(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -131,7 +233,7 @@ class TrackReactionTuiTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(start.call_count, 2)
                         self.assertEqual(app.runner.queue, queue)
                         self.assertEqual(app.store.profile_summary()["sessions"], session_count)
-                        self.assertEqual(app.reaction_preview_track_id, hidden_id)
+                        self.assertEqual(app.reaction_preview_track.id, hidden_id)
 
                         await pilot.press("enter")
                         self.assertIsNone(app.store.get_track_reaction(hidden_id))

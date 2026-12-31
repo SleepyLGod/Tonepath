@@ -47,7 +47,7 @@ from tonepath.profile import (
 from tonepath.readiness import (
     LibraryStatus, library_status, readiness_blocks_session, readiness_label, requires_tags, status_next_action,
 )
-from tonepath.scanner import file_available
+from tonepath.scanner import verify_recording_file
 from tonepath.session import SessionRunner
 from tonepath.tui_path import format_clock, gradient, phase_color, queue_changes, rail, render_path, spaced
 from tonepath.selector import empty_path_guidance
@@ -459,7 +459,7 @@ class TonepathApp(App[None]):
         self.pending_seek_sec = 0.0
         self.playback_state_busy = False
         self.playback_poll_failures = 0
-        self.reaction_preview_track_id: int | None = None
+        self.reaction_preview_track: Track | None = None
         self.model_runtime_ready = False
         self.library_status: LibraryStatus | None = None
         self.readiness = "Needs setup"
@@ -1622,17 +1622,22 @@ class TonepathApp(App[None]):
     def on_reaction_preview_requested(self, message: ReactionPreviewRequested) -> None:
         """Preview one hidden track while preserving the loaded path."""
 
-        if self.store is None:
+        if self.store is None or not isinstance(self.screen, DislikedTracksScreen):
             return
-        screen = self.screen if isinstance(self.screen, DislikedTracksScreen) else None
-        track = self.store.get_track(message.track_id, effective_metadata=True)
-        if track is None or not file_available(track.path):
-            if screen is not None:
-                screen.set_preview_status(None, "This track file is no longer available.")
+        screen = self.screen
+        preview = self.reaction_preview_track
+        track = self.store.matching_track(message.track)
+        if track is None or track.id is None or self.store.get_track_reaction(track.id) != "disliked":
+            screen.set_preview_status(screen.preview_track_id, "Recording or preference changed. Reopen Disliked Tracks.")
+            return
+        try:
+            verify_recording_file(track)
+        except RuntimeError as exc:
+            screen.set_preview_status(screen.preview_track_id, str(exc))
             return
         if self.playback is None:
             self.playback = PlaybackController(self.store)
-        if self.reaction_preview_track_id == message.track_id and self.playback_status in {"Playing", "Paused"}:
+        if preview and preview.same_recording(track) and self.playback_status in {"Playing", "Paused"}:
             try:
                 if self.playback_status == "Playing":
                     self.playback.pause()
@@ -1641,32 +1646,28 @@ class TonepathApp(App[None]):
                     self.playback.resume()
                     self.playback_status = "Playing"
             except RuntimeError as exc:
-                if screen is not None:
-                    screen.set_preview_status(None, f"Preview failed: {exc}")
+                screen.set_preview_status(track.id, f"Preview failed: {exc}")
                 return
-            if screen is not None:
-                screen.set_preview_status(
-                    message.track_id,
-                    "Preview paused." if self.playback_status == "Paused" else "Preview resumed.",
-                )
+            screen.set_preview_status(
+                track.id,
+                "Preview paused." if self.playback_status == "Paused" else "Preview resumed.",
+            )
             return
         try:
-            self.playback.replace([track.path], session_id=None, track_id=message.track_id)
+            self.playback.replace([track.path], session_id=None, track_id=track.id)
             self.live_playback_state = self.playback.state()
         except RuntimeError as exc:
-            self.reaction_preview_track_id = None
-            if screen is not None:
-                screen.set_preview_status(None, f"Preview failed: {exc}")
+            self.reaction_preview_track = None
+            screen.set_preview_status(None, f"Preview failed: {exc}")
             return
-        self.reaction_preview_track_id = message.track_id
+        self.reaction_preview_track = track
         self.pending_seek_sec = 0.0
         self.playback_generation += 1
         self.playback_poll_failures = 0
         self.playback_status = "Playing"
         self.pulse_tick = 0
         self.ensure_playback_polling()
-        if screen is not None:
-            screen.set_preview_status(message.track_id, f"Previewing {fallback_track_label(track.title, track.path.name)}.")
+        screen.set_preview_status(track.id, f"Previewing {fallback_track_label(message.track.title, track.path.name)}.")
 
     def on_reaction_preview_stop_requested(self, _message: ReactionPreviewStopRequested) -> None:
         """Stop a hidden-track preview without discarding the loaded path."""
@@ -1682,11 +1683,11 @@ class TonepathApp(App[None]):
     def stop_reaction_preview(self) -> None:
         """Stop an isolated preview and leave the original path ready."""
 
-        if self.reaction_preview_track_id is None:
+        if self.reaction_preview_track is None:
             return
         if self.playback is not None:
             self.playback.stop_current()
-        self.reaction_preview_track_id = None
+        self.reaction_preview_track = None
         self.playback_generation += 1
         self.playback_state_busy = False
         self.playback_poll_failures = 0
@@ -2001,8 +2002,8 @@ class TonepathApp(App[None]):
             return
         self.live_playback_state = PlaybackState(False, False, None, None, None)
         self.pulse_tick = 0
-        if self.reaction_preview_track_id is not None:
-            self.reaction_preview_track_id = None
+        if self.reaction_preview_track is not None:
+            self.reaction_preview_track = None
             self.playback_status = "Ready" if self.runner is not None else "Stopped"
             if isinstance(self.screen, DislikedTracksScreen):
                 result = "Preview stopped" if exit_code else "Preview finished"
@@ -2071,7 +2072,7 @@ class TonepathApp(App[None]):
     def refresh_playback_surfaces(self) -> None:
         """Refresh only widgets driven by live playback telemetry."""
 
-        if self.runner is not None and self.reaction_preview_track_id is None:
+        if self.runner is not None and self.reaction_preview_track is None:
             self.query_one("#timeline", Static).update(self.timeline_renderable())
         self.query_one("#now-playing", Static).update(self.now_playing_renderable())
         self.query_one("#command-bar", Static).update(self.command_bar_renderable())

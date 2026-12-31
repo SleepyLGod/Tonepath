@@ -183,6 +183,8 @@ Use `>` when you simply want to hear the next candidate. Use `s` when the track 
 
 Press `h` outside Request or Memory input to open **Disliked Tracks**. Browsing does not interrupt the current song. `Space` explicitly previews the selected track, `x` stops the preview, and `Enter` restores the track to Neutral. Returning with `Esc` keeps the original path loaded; press `Space` in the player to start its current track again.
 
+Both `Space` here and `feedback play` check the recording before interrupting playback. If the file is offline, reconnect it. If you moved or replaced it, run `tonepath scan`. A verified move or tag edit keeps the same recording. You can undo a Dislike while offline; an old list cannot clear a newer Like or a different recording's Dislike.
+
 Press `i` to see where new Requests go and whether Memory can use AI. `AI Assist Ready` means Smart has consent and a provider key, not that a network call succeeded. `Memory AI` means Requests stay local. Saving a note with `Ctrl+S` is always local; only an explicit summary or suggestion action can send Memory text. CLI Memory and profile commands can still use `--llm --confirm` for one task without changing the saved policy. Audio analysis stays local.
 
 Preview the selected path and `mpv` command without playing audio:

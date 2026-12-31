@@ -19,7 +19,7 @@ from tonepath.models import (
     TrackReaction,
 )
 from tonepath.planner import plan_session
-from tonepath.scanner import file_available, recording_matches_file
+from tonepath.scanner import file_available, verify_recording_file
 from tonepath.selector import select_path
 
 
@@ -135,10 +135,8 @@ class SessionRunner:
             if indexed.path != track.path:
                 track = replace(track, path=indexed.path)
                 candidate = replace(candidate, track=track)
-            if not file_available(track.path):
-                raise RuntimeError("File unavailable. Reconnect the drive or restore access, then retry.")
-            if recording_matches_file(track):
-                return candidate
+            verify_recording_file(track)
+            return candidate
         raise RuntimeError("Recording changed or missing. Run tonepath scan or a new Request.")
 
     def apply_feedback(self, feedback_type: FeedbackType) -> str:

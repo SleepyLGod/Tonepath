@@ -83,6 +83,23 @@ class CurrentPlaybackTest(unittest.TestCase):
         self.assertIn("no longer matches", result.output)
         self.assertIsNone(self.store.get_track_reaction(self.second.track.id))
 
+    def test_live_reaction_cannot_follow_a_replaced_preview(self) -> None:
+        track = self.second.track
+        play = self.store.start_play(None, track.id)
+        self.store.set_app_state(CURRENT_PLAY_ID_KEY, str(play))
+        track.path.write_bytes(b"new recording")
+        result = self.cli.invoke(app, ["feedback", "like"])
+        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertIsNone(self.store.get_track_reaction(track.id))
+
+        self.store.upsert_track(replace(track, file_hash=fingerprint(track.path)))
+        self.store.set_track_reaction(track.id, "disliked")
+        result = self.cli.invoke(app, ["feedback", "clear"])
+        self.assertEqual(result.exit_code, 2, result.output)
+        self.assertEqual(self.store.get_track_reaction(track.id), "disliked")
+        explicit = self.cli.invoke(app, ["feedback", "clear", str(track.id)])
+        self.assertEqual(explicit.exit_code, 0, explicit.output)
+
     def test_preview_ended_play_and_missing_snapshot_cannot_borrow_an_explanation(self) -> None:
         preview = self.store.start_play(None, self.second.track.id)
         self.store.end_play(self.play)
